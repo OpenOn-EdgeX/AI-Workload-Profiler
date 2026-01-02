@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # AI Model Resource Profiler & Hardware Mapping
 
 LLM 및 Transformer 모델의 **메모리 사용량**, **FLOPs**, **KV Cache**를 정확하게 측정하고, 최적의 추론 하드웨어(CPU/NPU/GPU)를 자동으로 추천하는 프로파일링 도구입니다.
