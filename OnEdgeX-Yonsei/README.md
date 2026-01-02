@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # AI Model Resource Profiler & Hardware Mapping
 
 LLM 및 Transformer 모델의 **메모리 사용량**, **FLOPs**, **KV Cache**를 정확하게 측정하고, 최적의 추론 하드웨어(CPU/NPU/GPU)를 자동으로 추천하는 프로파일링 도구입니다.
@@ -297,3 +298,6 @@ pip install --upgrade torch transformers pandas
 ---
 
 **Made with ❤️ for AI Infrastructure Optimization**
+=======
+# OnEdgeX-Yonsei
+>>>>>>> 93f11904ccadbae7ba3d8087a16396e5c37a3c73
