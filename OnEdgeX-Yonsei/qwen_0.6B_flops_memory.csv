@@ -1,0 +1,341 @@
+module_name,op_type,input_shape,output_shape,FLOPs,SRAM_bytes,DRAM_bytes
+"Embedding(151936, 1024)",Embedding,"(1, 2)","(1, 2, 1024)",0,4100.0,0
+Qwen3RotaryEmbedding(),Embedding,"(1, 2, 1024)",,0,4096.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=2048, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 2048)",4194304,12288.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 16, 128)","(1, 2, 16, 128)",0,16384.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Qwen3RMSNorm((128,), eps=1e-06)",Other,"(1, 2, 8, 128)","(1, 2, 8, 128)",0,8192.0,0
+"Linear(in_features=1024, out_features=1024, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 1024)",2097152,8192.0,0
+"Linear(in_features=2048, out_features=1024, bias=False)",Linear,"(1, 2, 2048)","(1, 2, 1024)",4194304,12288.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+SiLUActivation(),Other,"(1, 2, 3072)","(1, 2, 3072)",0,24576.0,0
+"Linear(in_features=1024, out_features=3072, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 3072)",6291456,16384.0,0
+"Linear(in_features=3072, out_features=1024, bias=False)",Linear,"(1, 2, 3072)","(1, 2, 1024)",6291456,16384.0,0
+"Qwen3RMSNorm((1024,), eps=1e-06)",Other,"(1, 2, 1024)","(1, 2, 1024)",0,8192.0,0
+"Linear(in_features=1024, out_features=151936, bias=False)",Linear,"(1, 2, 1024)","(1, 2, 151936)",311164928,611840.0,0
