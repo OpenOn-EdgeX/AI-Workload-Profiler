@@ -1,0 +1,6 @@
+# PyTorch model files
+*.pt
+
+# Log directory
+log/
+
