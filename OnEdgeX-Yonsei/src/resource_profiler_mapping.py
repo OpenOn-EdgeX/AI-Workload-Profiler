@@ -42,6 +42,8 @@ model = AutoModelForCausalLM.from_pretrained(
     device_map={"": 0} if DEVICE == "cuda" else "cpu"
 ).eval()
 
+tokenizer.add_special_tokens({'pad_token': '[PAD]'})
+
 H = config.hidden_size
 L = config.num_hidden_layers
 V = config.vocab_size
@@ -282,8 +284,31 @@ for name, module in model.named_modules():
 # Forward pass
 # =========================
 print("Running forward pass...")
-dummy = tokenizer("hi", return_tensors="pt", padding="max_length", max_length=SEQ_LEN, truncation=True)
+
+# Create dummy input with exact SEQ_LEN tokens
+# Use repeated tokens to avoid position embedding issues
+dummy_text = " ".join(["test"] * SEQ_LEN)  # Create text with enough tokens
+dummy = tokenizer(dummy_text, return_tensors="pt", truncation=True, max_length=SEQ_LEN)
+
+# If still shorter than SEQ_LEN, pad properly
+if dummy['input_ids'].shape[1] < SEQ_LEN:
+    # Manually pad to exact length
+    pad_length = SEQ_LEN - dummy['input_ids'].shape[1]
+    dummy['input_ids'] = torch.nn.functional.pad(
+        dummy['input_ids'],
+        (0, pad_length),
+        value=tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+    )
+    dummy['attention_mask'] = torch.nn.functional.pad(
+        dummy['attention_mask'],
+        (0, pad_length),
+        value=0
+    )
+
+# Move to device
 dummy = {k: v.to(DEVICE) for k, v in dummy.items()}
+
+print(f"Input shape: {dummy['input_ids'].shape}")
 
 with torch.no_grad():
     model(**dummy)
