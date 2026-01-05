@@ -1,6 +1,9 @@
 # PyTorch model files
 *.pt
-
+*.onnx
+*.ipynb
 # Log directory
-log/
+log/*
+onnx_models/*
+
 

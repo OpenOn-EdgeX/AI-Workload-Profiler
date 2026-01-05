@@ -12,14 +12,14 @@ def get_hw_info():
             "name": "Balanced Edge Server",
             "cpu": {"name": "Intel Xeon Gold 6430 (32-core)", "cores": 32, "memory_gb": 256, "power_w": 270},
             "gpu": {"name": "NVIDIA RTX 6000 Ada (48GB)", "memory_gb": 48, "fp16_tflops": 330, "power_w": 300},
-            "npu": {"name": "TPUv6", "memory_gb": 7, "bf16_tflops": 1000, "power_w": 80},
+            "npu": {"name": "TPUv6", "memory_gb": 7, "bf16_tflops": 200, "power_w": 80},
             "bw": {"ssd_to_cpu": 5.0, "cpu_to_gpu": 32.0, "cpu_to_npu": 32.0}
         },
         "server_3": {
             "name": "Efficient NPU-Optimized Server",
             "cpu": {"name": "AMD EPYC 7713 (64-core)", "cores": 64, "memory_gb": 512, "power_w": 225},
             "gpu": {"name": "NVIDIA A100 (40GB)", "memory_gb": 40, "fp16_tflops": 312, "power_w": 250},
-            "npu": {"name": "Habana Gaudi2", "memory_gb": 10, "bf16_tflops": 1836, "power_w": 100},
+            "npu": {"name": "Habana Gaudi2", "memory_gb": 10, "bf16_tflops": 300, "power_w": 100},
             "bw": {"ssd_to_cpu": 6.5, "cpu_to_gpu": 32.0, "cpu_to_npu": 64.0}
         }
     }
