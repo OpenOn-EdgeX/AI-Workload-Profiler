@@ -3,4 +3,8 @@
 *.onnx
 # Log directory
 log/*
+*.log
+
 src/onnx/onnx_models/*
+src/log/*
+__pycache__/
