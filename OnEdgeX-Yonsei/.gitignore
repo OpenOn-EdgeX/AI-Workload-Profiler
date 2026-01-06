@@ -3,6 +3,4 @@
 *.onnx
 # Log directory
 log/*
-onnx_models/*
-
-
+src/onnx/onnx_models/*

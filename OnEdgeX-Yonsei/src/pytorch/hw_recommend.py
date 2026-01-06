@@ -1,83 +1,23 @@
-def get_virtual_resource_pool():
+import json
+from pathlib import Path
+
+
+RESOURCE_POOL_PATH = Path(__file__).with_name("virtual_resource_pool.json")
+
+
+def get_virtual_resource_pool(config_path=None):
     """
     가상 리소스 풀 정의
+
+    Args:
+        config_path: 사용자 정의 리소스 풀 JSON 경로
 
     Returns:
         dict: 사용 가능한 가상 리소스 타입과 단위당 성능/전력 정보
     """
-    return {
-        "vCPU": {
-            "description": "Virtual CPU Core",
-            "performance": {
-                "gflops_per_core": 5.0,  # GFLOPS per vCore
-            },
-            "power_w_per_core": 5.0,  # Watts per vCore
-            "memory": {
-                "default_ram_gb_per_core": 4.0,  # Default RAM per vCore
-            }
-        },
-        "vGPU": {
-            "description": "Virtual GPU",
-            "variants": {
-                "small": {
-                    "memory_gb": 8,
-                    "fp16_tflops": 50,
-                    "power_w": 75,
-                },
-                "medium": {
-                    "memory_gb": 16,
-                    "fp16_tflops": 100,
-                    "power_w": 150,
-                },
-                "large": {
-                    "memory_gb": 24,
-                    "fp16_tflops": 150,
-                    "power_w": 200,
-                },
-                "xlarge": {
-                    "memory_gb": 40,
-                    "fp16_tflops": 312,
-                    "power_w": 250,
-                },
-                "xxlarge": {
-                    "memory_gb": 80,
-                    "fp16_tflops": 1000,
-                    "power_w": 700,
-                },
-            }
-        },
-        "vNPU": {
-            "description": "Virtual NPU (Neural Processing Unit)",
-            "variants": {
-                "small": {
-                    "memory_gb": 4,
-                    "bf16_tflops": 100,
-                    "power_w": 40,
-                },
-                "medium": {
-                    "memory_gb": 8,
-                    "bf16_tflops": 500,
-                    "power_w": 60,
-                },
-                "large": {
-                    "memory_gb": 16,
-                    "bf16_tflops": 1000,
-                    "power_w": 100,
-                },
-                "xlarge": {
-                    "memory_gb": 32,
-                    "bf16_tflops": 1836,
-                    "power_w": 150,
-                },
-            }
-        },
-        "bandwidth": {
-            "description": "Data transfer bandwidth",
-            "ssd_to_cpu_gbps": 7.0,      # GB/s
-            "cpu_to_gpu_gbps": 32.0,     # GB/s (PCIe Gen4)
-            "cpu_to_npu_gbps": 32.0,     # GB/s
-        }
-    }
+    path = Path(config_path) if config_path else RESOURCE_POOL_PATH
+    with path.open("r", encoding="utf-8") as fp:
+        return json.load(fp)
 
 
 def calculate_required_vcpu(flops_gflops, gflops_per_core=5.0):
