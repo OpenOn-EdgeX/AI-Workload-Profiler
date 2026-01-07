@@ -36,6 +36,8 @@ def main():
                         help='LLM: sequence length (default: 1)')
     parser.add_argument('--img_size', '-i', type=int, default=640,
                         help='CV: image size (default: 640)')
+    parser.add_argument('--verbose', '-v', action='store_true',
+                        help='Show detailed hardware recommendation (default: show only best option)')
     args = parser.parse_args()
 
     # =========================
@@ -181,29 +183,41 @@ def main():
         weight_mem=total_weight_memory,
         seq_len=seq_len_for_hw,
         kv_cache_mem=kv_cache_memory,
-        model_type=MODEL_TYPE
+        model_type=MODEL_TYPE,
+        verbose=args.verbose
     )
 
     # =========================
     # 핵심 결과 출력
     # =========================
-    print(f"\n📊 Memory Requirements:")
-    print(f"  Weight Memory:     {total_weight_memory/1024/1024:>10.2f} MB")
-    print(f"  Activation Memory: {total_activation_memory/1024/1024:>10.2f} MB")
-    print(f"  KV Cache Memory:   {kv_cache_memory/1024/1024:>10.2f} MB")
-    print(f"  TOTAL (w/ KV):     {total_memory_with_kv/1024/1024:>10.2f} MB ({total_memory_with_kv/1024/1024/1024:.2f} GB)")
+    if args.verbose:
+        # Verbose 모드: 메모리 정보 + 상세 하드웨어 추천
+        print(f"\n📊 Memory Requirements:")
+        print(f"  Weight Memory:     {total_weight_memory/1024/1024:>10.2f} MB")
+        print(f"  Activation Memory: {total_activation_memory/1024/1024:>10.2f} MB")
+        print(f"  KV Cache Memory:   {kv_cache_memory/1024/1024:>10.2f} MB")
+        print(f"  TOTAL (w/ KV):     {total_memory_with_kv/1024/1024:>10.2f} MB ({total_memory_with_kv/1024/1024/1024:.2f} GB)")
 
-    print(f"\n🎯 Recommended Hardware: {recommended_hw}")
+        print("\n" + "="*100)
+        print("🔧 HARDWARE RECOMMENDATION")
+        print("="*100)
+        for line in hw_reasoning:
+            print(line)
+        print("="*100)
 
-    print(f"\n🔍 Key Metrics:")
-    print(f"  Model Parameters:     {model_params/1e6:>8.1f}M")
-    print(f"  Total FLOPs:           {total_flops/1e6:>8.1f}M")
-    if MODEL_TYPE == "llm":
-        print(f"  Sequence Length:       {SEQ_LEN:>8,}")
+        print(f"\n🔍 Key Metrics:")
+        print(f"  Model Parameters:     {model_params/1e6:>8.1f}M")
+        print(f"  Total FLOPs:           {total_flops/1e6:>8.1f}M")
+        if MODEL_TYPE == "llm":
+            print(f"  Sequence Length:       {SEQ_LEN:>8,}")
+        else:
+            print(f"  Image Size:           {IMG_SIZE:>8,}x{IMG_SIZE}")
+        print(f"  Power Consumption:    {power_w:>8.0f}W")
+        print(f"  Energy Consumption:   {energy_j*1000:>8.3f}mJ")
     else:
-        print(f"  Image Size:           {IMG_SIZE:>8,}x{IMG_SIZE}")
-    print(f"  Power Consumption:    {power_w:>8.0f}W")
-    print(f"  Energy Consumption:   {energy_j*1000:>8.3f}mJ")
+        # 간단 모드: 하드웨어 추천만 한 줄로
+        for line in hw_reasoning:
+            print(line)
 
 
 if __name__ == "__main__":

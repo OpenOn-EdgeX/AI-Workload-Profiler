@@ -121,7 +121,7 @@ def calc_npu_time(vnpu_spec, vnpu_count, bw, weight_gb, activation_gb, flops_tfl
     return load_time + transfer_time + inference_time, load_time, transfer_time, inference_time
 
 
-def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, seq_len, kv_cache_mem, model_type="llm"):
+def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, seq_len, kv_cache_mem, model_type="llm", verbose=False):
     """
     가상 리소스 풀 기반 최적 하드웨어 추천 (성능 중심)
 
@@ -133,6 +133,7 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         seq_len: 시퀀스 길이 (LLM) 또는 이미지 크기 (CV)
         kv_cache_mem: KV Cache 메모리 (bytes)
         model_type: 모델 타입 ("llm" or "cv")
+        verbose: 상세 출력 여부 (default: False)
 
     Returns:
         tuple: (device_type, scores, messages, power_w, energy_j)
@@ -268,45 +269,77 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
 
     # ===== 결과 메시지 생성 =====
     msg = []
-    msg.append(f"📊 Model Requirements:")
-    msg.append(f"   - Total Memory: {total_mem_gb:.2f}GB (Weight: {weight_gb:.2f}GB, Activation: {activation_gb:.2f}GB, KV Cache: {kv_cache_gb:.2f}GB)")
-    msg.append(f"   - Computation: {flops_tflops:.3f} TFLOPs ({flops_gflops:.2f} GFLOPs)")
 
-    msg.append(f"\n⚡ Recommended Configuration:")
-    msg.append(f"   Type: {best['type']}")
+    if verbose:
+        # 상세 출력 모드
+        msg.append(f"📊 Model Requirements:")
+        msg.append(f"   - Total Memory: {total_mem_gb:.2f}GB (Weight: {weight_gb:.2f}GB, Activation: {activation_gb:.2f}GB, KV Cache: {kv_cache_gb:.2f}GB)")
+        msg.append(f"   - Computation: {flops_tflops:.3f} TFLOPs ({flops_gflops:.2f} GFLOPs)")
 
-    # 리소스 개수 정보 출력
-    if best['type'] == 'vCPU':
-        msg.append(f"   Resources: {best['count']} vCPU cores")
-        msg.append(f"   Total RAM: {best['count'] * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB")
+        msg.append(f"\n💻 Available Resource Options:")
+        msg.append(f"{'='*100}")
+
+        # 모든 옵션을 상세하게 출력
+        for i, opt in enumerate(scored_options, 1):
+            is_best = (opt == best)
+            prefix = "⭐" if is_best else f"{i}."
+
+            msg.append(f"\n{prefix} {opt['type']} Configuration:")
+
+            # 리소스 개수 및 스펙 출력
+            if opt['type'] == 'vCPU':
+                msg.append(f"   └─ Resources: {opt['count']} vCPU cores")
+                msg.append(f"   └─ Total RAM: {opt['count'] * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB ({vcpu_config['memory']['default_ram_gb_per_core']}GB per core)")
+                msg.append(f"   └─ Compute Power: {opt['count'] * vcpu_config['performance']['gflops_per_core']:.1f} GFLOPs ({vcpu_config['performance']['gflops_per_core']} GFLOPs per core)")
+            elif opt['type'] == 'vGPU':
+                variant_spec = vgpu_variants[opt['variant']]
+                msg.append(f"   └─ Resources: {opt['count']}x vGPU-{opt['variant']}")
+                msg.append(f"   └─ Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['fp16_tflops']:.2f} TFLOPs (FP16)")
+                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {variant_spec['fp16_tflops'] * opt['count']:.2f} TFLOPs")
+            else:  # vNPU
+                variant_spec = vnpu_variants[opt['variant']]
+                msg.append(f"   └─ Resources: {opt['count']}x vNPU-{opt['variant']}")
+                msg.append(f"   └─ Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['bf16_tflops']:.2f} TFLOPs (BF16)")
+                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {variant_spec['bf16_tflops'] * opt['count']:.2f} TFLOPs")
+
+            # 성능 메트릭
+            msg.append(f"   └─ Performance:")
+            msg.append(f"      • Total Time: {opt['total_time']:.4f}s (Load: {opt['load_time']:.4f}s" +
+                       (f", Transfer: {opt['transfer_time']:.4f}s" if opt['transfer_time'] > 0 else "") +
+                       f", Inference: {opt['inf_time']:.4f}s)")
+            msg.append(f"      • Power: {opt['power_w']:.1f}W")
+            msg.append(f"      • Energy: {opt['energy_j']:.4f}J ({opt['energy_j']/3600:.6f}Wh)")
+            msg.append(f"      • Overall Score: {opt['total_score']:.3f} (Time: {opt['time_norm']:.3f}, Power: {opt['power_norm']:.3f})")
+
+            if is_best:
+                msg.append(f"   └─ ✅ RECOMMENDED (Best overall score)")
+
+        msg.append(f"\n{'='*100}")
+        msg.append(f"\n📊 Quick Comparison Table:")
+        msg.append(f"{'Type':<8} | {'Resources':<25} | {'Time (s)':<10} | {'Power (W)':<10} | {'Energy (J)':<12} | {'Score':<7}")
+        msg.append(f"{'-'*100}")
+        for opt in scored_options:
+            if opt['type'] == 'vCPU':
+                resource_str = f"{opt['count']} cores"
+            else:
+                resource_str = f"{opt['count']}x {opt['variant']}"
+
+            marker = "⭐" if opt == best else "  "
+            msg.append(f"{marker}{opt['type']:<6} | {resource_str:<25} | {opt['total_time']:<10.4f} | {opt['power_w']:<10.1f} | {opt['energy_j']:<12.4f} | {opt['total_score']:<7.3f}")
+
+        msg.append(f"\n💡 Scoring Details:")
+        msg.append(f"   - Overall Score = 60% × Time Score + 40% × Power Score")
+        msg.append(f"   - Lower time and power consumption result in higher scores")
+        msg.append(f"   - Time Score: normalized from 0.0 (worst) to 1.0 (best)")
+        msg.append(f"   - Power Score: normalized from 0.0 (worst) to 1.0 (best)")
     else:
-        msg.append(f"   Resources: {best['count']}x {best['type']}-{best['variant']}")
-        if best['type'] == 'vGPU':
-            variant_spec = vgpu_variants[best['variant']]
-            msg.append(f"   Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['fp16_tflops']} TFLOPs")
-            msg.append(f"   Total: {variant_spec['memory_gb'] * best['count']}GB memory, {variant_spec['fp16_tflops'] * best['count']} TFLOPs")
-        else:  # vNPU
-            variant_spec = vnpu_variants[best['variant']]
-            msg.append(f"   Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['bf16_tflops']} TFLOPs")
-            msg.append(f"   Total: {variant_spec['memory_gb'] * best['count']}GB memory, {variant_spec['bf16_tflops'] * best['count']} TFLOPs")
+        # 간단 출력 모드: 최고 점수 옵션만 한 줄로
+        if best['type'] == 'vCPU':
+            resource_str = f"{best['count']} vCPU cores"
+        else:
+            resource_str = f"{best['count']}x {best['type']}-{best['variant']}"
 
-    msg.append(f"   Execution Time: {best['total_time']:.4f}s")
-    msg.append(f"     - Load: {best['load_time']:.4f}s")
-    if best['transfer_time'] > 0:
-        msg.append(f"     - Transfer: {best['transfer_time']:.4f}s")
-    msg.append(f"     - Inference: {best['inf_time']:.4f}s")
-    msg.append(f"   Power: {best['power_w']:.1f}W")
-    msg.append(f"   Energy: {best['energy_j']:.4f}J ({best['energy_j']/3600:.6f}Wh)")
-
-    msg.append(f"\n📈 Performance Comparison (sorted by score):")
-    for i, opt in enumerate(scored_options, 1):
-        resource_str = f"{opt['count']}x {opt['variant']}" if opt['variant'] else f"{opt['count']} cores"
-        msg.append(f"   {i}. {opt['type']:5s} ({resource_str:12s}) | {opt['total_time']:7.4f}s | {opt['power_w']:7.1f}W | {opt['energy_j']:10.4f}J | Score: {opt['total_score']:.3f}")
-
-    msg.append(f"\n💡 Details:")
-    msg.append(f"   - Time normalization: lower is better (best=1.0, worst=0.0)")
-    msg.append(f"   - Power normalization: lower is better (best=1.0, worst=0.0)")
-    msg.append(f"   - Overall score: 60% time + 40% power")
+        msg.append(f"HW Mapping: {resource_str}")
 
     # 점수 딕셔너리 생성 (기존 인터페이스 호환성)
     scores = {"vCPU": 0, "vGPU": 0, "vNPU": 0}
