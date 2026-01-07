@@ -1,149 +1,316 @@
-def get_hw_info():
-    """하드웨어 스펙 정보 반환"""
-    return {
-        "server_1": {
-            "name": "High-Performance GPU Server",
-            "cpu": {"name": "AMD EPYC 9654 (96-core)", "cores": 96, "memory_gb": 512, "power_w": 360},
-            "gpu": {"name": "NVIDIA H100 (80GB)", "memory_gb": 80, "fp16_tflops": 1000, "power_w": 700},
-            "npu": {"name": "None", "memory_gb": 0, "power_w": 0},
-            "bw": {"ssd_to_cpu": 7.0, "cpu_to_gpu": 64.0, "cpu_to_npu": 0.0}
-        },
-        "server_2": {
-            "name": "Balanced Edge Server",
-            "cpu": {"name": "Intel Xeon Gold 6430 (32-core)", "cores": 32, "memory_gb": 256, "power_w": 270},
-            "gpu": {"name": "NVIDIA RTX 6000 Ada (48GB)", "memory_gb": 48, "fp16_tflops": 330, "power_w": 300},
-            "npu": {"name": "TPUv6", "memory_gb": 7, "bf16_tflops": 200, "power_w": 80},
-            "bw": {"ssd_to_cpu": 5.0, "cpu_to_gpu": 32.0, "cpu_to_npu": 32.0}
-        },
-        "server_3": {
-            "name": "Efficient NPU-Optimized Server",
-            "cpu": {"name": "AMD EPYC 7713 (64-core)", "cores": 64, "memory_gb": 512, "power_w": 225},
-            "gpu": {"name": "NVIDIA A100 (40GB)", "memory_gb": 40, "fp16_tflops": 312, "power_w": 250},
-            "npu": {"name": "Habana Gaudi2", "memory_gb": 10, "bf16_tflops": 300, "power_w": 100},
-            "bw": {"ssd_to_cpu": 6.5, "cpu_to_gpu": 32.0, "cpu_to_npu": 64.0}
-        }
-    }
+import json
+from pathlib import Path
 
 
-def calc_cpu_time(cpu, bw, weight_gb, flops_gflops):
-    """CPU 실행 시간 계산"""
-    load_time = weight_gb / bw["ssd_to_cpu"] if bw["ssd_to_cpu"] > 0 else 999
-    compute_power = cpu["cores"] * 5  # GFLOPS
+RESOURCE_POOL_PATH = Path(__file__).with_name("virtual_resource_pool.json")
+
+
+def get_virtual_resource_pool(config_path=None):
+    """
+    가상 리소스 풀 정의
+
+    Args:
+        config_path: 사용자 정의 리소스 풀 JSON 경로
+
+    Returns:
+        dict: 사용 가능한 가상 리소스 타입과 단위당 성능/전력 정보
+    """
+    path = Path(config_path) if config_path else RESOURCE_POOL_PATH
+    with path.open("r", encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def calculate_required_vcpu(flops_gflops, gflops_per_core=5.0):
+    """
+    필요한 vCPU 코어 수 계산
+
+    Args:
+        flops_gflops: 필요한 GFLOPS
+        gflops_per_core: vCore당 GFLOPS
+
+    Returns:
+        int: 필요한 vCore 수 (올림)
+    """
+    import math
+    return math.ceil(flops_gflops / gflops_per_core)
+
+
+def calculate_required_vram(weight_gb, activation_gb, kv_cache_gb, safety_margin=1.0):
+    """
+    필요한 vRAM 계산
+
+    Args:
+        weight_gb: Weight 메모리 (GB)
+        activation_gb: Activation 메모리 (GB)
+        kv_cache_gb: KV Cache 메모리 (GB)
+        safety_margin: 안전 여유 (GB)
+
+    Returns:
+        float: 필요한 RAM (GB)
+    """
+    return weight_gb + activation_gb + kv_cache_gb + safety_margin
+
+
+def select_minimal_accelerator(required_memory_gb, required_tflops, variants, tflops_key):
+    """
+    요구사항을 만족하는 최소 가속기(vGPU/vNPU) 선택 및 필요 개수 계산
+
+    Args:
+        required_memory_gb: 필요 메모리 (GB)
+        required_tflops: 필요 TFLOPs
+        variants: 가속기 변형 목록
+        tflops_key: TFLOPs 키 ("fp16_tflops" or "bf16_tflops")
+
+    Returns:
+        tuple: (variant_name, variant_spec, count) or (None, None, 0)
+    """
+    import math
+
+    suitable = []
+    for name, spec in variants.items():
+        # 메모리와 연산 성능 모두를 만족해야 함
+        memory_count = math.ceil(required_memory_gb / spec["memory_gb"])
+        compute_count = math.ceil(required_tflops / spec[tflops_key])
+
+        # 둘 중 더 많이 필요한 개수
+        required_count = max(memory_count, compute_count)
+
+        # 총 전력 소비 계산
+        total_power = spec["power_w"] * required_count
+
+        suitable.append((name, spec, required_count, total_power))
+
+    if not suitable:
+        return None, None, 0
+
+    # 전력 소비가 가장 적은 옵션 선택
+    suitable.sort(key=lambda x: x[3])
+    name, spec, count, _ = suitable[0]
+    return name, spec, count
+
+
+def calc_cpu_time(vcpu_cores, bw, weight_gb, flops_gflops):
+    """vCPU 실행 시간 계산"""
+    load_time = weight_gb / bw["ssd_to_cpu_gbps"] if bw["ssd_to_cpu_gbps"] > 0 else 999
+    compute_power = vcpu_cores * 5  # GFLOPS (vCore당 5 GFLOPS)
     inference_time = flops_gflops / compute_power if compute_power > 0 else 999
     return load_time + inference_time, load_time, inference_time
 
 
-def calc_gpu_time(gpu, bw, weight_gb, activation_gb, flops_tflops):
-    """GPU 실행 시간 계산"""
-    load_time = weight_gb / bw["ssd_to_cpu"] + weight_gb / bw["cpu_to_gpu"]
-    transfer_time = activation_gb / bw["cpu_to_gpu"] if activation_gb > 0 else 0
-    inference_time = flops_tflops / gpu["fp16_tflops"] if gpu["fp16_tflops"] > 0 else 999
+def calc_gpu_time(vgpu_spec, vgpu_count, bw, weight_gb, activation_gb, flops_tflops):
+    """vGPU 실행 시간 계산 (병렬 처리 고려)"""
+    load_time = weight_gb / bw["ssd_to_cpu_gbps"] + weight_gb / bw["cpu_to_gpu_gbps"]
+    transfer_time = activation_gb / bw["cpu_to_gpu_gbps"] if activation_gb > 0 else 0
+
+    # 병렬 처리: 여러 GPU가 연산을 나눠서 처리
+    total_compute_power = vgpu_spec["fp16_tflops"] * vgpu_count
+    inference_time = flops_tflops / total_compute_power if total_compute_power > 0 else 999
+
     return load_time + transfer_time + inference_time, load_time, transfer_time, inference_time
 
 
-def calc_npu_time(npu, bw, weight_gb, activation_gb, flops_tflops):
-    """NPU 실행 시간 계산"""
-    load_time = weight_gb / bw["ssd_to_cpu"] + weight_gb / bw["cpu_to_npu"]
-    transfer_time = activation_gb / bw["cpu_to_npu"] if activation_gb > 0 else 0
-    inference_time = flops_tflops / npu["bf16_tflops"] if npu["bf16_tflops"] > 0 else 999
+def calc_npu_time(vnpu_spec, vnpu_count, bw, weight_gb, activation_gb, flops_tflops):
+    """vNPU 실행 시간 계산 (병렬 처리 고려)"""
+    load_time = weight_gb / bw["ssd_to_cpu_gbps"] + weight_gb / bw["cpu_to_npu_gbps"]
+    transfer_time = activation_gb / bw["cpu_to_npu_gbps"] if activation_gb > 0 else 0
+
+    # 병렬 처리: 여러 NPU가 연산을 나눠서 처리
+    total_compute_power = vnpu_spec["bf16_tflops"] * vnpu_count
+    inference_time = flops_tflops / total_compute_power if total_compute_power > 0 else 999
+
     return load_time + transfer_time + inference_time, load_time, transfer_time, inference_time
 
 
 def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, seq_len, kv_cache_mem, model_type="llm"):
-    """가장 빠른 하드웨어 추천"""
-    hw_info = get_hw_info()
-    
-    # 모델 요구사항 계산
-    mem_gb = (weight_mem + activation_mem + kv_cache_mem) / (1024**3)
-    flops_tflops = total_flops / 1e12
-    flops_gflops = total_flops / 1e9
+    """
+    가상 리소스 풀 기반 최적 하드웨어 추천 (성능 중심)
+
+    Args:
+        model_params: 모델 파라미터 수
+        total_flops: 총 FLOPs
+        activation_mem: Activation 메모리 (bytes)
+        weight_mem: Weight 메모리 (bytes)
+        seq_len: 시퀀스 길이 (LLM) 또는 이미지 크기 (CV)
+        kv_cache_mem: KV Cache 메모리 (bytes)
+        model_type: 모델 타입 ("llm" or "cv")
+
+    Returns:
+        tuple: (device_type, scores, messages, power_w, energy_j)
+    """
+    resource_pool = get_virtual_resource_pool()
+
+    # 모델 요구사항 계산 (GB 단위로 변환)
     weight_gb = weight_mem / (1024**3)
     activation_gb = activation_mem / (1024**3)
-    
+    kv_cache_gb = kv_cache_mem / (1024**3)
+    total_mem_gb = weight_gb + activation_gb + kv_cache_gb
+
+    flops_tflops = total_flops / 1e12
+    flops_gflops = total_flops / 1e9
+
+    bw = resource_pool["bandwidth"]
+    vcpu_config = resource_pool["vCPU"]
+    vgpu_variants = resource_pool["vGPU"]["variants"]
+    vnpu_variants = resource_pool["vNPU"]["variants"]
+
     options = []
-    
-    # 각 서버/디바이스 조합 평가
-    for srv_id, srv in hw_info.items():
-        # CPU
-        if mem_gb <= srv["cpu"]["memory_gb"]:
-            total, load, inf = calc_cpu_time(srv["cpu"], srv["bw"], weight_gb, flops_gflops)
-            power_w = srv["cpu"]["power_w"]
-            energy_j = total * power_w  # 에너지 (J = W * s)
-            options.append((srv_id, srv["name"], "CPU", srv["cpu"]["name"], total, {"load": load, "inf": inf, "power_w": power_w, "energy_j": energy_j}))
-        
-        # GPU
-        gpu = srv["gpu"]
-        if gpu["memory_gb"] > 0 and mem_gb <= gpu["memory_gb"]:
-            total, load, trans, inf = calc_gpu_time(gpu, srv["bw"], weight_gb, activation_gb, flops_tflops)
-            power_w = gpu["power_w"]
-            energy_j = total * power_w  # 에너지 (J = W * s)
-            options.append((srv_id, srv["name"], "GPU", gpu["name"], total, {"load": load, "trans": trans, "inf": inf, "power_w": power_w, "energy_j": energy_j}))
-        
-        # NPU
-        npu = srv["npu"]
-        if npu["memory_gb"] > 0 and mem_gb <= npu["memory_gb"]:
-            total, load, trans, inf = calc_npu_time(npu, srv["bw"], weight_gb, activation_gb, flops_tflops)
-            power_w = npu["power_w"]
-            energy_j = total * power_w  # 에너지 (J = W * s)
-            options.append((srv_id, srv["name"], "NPU", npu["name"], total, {"load": load, "trans": trans, "inf": inf, "power_w": power_w, "energy_j": energy_j}))
-    
-    # 실행 가능한 옵션이 없으면 반환 (메모리 필터링 완료)
+
+    # ===== Option 1: vCPU 기반 =====
+    required_vcores = calculate_required_vcpu(flops_gflops, vcpu_config["performance"]["gflops_per_core"])
+    required_vram = calculate_required_vram(weight_gb, activation_gb, kv_cache_gb)
+
+    # vCPU는 메모리가 충분하다고 가정 (default_ram_gb_per_core * vcores)
+    available_ram = required_vcores * vcpu_config["memory"]["default_ram_gb_per_core"]
+    if available_ram < required_vram:
+        # RAM이 부족하면 vCore 수를 늘림
+        import math
+        required_vcores = math.ceil(required_vram / vcpu_config["memory"]["default_ram_gb_per_core"])
+
+    total_time, load_time, inf_time = calc_cpu_time(required_vcores, bw, weight_gb, flops_gflops)
+    power_w = required_vcores * vcpu_config["power_w_per_core"]
+    energy_j = total_time * power_w
+
+    options.append({
+        "type": "vCPU",
+        "count": required_vcores,
+        "variant": None,
+        "spec": f"{required_vcores} vCores, {required_vcores * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB vRAM",
+        "total_time": total_time,
+        "load_time": load_time,
+        "inf_time": inf_time,
+        "transfer_time": 0,
+        "power_w": power_w,
+        "energy_j": energy_j,
+    })
+
+    # ===== Option 2: vGPU 기반 =====
+    vgpu_name, vgpu_spec, vgpu_count = select_minimal_accelerator(
+        total_mem_gb, flops_tflops, vgpu_variants, "fp16_tflops"
+    )
+    if vgpu_spec and vgpu_count > 0:
+        total_time, load_time, trans_time, inf_time = calc_gpu_time(
+            vgpu_spec, vgpu_count, bw, weight_gb, activation_gb, flops_tflops
+        )
+        power_w = vgpu_spec["power_w"] * vgpu_count
+        energy_j = total_time * power_w
+
+        options.append({
+            "type": "vGPU",
+            "count": vgpu_count,
+            "variant": vgpu_name,
+            "spec": f"{vgpu_count}x vGPU-{vgpu_name} ({vgpu_spec['memory_gb']}GB, {vgpu_spec['fp16_tflops']} TFLOPs each)",
+            "total_time": total_time,
+            "load_time": load_time,
+            "inf_time": inf_time,
+            "transfer_time": trans_time,
+            "power_w": power_w,
+            "energy_j": energy_j,
+        })
+
+    # ===== Option 3: vNPU 기반 =====
+    vnpu_name, vnpu_spec, vnpu_count = select_minimal_accelerator(
+        total_mem_gb, flops_tflops, vnpu_variants, "bf16_tflops"
+    )
+    if vnpu_spec and vnpu_count > 0:
+        total_time, load_time, trans_time, inf_time = calc_npu_time(
+            vnpu_spec, vnpu_count, bw, weight_gb, activation_gb, flops_tflops
+        )
+        power_w = vnpu_spec["power_w"] * vnpu_count
+        energy_j = total_time * power_w
+
+        options.append({
+            "type": "vNPU",
+            "count": vnpu_count,
+            "variant": vnpu_name,
+            "spec": f"{vnpu_count}x vNPU-{vnpu_name} ({vnpu_spec['memory_gb']}GB, {vnpu_spec['bf16_tflops']} TFLOPs each)",
+            "total_time": total_time,
+            "load_time": load_time,
+            "inf_time": inf_time,
+            "transfer_time": trans_time,
+            "power_w": power_w,
+            "energy_j": energy_j,
+        })
+
+    # ===== 옵션이 없으면 에러 반환 =====
     if not options:
-        msg = [f"No suitable hardware. Requires {mem_gb:.2f}GB, {flops_tflops:.3f} TFLOPs"]
-        return "CPU", {"CPU": 0, "NPU": 0, "GPU": 0}, msg, 0, 0
-    
-    # 실행 시간과 전력을 normalize하여 종합 점수 계산
-    times_list = [opt[4] for opt in options]
-    powers_list = [opt[5]["power_w"] for opt in options]
-    
+        msg = [f"❌ No suitable virtual resources. Requires {total_mem_gb:.2f}GB, {flops_tflops:.3f} TFLOPs"]
+        return "vCPU", {"vCPU": 0, "vGPU": 0, "vNPU": 0}, msg, 0, 0
+
+    # ===== 종합 점수 계산 (시간 + 전력 기준) =====
+    times_list = [opt["total_time"] for opt in options]
+    powers_list = [opt["power_w"] for opt in options]
+
     min_time = min(times_list)
     max_time = max(times_list)
     min_power = min(powers_list)
     max_power = max(powers_list)
-    
-    # 시간 범위가 0이거나 전력 범위가 0인 경우 처리
+
     time_range = max_time - min_time if max_time > min_time else 1.0
     power_range = max_power - min_power if max_power > min_power else 1.0
-    
-    # 각 옵션의 종합 점수 계산 (낮을수록 좋으므로 역수로 normalize)
+
+    # 각 옵션의 종합 점수 계산 (시간과 전력이 낮을수록 높은 점수)
     scored_options = []
     for opt in options:
-        srv_id, srv_name, dev_type, dev_name, total_time, times = opt
-        power_w = times["power_w"]
-        
-        # Normalize: 0~1 사이 값으로 변환 (낮을수록 좋으므로 1에 가까울수록 좋음)
-        time_norm = 1.0 - ((total_time - min_time) / time_range) if time_range > 0 else 0.5
-        power_norm = 1.0 - ((power_w - min_power) / power_range) if power_range > 0 else 0.5
-        
-        # 종합 점수 (시간과 전력 동일 가중치)
-        total_score = time_norm + power_norm
-        
-        scored_options.append((total_score, srv_id, srv_name, dev_type, dev_name, total_time, times))
-    
-    # 종합 점수가 가장 높은 옵션 선택 (점수가 높을수록 좋음)
-    scored_options.sort(key=lambda x: x[0], reverse=True)
-    _, srv_id, srv_name, dev_type, dev_name, total_time, times = scored_options[0]
-    
-    # 결과 생성
+        time_norm = 1.0 - ((opt["total_time"] - min_time) / time_range) if time_range > 0 else 0.5
+        power_norm = 1.0 - ((opt["power_w"] - min_power) / power_range) if power_range > 0 else 0.5
+
+        # 종합 점수 (시간 60%, 전력 40% 가중치)
+        total_score = 0.6 * time_norm + 0.4 * power_norm
+
+        opt["time_norm"] = time_norm
+        opt["power_norm"] = power_norm
+        opt["total_score"] = total_score
+        scored_options.append(opt)
+
+    # 종합 점수가 가장 높은 옵션 선택
+    scored_options.sort(key=lambda x: x["total_score"], reverse=True)
+    best = scored_options[0]
+
+    # ===== 결과 메시지 생성 =====
     msg = []
-    msg.append(f"Requirements: {mem_gb:.2f}GB, {flops_tflops:.3f} TFLOPs")
-    msg.append(f"\n⚡ Best: {total_time:.3f}s")
-    msg.append(f"   Server: {srv_name} ({srv_id})")
-    msg.append(f"   Device: {dev_type} ({dev_name})")
-    msg.append(f"   - Load: {times['load']:.3f}s, Inference: {times['inf']:.3f}s")
-    if "trans" in times:
-        msg[-1] = f"   - Load: {times['load']:.3f}s, Transfer: {times['trans']:.3f}s, Inference: {times['inf']:.3f}s"
-    msg.append(f"   - Power: {times['power_w']:.0f}W, Energy: {times['energy_j']:.6f}J ({times['energy_j']/3600:.6f}Wh)")
-    
-    msg.append(f"\n📊 All options (sorted by score):")
-    for i, (score, sid, sn, dt, dn, t, ts) in enumerate(scored_options[:5], 1):
-        msg.append(f"   {i}. {dt} on {sn}: {t:.3f}s ({ts['power_w']:.0f}W, {ts['energy_j']:.6f}J) [score: {score:.3f}]")
-    
-    scores = {"CPU": 0, "NPU": 0, "GPU": 0}
-    scores[dev_type] = 100
-    
-    power_w = times['power_w']
-    energy_j = times.get('energy_j', total_time * power_w)
-    
-    return dev_type, scores, msg, power_w, energy_j
+    msg.append(f"📊 Model Requirements:")
+    msg.append(f"   - Total Memory: {total_mem_gb:.2f}GB (Weight: {weight_gb:.2f}GB, Activation: {activation_gb:.2f}GB, KV Cache: {kv_cache_gb:.2f}GB)")
+    msg.append(f"   - Computation: {flops_tflops:.3f} TFLOPs ({flops_gflops:.2f} GFLOPs)")
+
+    msg.append(f"\n⚡ Recommended Configuration:")
+    msg.append(f"   Type: {best['type']}")
+
+    # 리소스 개수 정보 출력
+    if best['type'] == 'vCPU':
+        msg.append(f"   Resources: {best['count']} vCPU cores")
+        msg.append(f"   Total RAM: {best['count'] * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB")
+    else:
+        msg.append(f"   Resources: {best['count']}x {best['type']}-{best['variant']}")
+        if best['type'] == 'vGPU':
+            variant_spec = vgpu_variants[best['variant']]
+            msg.append(f"   Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['fp16_tflops']} TFLOPs")
+            msg.append(f"   Total: {variant_spec['memory_gb'] * best['count']}GB memory, {variant_spec['fp16_tflops'] * best['count']} TFLOPs")
+        else:  # vNPU
+            variant_spec = vnpu_variants[best['variant']]
+            msg.append(f"   Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['bf16_tflops']} TFLOPs")
+            msg.append(f"   Total: {variant_spec['memory_gb'] * best['count']}GB memory, {variant_spec['bf16_tflops'] * best['count']} TFLOPs")
+
+    msg.append(f"   Execution Time: {best['total_time']:.4f}s")
+    msg.append(f"     - Load: {best['load_time']:.4f}s")
+    if best['transfer_time'] > 0:
+        msg.append(f"     - Transfer: {best['transfer_time']:.4f}s")
+    msg.append(f"     - Inference: {best['inf_time']:.4f}s")
+    msg.append(f"   Power: {best['power_w']:.1f}W")
+    msg.append(f"   Energy: {best['energy_j']:.4f}J ({best['energy_j']/3600:.6f}Wh)")
+
+    msg.append(f"\n📈 Performance Comparison (sorted by score):")
+    for i, opt in enumerate(scored_options, 1):
+        resource_str = f"{opt['count']}x {opt['variant']}" if opt['variant'] else f"{opt['count']} cores"
+        msg.append(f"   {i}. {opt['type']:5s} ({resource_str:12s}) | {opt['total_time']:7.4f}s | {opt['power_w']:7.1f}W | {opt['energy_j']:10.4f}J | Score: {opt['total_score']:.3f}")
+
+    msg.append(f"\n💡 Details:")
+    msg.append(f"   - Time normalization: lower is better (best=1.0, worst=0.0)")
+    msg.append(f"   - Power normalization: lower is better (best=1.0, worst=0.0)")
+    msg.append(f"   - Overall score: 60% time + 40% power")
+
+    # 점수 딕셔너리 생성 (기존 인터페이스 호환성)
+    scores = {"vCPU": 0, "vGPU": 0, "vNPU": 0}
+    scores[best["type"]] = 100
+
+    return best["type"], scores, msg, best["power_w"], best["energy_j"]
 

@@ -1,8 +1,21 @@
-# PyTorch model files
+# PyTorch / ONNX model files
 *.pt
 *.onnx
-# Log directory
+
+# Logs
+*.log
 log/*
-./src/onnx/onnx_models/cv/*
-./src/onnx/onnx_models/llm/*
-./src/onnx/onnx_models/*
+src/log/*
+
+# ONNX exported models
+src/onnx/onnx_models/
+src/onnx/onnx_models/cv/*
+src/onnx/onnx_models/llm/*
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Jupyter
+.ipynb_checkpoints/

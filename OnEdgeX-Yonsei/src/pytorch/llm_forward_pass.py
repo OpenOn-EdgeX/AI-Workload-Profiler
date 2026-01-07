@@ -194,13 +194,20 @@ def run_profiled_forward_pass(model_name, seq_len, dtype_bytes, device):
                     flops = 2 * batch_size * in_features * out_features
 
             elif isinstance(module, torch.nn.Embedding):
-                # Embedding: lookup operation (minimal compute)
-                flops = 0
+                # Embedding: lookup operation
+                # 각 토큰마다 vocab_size 중 하나를 선택하고 embedding_dim 크기의 벡터를 복사
+                # FLOPs = num_tokens * embedding_dim (메모리 읽기 연산)
+                if inp_shape and out_shape:
+                    num_tokens = torch.tensor(inp_shape).prod().item()
+                    embedding_dim = out_shape[-1]
+                    flops = num_tokens * embedding_dim
 
-            elif isinstance(module, torch.nn.LayerNorm):
-                # LayerNorm
+            elif isinstance(module, torch.nn.LayerNorm) or 'norm' in module.__class__.__name__.lower():
+                # LayerNorm / RMSNorm
+                # 연산: mean, variance, normalize, scale, shift
+                # RMSNorm은 mean 없이 RMS만 사용하므로 약간 더 적지만 비슷하게 계산
                 if inp_shape:
-                    flops = 4 * torch.tensor(inp_shape).prod().item()
+                    flops = 5 * torch.tensor(inp_shape).prod().item()
 
             # Classify operation
             op_type = "Other"
