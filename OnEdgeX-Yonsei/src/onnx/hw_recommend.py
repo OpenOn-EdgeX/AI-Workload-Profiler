@@ -68,12 +68,22 @@ def select_minimal_accelerator(required_memory_gb, required_tflops, variants, tf
 
     suitable = []
     for name, spec in variants.items():
+        # num_cores는 해당 variant를 사용할 수 있는 최대 개수 제약
+        max_units = spec.get("num_cores", 1)
+        
         # 메모리와 연산 성능 모두를 만족해야 함
         memory_count = math.ceil(required_memory_gb / spec["memory_gb"])
-        compute_count = math.ceil(required_tflops / spec[tflops_key])
+        
+        # 계산 성능: tflops_key는 이미 전체 가속기의 계산 파워를 나타냄
+        compute_count = math.ceil(required_tflops / spec[tflops_key]) if spec[tflops_key] > 0 else 999
 
         # 둘 중 더 많이 필요한 개수
         required_count = max(memory_count, compute_count)
+        
+        # 최대 사용 가능 개수 제약 확인
+        if required_count > max_units:
+            # 이 variant로는 요구사항을 만족할 수 없음
+            continue
 
         # 총 전력 소비 계산
         total_power = spec["power_w"] * required_count
@@ -103,6 +113,7 @@ def calc_gpu_time(vgpu_spec, vgpu_count, bw, weight_gb, activation_gb, flops_tfl
     transfer_time = activation_gb / bw["cpu_to_gpu_gbps"] if activation_gb > 0 else 0
 
     # 병렬 처리: 여러 GPU가 연산을 나눠서 처리
+    # fp16_tflops는 이미 각 가속기의 전체 계산 파워를 나타냄 (num_cores는 내부 구조 정보)
     total_compute_power = vgpu_spec["fp16_tflops"] * vgpu_count
     inference_time = flops_tflops / total_compute_power if total_compute_power > 0 else 999
 
@@ -115,6 +126,7 @@ def calc_npu_time(vnpu_spec, vnpu_count, bw, weight_gb, activation_gb, flops_tfl
     transfer_time = activation_gb / bw["cpu_to_npu_gbps"] if activation_gb > 0 else 0
 
     # 병렬 처리: 여러 NPU가 연산을 나눠서 처리
+    # bf16_tflops는 이미 각 가속기의 전체 계산 파워를 나타냄 (num_cores는 내부 구조 정보)
     total_compute_power = vnpu_spec["bf16_tflops"] * vnpu_count
     inference_time = flops_tflops / total_compute_power if total_compute_power > 0 else 999
 
@@ -195,11 +207,12 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         power_w = vgpu_spec["power_w"] * vgpu_count
         energy_j = total_time * power_w
 
+        max_units = vgpu_spec.get("num_cores", 1)
         options.append({
             "type": "vGPU",
             "count": vgpu_count,
             "variant": vgpu_name,
-            "spec": f"{vgpu_count}x vGPU-{vgpu_name} ({vgpu_spec['memory_gb']}GB, {vgpu_spec['fp16_tflops']} TFLOPs each)",
+            "spec": f"{vgpu_count}x vGPU-{vgpu_name} ({vgpu_spec['memory_gb']}GB, {vgpu_spec['fp16_tflops']} TFLOPs each, max {max_units} units)",
             "total_time": total_time,
             "load_time": load_time,
             "inf_time": inf_time,
@@ -219,11 +232,12 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         power_w = vnpu_spec["power_w"] * vnpu_count
         energy_j = total_time * power_w
 
+        max_units = vnpu_spec.get("num_cores", 1)
         options.append({
             "type": "vNPU",
             "count": vnpu_count,
             "variant": vnpu_name,
-            "spec": f"{vnpu_count}x vNPU-{vnpu_name} ({vnpu_spec['memory_gb']}GB, {vnpu_spec['bf16_tflops']} TFLOPs each)",
+            "spec": f"{vnpu_count}x vNPU-{vnpu_name} ({vnpu_spec['memory_gb']}GB, {vnpu_spec['bf16_tflops']} TFLOPs each, max {max_units} units)",
             "total_time": total_time,
             "load_time": load_time,
             "inf_time": inf_time,
@@ -293,14 +307,18 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
                 msg.append(f"   └─ Compute Power: {opt['count'] * vcpu_config['performance']['gflops_per_core']:.1f} GFLOPs ({vcpu_config['performance']['gflops_per_core']} GFLOPs per core)")
             elif opt['type'] == 'vGPU':
                 variant_spec = vgpu_variants[opt['variant']]
-                msg.append(f"   └─ Resources: {opt['count']}x vGPU-{opt['variant']}")
+                max_units = variant_spec.get("num_cores", 1)
+                total_compute = variant_spec['fp16_tflops'] * opt['count']
+                msg.append(f"   └─ Resources: {opt['count']}x vGPU-{opt['variant']} (max {max_units} units)")
                 msg.append(f"   └─ Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['fp16_tflops']:.2f} TFLOPs (FP16)")
-                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {variant_spec['fp16_tflops'] * opt['count']:.2f} TFLOPs")
+                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {total_compute:.2f} TFLOPs")
             else:  # vNPU
                 variant_spec = vnpu_variants[opt['variant']]
-                msg.append(f"   └─ Resources: {opt['count']}x vNPU-{opt['variant']}")
+                max_units = variant_spec.get("num_cores", 1)
+                total_compute = variant_spec['bf16_tflops'] * opt['count']
+                msg.append(f"   └─ Resources: {opt['count']}x vNPU-{opt['variant']} (max {max_units} units)")
                 msg.append(f"   └─ Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['bf16_tflops']:.2f} TFLOPs (BF16)")
-                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {variant_spec['bf16_tflops'] * opt['count']:.2f} TFLOPs")
+                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {total_compute:.2f} TFLOPs")
 
             # 성능 메트릭
             msg.append(f"   └─ Performance:")
