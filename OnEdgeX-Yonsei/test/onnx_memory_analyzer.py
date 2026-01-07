@@ -731,9 +731,9 @@ def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
         # LLM 모델: ./onnx_models/llm/{model_name}/model.onnx 또는 decoder_model.onnx
         model_basename = model_name.split("/")[-1].lower()
         possible_paths = [
-            Path("./onnx_models/llm") / model_basename / "model.onnx",
-            Path("./onnx_models/llm") / model_basename / "decoder_model.onnx",
-            Path("./onnx_models/llm") / model_basename / f"{model_basename}.onnx",
+            Path("../src/onnx/onnx_models/llm") / model_basename / "model.onnx",
+            Path("../src/onnx/onnx_models/llm") / model_basename / "decoder_model.onnx",
+            Path("../src/onnx/onnx_models/llm") / model_basename / f"{model_basename}.onnx",
         ]
         for path in possible_paths:
             if path.exists():
