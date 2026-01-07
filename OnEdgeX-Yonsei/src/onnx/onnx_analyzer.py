@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ONNX 모델 메모리 사용량 및 FLOPs 분석 도구
-CV와 LLM 모델 모두 지원
+ONNX model memory usage and FLOPs analysis tool
+Supports both CV and LLM models
 """
 
-import argparse
 import struct
 import onnx
 import numpy as np
@@ -30,7 +29,7 @@ DTYPE_SIZE_MAP: Dict[str, int] = {
 }
 
 def get_tensor_size(shape: List[int], dtype: str) -> int:
-    """텐서의 메모리 크기 계산 (bytes)"""
+    """Calculate tensor memory size in bytes"""
     if not shape:
         return 0
     total_elements = 1
@@ -41,7 +40,7 @@ def get_tensor_size(shape: List[int], dtype: str) -> int:
     return total_elements * bytes_per_element
 
 def broadcast_shapes(shape1: List[int], shape2: List[int]) -> List[int]:
-    """두 shape을 broadcasting 규칙에 따라 결합"""
+    """Combine two shapes following broadcasting rules"""
     if not shape1:
         return shape2
     if not shape2:
@@ -67,11 +66,11 @@ def broadcast_shapes(shape1: List[int], shape2: List[int]) -> List[int]:
 def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: int = 1024, 
                         img_height: int = 224, img_width: int = 224, channels: int = 3,
                         model_type: str = "llm") -> Dict[str, List[int]]:
-    """모델의 모든 텐서 shape을 추적하는 딕셔너리 생성"""
+    """Build dictionary tracking all tensor shapes in the model"""
     tensor_shapes = {}
     
     if model_type == "llm":
-        # LLM: Architecture 정보 추출
+        # Extract LLM architecture info
         hidden_dim = 0
         num_heads = 0
         for init in model.graph.initializer:
@@ -87,15 +86,14 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
             num_heads = 8
             hidden_dim = 1024
     else:
-        # CV 모델
         hidden_dim = 0
         num_heads = 0
     
-    # initializer (가중치) shape 저장
+    # Store initializer (weight) shapes
     for init in model.graph.initializer:
         tensor_shapes[init.name] = list(init.dims)
     
-    # input shape 저장
+    # Store input shapes
     for input_tensor in model.graph.input:
         if input_tensor.name not in tensor_shapes:
             shape = []
@@ -135,7 +133,7 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                             shape.append(1)
             tensor_shapes[input_tensor.name] = shape
     
-    # 여러 번 순회하여 최대한 많은 텐서 추론
+    # Iterate multiple times to infer maximum tensor shapes
     max_iterations = 15
     for iteration in range(max_iterations):
         prev_count = len(tensor_shapes)
@@ -393,7 +391,7 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                             tensor_shapes[output_name] = output_shape
                 
                 else:
-                    # 기타 연산: 첫 번째 입력의 shape을 출력으로 전파
+                    # Propagate first input shape to output for other operations
                     if input_shapes and input_shapes[0] is not None:
                         for output_name in node.output:
                             if output_name not in tensor_shapes:
@@ -405,17 +403,17 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
         if len(tensor_shapes) == prev_count:
             break
     
-    # Architecture-Aware Fallback: Shape inference 실패한 attention MatMul 노드 처리
+    # Architecture-aware fallback for attention MatMul nodes with failed shape inference
     if model_type == "llm" and hidden_dim > 0 and num_heads > 0:
         head_dim = hidden_dim // num_heads if num_heads > 0 else 128
         for node in model.graph.node:
-            # self_attn MatMul 노드 찾기
+            # Find self_attn MatMul nodes
             if 'self_attn' in (node.name or '') and node.op_type == 'MatMul':
                 if len(node.input) >= 2:
                     inp0_name = node.input[0]
                     inp1_name = node.input[1]
                     
-                    # 입력 shape이 없거나 1D인 경우 fallback 적용
+                    # Apply fallback if input shape is missing or 1D
                     inp0_shape = tensor_shapes.get(inp0_name)
                     inp1_shape = tensor_shapes.get(inp1_name)
                     
@@ -437,12 +435,12 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
 
 def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int]], 
                          batch_size: int = 1, seq_len: int = 512) -> int:
-    """ONNX 노드의 FLOPs 계산"""
+    """Calculate FLOPs for an ONNX node"""
     op_type = node.op_type
     flops = 0
 
     def get_elements(shape: List[int]) -> int:
-        """Shape에서 총 element 수 계산"""
+        """Calculate total number of elements from shape"""
         if not shape:
             return 0
         elements = 1
@@ -580,7 +578,7 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
 def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: int = 1024,
                           img_height: int = 224, img_width: int = 224, channels: int = 3,
                           model_type: str = "llm") -> Tuple[int, Dict]:
-    """ONNX 모델의 전체 FLOPs 계산"""
+    """Calculate total FLOPs for an ONNX model"""
     tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels, model_type)
     
     total_flops = 0
@@ -598,7 +596,6 @@ def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: 
     
     return total_flops, flops_by_op
 
-# ========== CV 모델 메모리 분석 함수들 ==========
 
 def get_tensor_shape_from_value_info_cv(
     model: onnx.ModelProto, 
@@ -609,7 +606,7 @@ def get_tensor_shape_from_value_info_cv(
     channels: int = 3,
     input_shape_ref: Optional[List[int]] = None
 ) -> Optional[List[int]]:
-    """CV 모델의 텐서 shape을 value_info에서 추출"""
+    """Extract tensor shape from value_info for CV models"""
     all_value_infos = list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output)
     
     for value_info in all_value_infos:
@@ -633,7 +630,7 @@ def get_tensor_shape_from_value_info_cv(
                     else:
                         shape.append(1)
             
-            # 입력 shape 참조를 사용한 스케일링
+            # Scale using input shape reference
             if input_shape_ref and len(shape) >= 4 and len(input_shape_ref) >= 4:
                 is_input = tensor_name in [inp.name for inp in model.graph.input]
                 if not is_input and not has_dynamic:
@@ -648,7 +645,7 @@ def get_tensor_shape_from_value_info_cv(
     return None
 
 def get_tensor_dtype_from_value_info(model: onnx.ModelProto, tensor_name: str) -> Optional[str]:
-    """텐서의 데이터 타입을 value_info에서 추출"""
+    """Extract tensor data type from value_info"""
     all_value_infos = list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output)
     
     for value_info in all_value_infos:
@@ -904,14 +901,14 @@ def analyze_cv_model(
 ) -> Dict:
     initializer_names = {init.name for init in model.graph.initializer}
     
-    # 1. 가중치 메모리 계산
+    # Calculate weight memory
     total_weight_memory = 0
     for initializer in model.graph.initializer:
         shape = list(initializer.dims)
         dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
         total_weight_memory += get_tensor_size(shape, dtype_str)
     
-    # 2. 입력 메모리 계산
+    # Calculate input memory
     total_input_memory = 0
     for input_tensor in model.graph.input:
         if input_tensor.name not in initializer_names:
@@ -921,7 +918,7 @@ def analyze_cv_model(
             )
             total_input_memory += get_tensor_size(shape, dtype)
     
-    # 3. 출력 메모리 계산
+    # Calculate output memory
     total_output_memory = 0
     for output_tensor in model.graph.output:
         shape = None
@@ -943,7 +940,7 @@ def analyze_cv_model(
         )
         total_output_memory += get_tensor_size(shape, dtype)
     
-    # 4. Activation 버퍼 크기 계산
+    # Calculate activation buffer size
     activation_result = calculate_activation_buffer_size_cv(
         model,
         batch_size=batch_size,
@@ -953,7 +950,7 @@ def analyze_cv_model(
         bytes_per_elem=bytes_per_elem
     )
     
-    # 5. 종합 결과 계산
+    # Calculate total memory
     total_memory = (
         total_weight_memory + 
         total_input_memory + 
@@ -1063,11 +1060,10 @@ def analyze_llm_model(
     }
 
 def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
-    """ONNX 모델 파일 경로 찾기"""
+    """Find ONNX model file path"""
     if model_type == "cv":
-        # torchvision 모델명 처리: 소문자 변환 및 '/' -> '_' 변환
+        # Normalize torchvision model name: lowercase and replace '/' with '_'
         model_basename = model_name.lower().replace("/", "_").replace(".pt", "").replace(".onnx", "")
-        # export_cv_to_onnx에서 저장하는 기본 이름은 model.onnx
         onnx_path = Path("./onnx_models/cv") / model_basename / "model.onnx"
         if onnx_path.exists():
             return onnx_path
@@ -1091,19 +1087,16 @@ def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
 
 def export_llm_to_onnx(model_name: str) -> Path:
     """
-    Hugging Face Hub에서 LLM을 내려받아 ONNX로 export.
-    이미 export 되어 있다면 해당 경로를 그대로 사용.
-
-    구현은 test/model2onnx_convert.py 의 convert_llm_model 과 동일하게
-    optimum.exporters.onnx.main_export 를 사용해서 간단히 처리한다.
+    Download LLM from Hugging Face Hub and export to ONNX.
+    Uses existing exported model if available.
     """
     from optimum.exporters.onnx import main_export
     import torch
 
-    # 모델 이름에서 베이스 이름 추출 (예: meta-llama/Llama-2-7b-hf -> llama-2-7b-hf)
+    # Extract base name from model name (e.g., meta-llama/Llama-2-7b-hf -> llama-2-7b-hf)
     model_basename = model_name.split("/")[-1].lower()
 
-    # ./onnx_models/llm/{모델이름}/ 폴더에 저장
+    # Save to ./onnx_models/llm/{model_name}/ directory
     output_dir = Path("./onnx_models/llm") / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1113,10 +1106,10 @@ def export_llm_to_onnx(model_name: str) -> Path:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    print(f"ONNX 모델을 찾을 수 없습니다. Hugging Face에서 모델을 내려받아 ONNX로 변환합니다: {model_name}")
-    print(f"ONNX 변환 시작 (optimum 사용, device={device})...")
+    print(f"ONNX model not found. Downloading from Hugging Face and converting to ONNX: {model_name}")
+    print(f"Starting ONNX conversion (using optimum, device={device})...")
 
-    # optimum main_export 사용 (model2onnx_convert.py 와 동일 스타일)
+    # Use optimum main_export
     main_export(
         model_name_or_path=model_name,
         output=str(output_dir),
@@ -1132,9 +1125,9 @@ def export_llm_to_onnx(model_name: str) -> Path:
 
 def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 224) -> Path:
     """
-    CV 모델을 ONNX로 export (torchvision.models 사용).
+    Export CV model to ONNX using torchvision.models.
     
-    지원 모델: resnet50, resnet101, efficientnet_b7, vit_b_16
+    Supported models: resnet50, resnet101, efficientnet_b7, vit_b_16
     """
     import torch
     from torchvision.models import (
@@ -1150,19 +1143,18 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
 
     model_basename = model_name.lower().replace("/", "_")
 
-    # ./onnx_models/cv/{모델이름}/ 폴더에 저장
+    # Save to ./onnx_models/cv/{model_name}/ directory
     output_dir = Path("./onnx_models/cv") / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # 최종적으로 이 경로에 model.onnx 를 두는 것을 목표로 함
     onnx_path = output_dir / "model.onnx"
     if onnx_path.exists():
         return onnx_path
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     
-    # torchvision 모델 로드
-    print(f"[export_cv_to_onnx] torchvision 모델을 ONNX로 변환: {model_name}")
+    # Load torchvision model
+    print(f"[export_cv_to_onnx] Converting torchvision model to ONNX: {model_name}")
     print(f"  device={device}, img_size=({img_height}, {img_width})")
     
     if model_name == "resnet50":
@@ -1186,11 +1178,11 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
     model.eval()
     model = model.to(device)
 
-    # 더미 입력 생성
+    # Create dummy input
     dummy_input = torch.randn(1, 3, img_height, img_width, device=device)
 
-    # ONNX export
-    print("  ONNX export 시작...")
+    # Export to ONNX
+    print("  Starting ONNX export...")
     torch.onnx.export(
         model,
         dummy_input,
@@ -1200,13 +1192,13 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
         do_constant_folding=True,
         input_names=['input'],
         output_names=['output'],
-        dynamic_axes=None,  # 정적 shape 사용
+        dynamic_axes=None,  # Use static shape
     )
 
     if not onnx_path.exists():
         raise FileNotFoundError(f"Exported CV ONNX model not found at: {onnx_path}")
 
-    print(f"[export_cv_to_onnx] ONNX 저장 완료: {onnx_path}")
+    print(f"[export_cv_to_onnx] ONNX export completed: {onnx_path}")
     return onnx_path
 
 def analyze_onnx_model(
@@ -1219,31 +1211,31 @@ def analyze_onnx_model(
     skip_flops: bool = False
 ) -> Dict:
     """
-    ONNX 모델의 메모리 사용량 및 FLOPs 분석
+    Analyze memory usage and FLOPs of an ONNX model
     
     Args:
-        model_path: ONNX 모델 파일 경로 또는 모델 이름 (HF repo id 또는 로컬 경로)
-        model_type: 모델 타입 ("cv" 또는 "llm")
-        batch_size: 배치 크기 (기본값: 1)
-        seq_len: 시퀀스 길이 (LLM 모델용, 기본값: 1024)
-        img_height: 이미지 높이 (CV 모델용, 기본값: 224)
-        img_width: 이미지 너비 (CV 모델용, 기본값: 224)
-        skip_flops: FLOPs 계산 건너뛰기 여부 (기본값: False)
+        model_path: ONNX model file path or model name (HF repo id or local path)
+        model_type: Model type ("cv" or "llm")
+        batch_size: Batch size (default: 1)
+        seq_len: Sequence length for LLM models (default: 1024)
+        img_height: Image height for CV models (default: 224)
+        img_width: Image width for CV models (default: 224)
+        skip_flops: Skip FLOPs calculation (default: False)
     
     Returns:
-        분석 결과 딕셔너리:
-        - CV 모델: weight_memory_mb, input_memory_mb, output_memory_mb, 
-                   total_memory_mb, flops (GFLOPs, skip_flops=False인 경우)
-        - LLM 모델: weight_memory_gb, kv_cache_gb, input_memory_mb, 
-                    output_memory_mb, total_memory_gb, flops (GFLOPs, skip_flops=False인 경우)
+        Analysis result dictionary:
+        - CV models: weight_memory_mb, input_memory_mb, output_memory_mb, 
+                     total_memory_mb, flops (GFLOPs, if skip_flops=False)
+        - LLM models: weight_memory_gb, kv_cache_gb, input_memory_mb, 
+                      output_memory_mb, total_memory_gb, flops (GFLOPs, if skip_flops=False)
     
     Raises:
-        FileNotFoundError: 모델 파일을 찾을 수 없는 경우 (LLM의 경우 HF export 실패 포함)
-        Exception: 모델 로딩 또는 분석 중 오류 발생 시
+        FileNotFoundError: If model file not found (includes HF export failure for LLMs)
+        Exception: If error occurs during model loading or analysis
     """
     onnx_path = find_onnx_model_path(model_type, model_path)
     
-    # 로컬에 ONNX가 없으면 타입에 따라 자동 export 시도
+    # Auto-export if ONNX not found locally
     if onnx_path is None:
         if model_type == "llm":
             onnx_path = export_llm_to_onnx(model_path)
@@ -1263,7 +1255,7 @@ def analyze_onnx_model(
         'batch_size': batch_size,
     }
     
-    # 메모리 분석
+    # Memory analysis
     if model_type == "cv":
         memory_result = analyze_cv_model(
             model=model,
@@ -1299,7 +1291,7 @@ def analyze_onnx_model(
             'hidden_dim': memory_result['hidden_dim'],
         })
     
-    # FLOPs 분석
+    # FLOPs analysis
     if not skip_flops:
         if model_type == "cv":
             total_flops, flops_by_op = calculate_total_flops(
