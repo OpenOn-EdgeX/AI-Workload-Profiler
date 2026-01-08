@@ -126,6 +126,7 @@ Examples:
             print(f"  weight: {result['weight_memory_mb']:.2f} MB")
             print(f"  input: {result['input_memory_mb']:.2f} MB")
             print(f"  output: {result['output_memory_mb']:.2f} MB")
+            print(f"  activation: {result['activation_buffer_mb']:.2f} MB")
             print(f"  total: {result['total_memory_mb']:.2f} MB")
         else:  # llm
             print(f"  weight: {result['weight_memory_gb']:.2f} GB")

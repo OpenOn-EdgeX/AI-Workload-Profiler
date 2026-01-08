@@ -28,6 +28,7 @@ DTYPE_SIZE_MAP: Dict[str, int] = {
     'DOUBLE': 8,
 }
 
+
 def get_tensor_size(shape: List[int], dtype: str) -> int:
     """Calculate tensor memory size in bytes"""
     if not shape:
@@ -220,6 +221,29 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                         for output_name in node.output:
                             tensor_shapes[output_name] = output_shape
                 
+                elif node.op_type == 'Gemm':
+                    # Gemm: Y = alpha * A * B + beta * C
+                    input0_shape = tensor_shapes.get(node.input[0])
+                    input1_shape = tensor_shapes.get(node.input[1])
+                    
+                    if input0_shape and input1_shape:
+                        # Gemm typically: (M, K) * (K, N) -> (M, N)
+                        if len(input0_shape) >= 2 and len(input1_shape) >= 2:
+                            output_shape = input0_shape[:-1] + [input1_shape[-1]]
+                        elif len(input0_shape) == 2 and len(input1_shape) == 2:
+                            output_shape = [input0_shape[0], input1_shape[1]]
+                        else:
+                            output_shape = input0_shape
+                        
+                        # Check if there's a bias (C)
+                        if len(node.input) > 2:
+                            input2_shape = tensor_shapes.get(node.input[2])
+                            if input2_shape:
+                                output_shape = broadcast_shapes(output_shape, input2_shape)
+                        
+                        for output_name in node.output:
+                            tensor_shapes[output_name] = output_shape
+                
                 elif node.op_type in ['Add', 'Sub', 'Mul', 'Div', 'And', 'Or', 'Xor']:
                     input0_shape = tensor_shapes.get(node.input[0])
                     input1_shape = tensor_shapes.get(node.input[1]) if len(node.input) > 1 else None
@@ -312,6 +336,12 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                             tensor_shapes[output_name] = input0_shape
                 
                 elif node.op_type == 'LayerNormalization':
+                    input0_shape = tensor_shapes.get(node.input[0])
+                    if input0_shape:
+                        for output_name in node.output:
+                            tensor_shapes[output_name] = input0_shape
+                
+                elif node.op_type in ['BatchNormalization', 'InstanceNormalization', 'GroupNormalization']:
                     input0_shape = tensor_shapes.get(node.input[0])
                     if input0_shape:
                         for output_name in node.output:
@@ -897,120 +927,287 @@ def calculate_activation_buffer_size_cv(
     channels: int = 3,
     bytes_per_elem: int = 4
 ) -> Dict:
-    initializer_names = {init.name for init in model.graph.initializer}
-    graph_input_names = {inp.name for inp in model.graph.input}
-    graph_output_names = {out.name for out in model.graph.output}
+    # ONNX shape inference를 사용하여 shape 정보 추론
+    try:
+        import onnx.shape_inference
+        model_with_shapes = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=False)
+    except Exception:
+        model_with_shapes = model
     
-    input_shape_ref = None
-    for inp in model.graph.input:
-        if inp.name not in initializer_names:
-            for dim in inp.type.tensor_type.shape.dim:
-                if dim.dim_value > 0:
-                    if input_shape_ref is None:
-                        input_shape_ref = []
-                    input_shape_ref.append(dim.dim_value)
-            if input_shape_ref and len(input_shape_ref) >= 4:
-                break
+    initializer_names = {init.name for init in model_with_shapes.graph.initializer}
+    graph_input_names = {inp.name for inp in model_with_shapes.graph.input}
+    graph_output_names = {out.name for out in model_with_shapes.graph.output}
     
-    if input_shape_ref is None or len(input_shape_ref) < 4:
-        input_shape_ref = [batch_size, channels, 224, 224]
+    # 모든 노드의 출력 텐서 수집
+    all_output_tensors = set()
+    for node in model_with_shapes.graph.node:
+        for output in node.output:
+            all_output_tensors.add(output)
     
-    tensor_consumers: Dict[str, List[int]] = defaultdict(list)
+    # 중간 activation 텐서 = 노드 출력 중에서 input, output, initializer가 아닌 것들
+    activation_names = all_output_tensors - graph_input_names - graph_output_names - initializer_names
+    
+    # value_info에서 shape 정보 가져오기
+    value_info_map = {}
+    for vi in model_with_shapes.graph.value_info:
+        value_info_map[vi.name] = vi
+    
+    # input과 output도 value_info에 포함
+    for inp in model_with_shapes.graph.input:
+        value_info_map[inp.name] = inp
+    for out in model_with_shapes.graph.output:
+        value_info_map[out.name] = out
+    
+    # 각 activation 텐서의 메모리 크기 계산
     tensor_sizes: Dict[str, int] = {}
     tensor_dtypes: Dict[str, str] = {}
     tensor_shapes: Dict[str, List[int]] = {}
     
-    for inp in model.graph.input:
+    # Input 텐서 처리
+    for inp in model_with_shapes.graph.input:
         if inp.name not in initializer_names:
-            shape = [batch_size, channels, img_height, img_width]
+            shape = []
+            for dim in inp.type.tensor_type.shape.dim:
+                if dim.dim_value > 0:
+                    shape.append(dim.dim_value)
+                elif dim.dim_param:
+                    if len(shape) == 0:
+                        shape.append(batch_size)
+                    elif len(shape) == 1:
+                        shape.append(channels)
+                    elif len(shape) == 2:
+                        shape.append(img_height)
+                    elif len(shape) == 3:
+                        shape.append(img_width)
+                    else:
+                        shape.append(1)
+                else:
+                    if len(shape) == 0:
+                        shape.append(batch_size)
+                    elif len(shape) == 1:
+                        shape.append(channels)
+                    elif len(shape) == 2:
+                        shape.append(img_height)
+                    elif len(shape) == 3:
+                        shape.append(img_width)
+                    else:
+                        shape.append(1)
+            
+            if not shape:
+                shape = [batch_size, channels, img_height, img_width]
+            
             tensor_shapes[inp.name] = shape
-            dtype = get_tensor_dtype_from_value_info(model, inp.name) or "FLOAT"
-            total_elements = batch_size * channels * img_height * img_width
-            dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
-            tensor_sizes[inp.name] = total_elements * dtype_size
+            dtype = onnx.TensorProto.DataType.Name(inp.type.tensor_type.elem_type)
             tensor_dtypes[inp.name] = dtype
+            tensor_sizes[inp.name] = get_tensor_size(shape, dtype)
     
+    # Activation 텐서 처리
+    for act_name in activation_names:
+        if act_name in value_info_map:
+            vi = value_info_map[act_name]
+            shape = []
+            for dim in vi.type.tensor_type.shape.dim:
+                if dim.HasField('dim_value') and dim.dim_value > 0:
+                    shape.append(dim.dim_value)
+                elif dim.HasField('dim_param'):
+                    # 동적 차원인 경우, 입력 shape을 참조
+                    if graph_input_names and len(model_with_shapes.graph.input) > 0:
+                        input_shape = model_with_shapes.graph.input[0].type.tensor_type.shape.dim
+                        if len(input_shape) > 0 and input_shape[0].HasField('dim_value'):
+                            shape.append(input_shape[0].dim_value)
+                        else:
+                            shape.append(batch_size)
+                    else:
+                        shape.append(batch_size)
+                else:
+                    shape.append(1)
+            
+            if not shape:
+                shape = [1]
+            
+            tensor_shapes[act_name] = shape
+            dtype = onnx.TensorProto.DataType.Name(vi.type.tensor_type.elem_type)
+            tensor_dtypes[act_name] = dtype
+            tensor_sizes[act_name] = get_tensor_size(shape, dtype)
+    
+    # Output 텐서 처리
+    for out in model_with_shapes.graph.output:
+        if out.name not in tensor_sizes:
+            shape = []
+            for dim in out.type.tensor_type.shape.dim:
+                if dim.dim_value > 0:
+                    shape.append(dim.dim_value)
+                elif dim.dim_param:
+                    if len(shape) == 0:
+                        shape.append(batch_size)
+                    else:
+                        shape.append(1)
+                else:
+                    shape.append(1)
+            
+            if not shape:
+                shape = [batch_size, 1000]  # 기본값
+            
+            tensor_shapes[out.name] = shape
+            dtype = onnx.TensorProto.DataType.Name(out.type.tensor_type.elem_type)
+            tensor_dtypes[out.name] = dtype
+            tensor_sizes[out.name] = get_tensor_size(shape, dtype)
+    
+    # 각 텐서가 어느 노드에서 생성되고 사용되는지 추적
+    tensor_producer = {}  # 텐서 -> 생성 노드
+    tensor_consumers: Dict[str, List[int]] = defaultdict(list)  # 텐서 -> 사용 노드 리스트
+    
+    for i, node in enumerate(model_with_shapes.graph.node):
+        for output in node.output:
+            if output in activation_names:
+                tensor_producer[output] = i
+        for input_tensor in node.input:
+            if input_tensor in activation_names:
+                tensor_consumers[input_tensor].append(i)
+    
+    # 그래프를 순회하면서 동시에 존재하는 activation 메모리 계산
+    active_tensors: Set[str] = set()
+    max_active_memory = 0
+    current_activation_memory = 0
+    
+    # Input activation 추가
+    for inp_name in graph_input_names:
+        if inp_name not in initializer_names and inp_name in tensor_sizes:
+            active_tensors.add(inp_name)
+            current_activation_memory += tensor_sizes[inp_name]
+    
+    # 각 노드를 순차적으로 실행
+    for i, node in enumerate(model_with_shapes.graph.node):
+        # 노드 실행 중: 입력 activation은 아직 메모리에 있고, 출력도 생성됨
+        # 먼저 출력 activation을 추가 (노드 실행 중 메모리 피크 계산)
+        temp_output_memory = 0
+        for output in node.output:
+            if output in activation_names and output in tensor_sizes:
+                if output not in active_tensors:
+                    temp_output_memory += tensor_sizes[output]
+        
+        # 노드 실행 중 시점의 메모리 (입력 + 출력)
+        temp_memory = current_activation_memory + temp_output_memory
+        max_active_memory = max(max_active_memory, temp_memory)
+        
+        # 노드 실행 완료 후: 출력 activation을 active_tensors에 추가
+        for output in node.output:
+            if output in activation_names and output in tensor_sizes:
+                if output not in active_tensors:
+                    active_tensors.add(output)
+                    current_activation_memory += tensor_sizes[output]
+        
+        # 노드 실행 후: 더 이상 사용되지 않는 입력 activation 해제
+        for input_tensor in node.input:
+            if input_tensor in activation_names:
+                # 이 텐서가 더 이상 다른 노드에서 사용되지 않는지 확인
+                remaining_uses = [idx for idx in tensor_consumers[input_tensor] if idx > i]
+                if not remaining_uses and input_tensor in active_tensors:
+                    # 더 이상 사용되지 않음 -> 메모리 해제
+                    if input_tensor not in graph_output_names:
+                        active_tensors.remove(input_tensor)
+                        current_activation_memory -= tensor_sizes[input_tensor]
+                        if current_activation_memory < 0:
+                            current_activation_memory = 0  # 안전장치
+        
+        # 노드 실행 후 시점의 메모리도 확인
+        max_active_memory = max(max_active_memory, current_activation_memory)
+    
+    sorted_tensors = sorted(tensor_sizes.items(), key=lambda x: x[1], reverse=True)
+    
+    return {
+        'max_activation_buffer_bytes': max_active_memory,
+        'max_activation_buffer_mb': max_active_memory / MB_CONVERSION_FACTOR,
+        'peak_active_tensors': len(active_tensors),
+        'total_intermediate_tensors': len(activation_names),
+        'tensor_sizes': tensor_sizes,
+        'top_tensors': sorted_tensors[:10],
+    }
+
+def calculate_activation_buffer_size_diffusion(
+    model: onnx.ModelProto,
+    batch_size: int = 1,
+    latent_height: int = 128,
+    latent_width: int = 128,
+    seq_len: int = 77,
+    hidden_size: int = 2048,
+    bytes_per_elem: int = 2
+) -> Dict:
+    """Calculate activation buffer size for diffusion models using build_tensor_shapes"""
+    initializer_names = {init.name for init in model.graph.initializer}
+    graph_input_names = {inp.name for inp in model.graph.input}
+    graph_output_names = {out.name for out in model.graph.output}
+    
+    # Use build_tensor_shapes for accurate shape inference (only for memory calculation)
+    tensor_shapes = build_tensor_shapes(
+        model,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        latent_height=latent_height,
+        latent_width=latent_width,
+        hidden_size=hidden_size,
+        model_type="diffusion"
+    )
+    
+    tensor_consumers: Dict[str, List[int]] = defaultdict(list)
+    tensor_sizes: Dict[str, int] = {}
+    tensor_dtypes: Dict[str, str] = {}
+    
+    # Build tensor consumers map
     for node_idx, node in enumerate(model.graph.node):
         for inp in node.input:
             if inp and inp not in initializer_names:
                 tensor_consumers[inp].append(node_idx)
-        
-        input_shapes = []
-        for inp in node.input:
-            if inp and inp not in initializer_names and inp in tensor_shapes:
-                input_shapes.append(tensor_shapes[inp])
-            elif inp and inp not in initializer_names:
-                shape = get_tensor_shape_from_value_info_cv(
-                    model, inp, batch_size, img_height, img_width, channels, input_shape_ref
-                )
-                if shape:
-                    input_shapes.append(shape)
-                    tensor_shapes[inp] = shape
-        
-        for out in node.output:
-            if not out:
-                continue
-            
-            output_shape = None
-            if input_shapes:
-                primary_input_shape = input_shapes[0]
-                
-                if node.op_type == "Add" and len(input_shapes) >= 2:
-                    shape1 = input_shapes[0]
-                    shape2 = input_shapes[1]
-                    if len(shape1) == len(shape2) == 4:
-                        size1 = shape1[2] * shape1[3]
-                        size2 = shape2[2] * shape2[3]
-                        primary_input_shape = shape1 if size1 >= size2 else shape2
-                
-                output_shape = calculate_output_shape_from_op(node.op_type, primary_input_shape, node, model)
-            
-            if output_shape is None:
-                output_shape = get_tensor_shape_from_value_info_cv(
-                    model, out, batch_size, img_height, img_width, channels, input_shape_ref
-                )
-            
-            if output_shape is None:
-                continue
-            
-            tensor_shapes[out] = output_shape
-            
-            dtype = get_tensor_dtype_from_value_info(model, out)
-            if dtype is None:
-                dtype = "FLOAT"
-            
-            total_elements = 1
-            for dim in output_shape:
-                if dim > 0:
-                    total_elements *= dim
-            
-            dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
-            tensor_sizes[out] = total_elements * dtype_size
-            tensor_dtypes[out] = dtype
     
-    for out in model.graph.output:
-        if out.name not in tensor_sizes:
-            shape = tensor_shapes.get(out.name)
-            if shape is None:
-                shape = get_tensor_shape_from_value_info_cv(
-                    model, out.name, batch_size, img_height, img_width, channels, input_shape_ref
-                )
+    # Calculate sizes for all tensors using inferred shapes
+    for tensor_name, shape in tensor_shapes.items():
+        if tensor_name not in initializer_names:
+            dtype = get_tensor_dtype_from_value_info(model, tensor_name) or "FLOAT16"
+            dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
+            total_elements = 1
+            for dim in shape:
+                if isinstance(dim, (int, np.integer)) and dim > 0:
+                    total_elements *= dim
+            if total_elements > 0:
+                tensor_sizes[tensor_name] = total_elements * dtype_size
+                tensor_dtypes[tensor_name] = dtype
+    
+    # Also add tensors from value_info if not already in tensor_shapes
+    for value_info in list(model.graph.value_info) + list(model.graph.output):
+        tensor_name = value_info.name
+        if tensor_name not in initializer_names and tensor_name not in tensor_sizes:
+            shape = []
+            for dim in value_info.type.tensor_type.shape.dim:
+                if dim.dim_value > 0:
+                    shape.append(dim.dim_value)
+                elif dim.dim_param:
+                    if 'batch' in dim.dim_param.lower():
+                        shape.append(batch_size)
+                    elif 'seq' in dim.dim_param.lower() or 'length' in dim.dim_param.lower():
+                        shape.append(seq_len)
+                    else:
+                        shape.append(1)
+                else:
+                    shape.append(1)
+            
             if shape:
-                tensor_shapes[out.name] = shape
-                dtype = get_tensor_dtype_from_value_info(model, out.name) or "FLOAT"
+                dtype = get_tensor_dtype_from_value_info(model, tensor_name) or "FLOAT16"
+                dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
                 total_elements = 1
                 for dim in shape:
-                    if dim > 0:
+                    if isinstance(dim, (int, np.integer)) and dim > 0:
                         total_elements *= dim
-                dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
-                tensor_sizes[out.name] = total_elements * dtype_size
-                tensor_dtypes[out.name] = dtype
+                if total_elements > 0:
+                    tensor_sizes[tensor_name] = total_elements * dtype_size
+                    tensor_dtypes[tensor_name] = dtype
     
+    # Calculate peak activation memory
     active_tensors: Set[str] = set()
     active_memory = 0
     max_active_memory = 0
     tensor_ref_count: Dict[str, int] = defaultdict(int)
     
+    # Initialize with input tensors
     for inp_name in graph_input_names:
         if inp_name not in initializer_names and inp_name in tensor_sizes:
             active_tensors.add(inp_name)
@@ -1019,26 +1216,50 @@ def calculate_activation_buffer_size_cv(
     
     max_active_memory = max(max_active_memory, active_memory)
     
+    # Simulate forward pass with accurate reference counting
+    # Track when tensors are actually freed (after all consumers have used them)
     for node_idx, node in enumerate(model.graph.node):
+        # Step 1: Decrement reference count for input tensors that are being consumed
+        # This happens BEFORE the node executes, so we can free unused inputs
+        for inp in node.input:
+            if inp and inp not in initializer_names and inp in tensor_ref_count:
+                tensor_ref_count[inp] -= 1
+                # Free tensor when reference count reaches 0 (all consumers have used it)
+                if tensor_ref_count[inp] == 0 and inp in active_tensors:
+                    # Only free if not a graph output (outputs are kept until the end)
+                    if inp not in graph_output_names:
+                        active_tensors.remove(inp)
+                        active_memory -= tensor_sizes[inp]
+        
+        # Step 2: Node executes and produces output tensors
+        # Add output tensors to memory
         for out in node.output:
             if out and out in tensor_sizes:
                 if out not in active_tensors:
                     active_tensors.add(out)
                     active_memory += tensor_sizes[out]
         
-        for inp in node.input:
-            if inp and inp not in initializer_names and inp in tensor_ref_count:
-                tensor_ref_count[inp] -= 1
-                if tensor_ref_count[inp] == 0 and inp in active_tensors:
-                    if inp not in graph_output_names:
-                        active_tensors.remove(inp)
-                        active_memory -= tensor_sizes[inp]
-        
+        # Step 3: Set reference count for output tensors
+        # This represents how many future nodes will use this tensor as input
         for out in node.output:
             if out and out in tensor_consumers:
+                # Count how many future nodes will consume this tensor
                 tensor_ref_count[out] = len(tensor_consumers[out])
             else:
-                tensor_ref_count[out] = 0
+                # No future consumers
+                if out in graph_output_names:
+                    # Final output - keep until the end
+                    tensor_ref_count[out] = 1
+                else:
+                    # Unused intermediate - can be freed immediately after this node
+                    tensor_ref_count[out] = 0
+        
+        # Step 4: Free output tensors that have no future consumers (except graph outputs)
+        for out in node.output:
+            if out and tensor_ref_count.get(out, 1) == 0 and out not in graph_output_names:
+                if out in active_tensors:
+                    active_tensors.remove(out)
+                    active_memory -= tensor_sizes[out]
         
         max_active_memory = max(max_active_memory, active_memory)
     
@@ -1291,16 +1512,66 @@ def analyze_diffusion_model(
         
         total_output_memory += get_tensor_size(shape, dtype)
     
-    # Calculate activation buffer (similar to CV, but using latent dimensions)
-    # For simplicity, use a similar approach to CV but with latent dimensions
-    activation_result = calculate_activation_buffer_size_cv(
+    # Calculate activation buffer using diffusion-specific function
+    activation_result = calculate_activation_buffer_size_diffusion(
         model,
         batch_size=batch_size,
-        img_height=latent_height,
-        img_width=latent_width,
-        channels=latent_channels,
+        latent_height=latent_height,
+        latent_width=latent_width,
+        seq_len=seq_len,
+        hidden_size=hidden_size,
         bytes_per_elem=bytes_per_elem
     )
+    
+    # Detailed activation memory analysis for diffusion models
+    tensor_sizes = activation_result.get('tensor_sizes', {})
+    if tensor_sizes:
+        # Calculate statistics
+        all_sizes = list(tensor_sizes.values())
+        total_activation_bytes = sum(all_sizes)
+        
+        # Find largest tensor
+        sorted_tensors = sorted(tensor_sizes.items(), key=lambda x: x[1], reverse=True)
+        largest_tensor = sorted_tensors[0] if sorted_tensors else (None, 0)
+        
+        # Calculate statistics
+        if all_sizes:
+            min_size = min(all_sizes)
+            max_size = max(all_sizes)
+            mean_size = sum(all_sizes) / len(all_sizes)
+            sorted_sizes = sorted(all_sizes, reverse=True)
+            median_size = sorted_sizes[len(sorted_sizes) // 2]
+        else:
+            min_size = max_size = mean_size = median_size = 0
+        
+        # Add detailed activation breakdown (statistics only)
+        activation_breakdown = {
+            'total_tensors': len(tensor_sizes),
+            'total_activation_bytes': total_activation_bytes,
+            'total_activation_mb': total_activation_bytes / MB_CONVERSION_FACTOR,
+            'total_activation_gb': total_activation_bytes / GB_CONVERSION_FACTOR,
+            'largest_tensor': {
+                'name': largest_tensor[0],
+                'size_bytes': largest_tensor[1],
+                'size_mb': largest_tensor[1] / MB_CONVERSION_FACTOR,
+                'size_gb': largest_tensor[1] / GB_CONVERSION_FACTOR,
+            },
+            'statistics': {
+                'min_bytes': min_size,
+                'min_mb': min_size / MB_CONVERSION_FACTOR,
+                'max_bytes': max_size,
+                'max_mb': max_size / MB_CONVERSION_FACTOR,
+                'mean_bytes': mean_size,
+                'mean_mb': mean_size / MB_CONVERSION_FACTOR,
+                'median_bytes': median_size,
+                'median_mb': median_size / MB_CONVERSION_FACTOR,
+            },
+        }
+        
+        # Add to activation_result
+        activation_result['detailed_breakdown'] = activation_breakdown
+    else:
+        activation_result['detailed_breakdown'] = None
     
     # Calculate total memory
     total_memory = (
@@ -1725,6 +1996,7 @@ def analyze_onnx_model(
             'weight_memory_mb': memory_result['weight_memory_mb'],
             'input_memory_mb': memory_result['input_memory_mb'],
             'output_memory_mb': memory_result['output_memory_mb'],
+            'activation_buffer_mb': memory_result['activation_buffer_mb'],
             'total_memory_mb': memory_result['total_memory_mb'],
         })
     
