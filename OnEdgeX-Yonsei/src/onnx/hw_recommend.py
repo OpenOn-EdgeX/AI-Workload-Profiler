@@ -7,13 +7,13 @@ RESOURCE_POOL_PATH = Path(__file__).with_name("virtual_resource_pool.json")
 
 def get_virtual_resource_pool(config_path=None):
     """
-    가상 리소스 풀 정의
+    Get virtual resource pool definition
 
     Args:
-        config_path: 사용자 정의 리소스 풀 JSON 경로
+        config_path: Custom resource pool JSON file path
 
     Returns:
-        dict: 사용 가능한 가상 리소스 타입과 단위당 성능/전력 정보
+        dict: Available virtual resource types with performance/power info per unit
     """
     path = Path(config_path) if config_path else RESOURCE_POOL_PATH
     with path.open("r", encoding="utf-8") as fp:
@@ -22,14 +22,14 @@ def get_virtual_resource_pool(config_path=None):
 
 def calculate_required_vcpu(flops_gflops, gflops_per_core=5.0):
     """
-    필요한 vCPU 코어 수 계산
+    Calculate required number of vCPU cores
 
     Args:
-        flops_gflops: 필요한 GFLOPS
-        gflops_per_core: vCore당 GFLOPS
+        flops_gflops: Required GFLOPS
+        gflops_per_core: GFLOPS per vCore
 
     Returns:
-        int: 필요한 vCore 수 (올림)
+        int: Required number of vCores (rounded up)
     """
     import math
     return math.ceil(flops_gflops / gflops_per_core)
@@ -37,29 +37,29 @@ def calculate_required_vcpu(flops_gflops, gflops_per_core=5.0):
 
 def calculate_required_vram(weight_gb, activation_gb, kv_cache_gb, safety_margin=1.0):
     """
-    필요한 vRAM 계산
+    Calculate required vRAM
 
     Args:
-        weight_gb: Weight 메모리 (GB)
-        activation_gb: Activation 메모리 (GB)
-        kv_cache_gb: KV Cache 메모리 (GB)
-        safety_margin: 안전 여유 (GB)
+        weight_gb: Weight memory (GB)
+        activation_gb: Activation memory (GB)
+        kv_cache_gb: KV Cache memory (GB)
+        safety_margin: Safety margin (GB)
 
     Returns:
-        float: 필요한 RAM (GB)
+        float: Required RAM (GB)
     """
     return weight_gb + activation_gb + kv_cache_gb + safety_margin
 
 
 def select_minimal_accelerator(required_memory_gb, required_tflops, variants, tflops_key):
     """
-    요구사항을 만족하는 최소 가속기(vGPU/vNPU) 선택 및 필요 개수 계산
+    Select minimal accelerator (vGPU/vNPU) that meets requirements and calculate required count
 
     Args:
-        required_memory_gb: 필요 메모리 (GB)
-        required_tflops: 필요 TFLOPs
-        variants: 가속기 변형 목록
-        tflops_key: TFLOPs 키 ("fp16_tflops" or "bf16_tflops")
+        required_memory_gb: Required memory (GB)
+        required_tflops: Required TFLOPs
+        variants: Accelerator variant list
+        tflops_key: TFLOPs key ("fp16_tflops" or "bf16_tflops")
 
     Returns:
         tuple: (variant_name, variant_spec, count) or (None, None, 0)
@@ -68,14 +68,16 @@ def select_minimal_accelerator(required_memory_gb, required_tflops, variants, tf
 
     suitable = []
     for name, spec in variants.items():
-        # 메모리와 연산 성능 모두를 만족해야 함
+        max_units = spec.get("num_cores", 1)
+        
         memory_count = math.ceil(required_memory_gb / spec["memory_gb"])
-        compute_count = math.ceil(required_tflops / spec[tflops_key])
+        compute_count = math.ceil(required_tflops / spec[tflops_key]) if spec[tflops_key] > 0 else 999
 
-        # 둘 중 더 많이 필요한 개수
         required_count = max(memory_count, compute_count)
+        
+        if required_count > max_units:
+            continue
 
-        # 총 전력 소비 계산
         total_power = spec["power_w"] * required_count
 
         suitable.append((name, spec, required_count, total_power))
@@ -83,26 +85,24 @@ def select_minimal_accelerator(required_memory_gb, required_tflops, variants, tf
     if not suitable:
         return None, None, 0
 
-    # 전력 소비가 가장 적은 옵션 선택
     suitable.sort(key=lambda x: x[3])
     name, spec, count, _ = suitable[0]
     return name, spec, count
 
 
 def calc_cpu_time(vcpu_cores, bw, weight_gb, flops_gflops):
-    """vCPU 실행 시간 계산"""
+    """Calculate vCPU execution time"""
     load_time = weight_gb / bw["ssd_to_cpu_gbps"] if bw["ssd_to_cpu_gbps"] > 0 else 999
-    compute_power = vcpu_cores * 5  # GFLOPS (vCore당 5 GFLOPS)
+    compute_power = vcpu_cores * 5
     inference_time = flops_gflops / compute_power if compute_power > 0 else 999
     return load_time + inference_time, load_time, inference_time
 
 
 def calc_gpu_time(vgpu_spec, vgpu_count, bw, weight_gb, activation_gb, flops_tflops):
-    """vGPU 실행 시간 계산 (병렬 처리 고려)"""
+    """Calculate vGPU execution time (parallel processing considered)"""
     load_time = weight_gb / bw["ssd_to_cpu_gbps"] + weight_gb / bw["cpu_to_gpu_gbps"]
     transfer_time = activation_gb / bw["cpu_to_gpu_gbps"] if activation_gb > 0 else 0
 
-    # 병렬 처리: 여러 GPU가 연산을 나눠서 처리
     total_compute_power = vgpu_spec["fp16_tflops"] * vgpu_count
     inference_time = flops_tflops / total_compute_power if total_compute_power > 0 else 999
 
@@ -110,11 +110,10 @@ def calc_gpu_time(vgpu_spec, vgpu_count, bw, weight_gb, activation_gb, flops_tfl
 
 
 def calc_npu_time(vnpu_spec, vnpu_count, bw, weight_gb, activation_gb, flops_tflops):
-    """vNPU 실행 시간 계산 (병렬 처리 고려)"""
+    """Calculate vNPU execution time (parallel processing considered)"""
     load_time = weight_gb / bw["ssd_to_cpu_gbps"] + weight_gb / bw["cpu_to_npu_gbps"]
     transfer_time = activation_gb / bw["cpu_to_npu_gbps"] if activation_gb > 0 else 0
 
-    # 병렬 처리: 여러 NPU가 연산을 나눠서 처리
     total_compute_power = vnpu_spec["bf16_tflops"] * vnpu_count
     inference_time = flops_tflops / total_compute_power if total_compute_power > 0 else 999
 
@@ -123,24 +122,23 @@ def calc_npu_time(vnpu_spec, vnpu_count, bw, weight_gb, activation_gb, flops_tfl
 
 def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, seq_len, kv_cache_mem, model_type="llm", verbose=False):
     """
-    가상 리소스 풀 기반 최적 하드웨어 추천 (성능 중심)
+    Recommend optimal hardware based on virtual resource pool (performance-focused)
 
     Args:
-        model_params: 모델 파라미터 수
-        total_flops: 총 FLOPs
-        activation_mem: Activation 메모리 (bytes)
-        weight_mem: Weight 메모리 (bytes)
-        seq_len: 시퀀스 길이 (LLM) 또는 이미지 크기 (CV)
-        kv_cache_mem: KV Cache 메모리 (bytes)
-        model_type: 모델 타입 ("llm" or "cv")
-        verbose: 상세 출력 여부 (default: False)
+        model_params: Number of model parameters
+        total_flops: Total FLOPs
+        activation_mem: Activation memory (bytes)
+        weight_mem: Weight memory (bytes)
+        seq_len: Sequence length (LLM) or image size (CV)
+        kv_cache_mem: KV Cache memory (bytes)
+        model_type: Model type ("llm" or "cv")
+        verbose: Enable verbose output (default: False)
 
     Returns:
         tuple: (device_type, scores, messages, power_w, energy_j)
     """
     resource_pool = get_virtual_resource_pool()
 
-    # 모델 요구사항 계산 (GB 단위로 변환)
     weight_gb = weight_mem / (1024**3)
     activation_gb = activation_mem / (1024**3)
     kv_cache_gb = kv_cache_mem / (1024**3)
@@ -156,14 +154,11 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
 
     options = []
 
-    # ===== Option 1: vCPU 기반 =====
     required_vcores = calculate_required_vcpu(flops_gflops, vcpu_config["performance"]["gflops_per_core"])
     required_vram = calculate_required_vram(weight_gb, activation_gb, kv_cache_gb)
 
-    # vCPU는 메모리가 충분하다고 가정 (default_ram_gb_per_core * vcores)
     available_ram = required_vcores * vcpu_config["memory"]["default_ram_gb_per_core"]
     if available_ram < required_vram:
-        # RAM이 부족하면 vCore 수를 늘림
         import math
         required_vcores = math.ceil(required_vram / vcpu_config["memory"]["default_ram_gb_per_core"])
 
@@ -184,7 +179,6 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         "energy_j": energy_j,
     })
 
-    # ===== Option 2: vGPU 기반 =====
     vgpu_name, vgpu_spec, vgpu_count = select_minimal_accelerator(
         total_mem_gb, flops_tflops, vgpu_variants, "fp16_tflops"
     )
@@ -195,11 +189,12 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         power_w = vgpu_spec["power_w"] * vgpu_count
         energy_j = total_time * power_w
 
+        max_units = vgpu_spec.get("num_cores", 1)
         options.append({
             "type": "vGPU",
             "count": vgpu_count,
             "variant": vgpu_name,
-            "spec": f"{vgpu_count}x vGPU-{vgpu_name} ({vgpu_spec['memory_gb']}GB, {vgpu_spec['fp16_tflops']} TFLOPs each)",
+            "spec": f"{vgpu_count}x vGPU-{vgpu_name} ({vgpu_spec['memory_gb']}GB, {vgpu_spec['fp16_tflops']} TFLOPs each, max {max_units} units)",
             "total_time": total_time,
             "load_time": load_time,
             "inf_time": inf_time,
@@ -208,7 +203,6 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
             "energy_j": energy_j,
         })
 
-    # ===== Option 3: vNPU 기반 =====
     vnpu_name, vnpu_spec, vnpu_count = select_minimal_accelerator(
         total_mem_gb, flops_tflops, vnpu_variants, "bf16_tflops"
     )
@@ -219,11 +213,12 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         power_w = vnpu_spec["power_w"] * vnpu_count
         energy_j = total_time * power_w
 
+        max_units = vnpu_spec.get("num_cores", 1)
         options.append({
             "type": "vNPU",
             "count": vnpu_count,
             "variant": vnpu_name,
-            "spec": f"{vnpu_count}x vNPU-{vnpu_name} ({vnpu_spec['memory_gb']}GB, {vnpu_spec['bf16_tflops']} TFLOPs each)",
+            "spec": f"{vnpu_count}x vNPU-{vnpu_name} ({vnpu_spec['memory_gb']}GB, {vnpu_spec['bf16_tflops']} TFLOPs each, max {max_units} units)",
             "total_time": total_time,
             "load_time": load_time,
             "inf_time": inf_time,
@@ -232,12 +227,10 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
             "energy_j": energy_j,
         })
 
-    # ===== 옵션이 없으면 에러 반환 =====
     if not options:
         msg = [f"❌ No suitable virtual resources. Requires {total_mem_gb:.2f}GB, {flops_tflops:.3f} TFLOPs"]
         return "vCPU", {"vCPU": 0, "vGPU": 0, "vNPU": 0}, msg, 0, 0
 
-    # ===== 종합 점수 계산 (시간 + 전력 기준) =====
     times_list = [opt["total_time"] for opt in options]
     powers_list = [opt["power_w"] for opt in options]
 
@@ -249,13 +242,11 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
     time_range = max_time - min_time if max_time > min_time else 1.0
     power_range = max_power - min_power if max_power > min_power else 1.0
 
-    # 각 옵션의 종합 점수 계산 (시간과 전력이 낮을수록 높은 점수)
     scored_options = []
     for opt in options:
         time_norm = 1.0 - ((opt["total_time"] - min_time) / time_range) if time_range > 0 else 0.5
         power_norm = 1.0 - ((opt["power_w"] - min_power) / power_range) if power_range > 0 else 0.5
 
-        # 종합 점수 (시간 60%, 전력 40% 가중치)
         total_score = 0.6 * time_norm + 0.4 * power_norm
 
         opt["time_norm"] = time_norm
@@ -263,15 +254,12 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         opt["total_score"] = total_score
         scored_options.append(opt)
 
-    # 종합 점수가 가장 높은 옵션 선택
     scored_options.sort(key=lambda x: x["total_score"], reverse=True)
     best = scored_options[0]
 
-    # ===== 결과 메시지 생성 =====
     msg = []
 
     if verbose:
-        # 상세 출력 모드
         msg.append(f"📊 Model Requirements:")
         msg.append(f"   - Total Memory: {total_mem_gb:.2f}GB (Weight: {weight_gb:.2f}GB, Activation: {activation_gb:.2f}GB, KV Cache: {kv_cache_gb:.2f}GB)")
         msg.append(f"   - Computation: {flops_tflops:.3f} TFLOPs ({flops_gflops:.2f} GFLOPs)")
@@ -279,30 +267,31 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         msg.append(f"\n💻 Available Resource Options:")
         msg.append(f"{'='*100}")
 
-        # 모든 옵션을 상세하게 출력
         for i, opt in enumerate(scored_options, 1):
             is_best = (opt == best)
             prefix = "⭐" if is_best else f"{i}."
 
             msg.append(f"\n{prefix} {opt['type']} Configuration:")
 
-            # 리소스 개수 및 스펙 출력
             if opt['type'] == 'vCPU':
                 msg.append(f"   └─ Resources: {opt['count']} vCPU cores")
                 msg.append(f"   └─ Total RAM: {opt['count'] * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB ({vcpu_config['memory']['default_ram_gb_per_core']}GB per core)")
                 msg.append(f"   └─ Compute Power: {opt['count'] * vcpu_config['performance']['gflops_per_core']:.1f} GFLOPs ({vcpu_config['performance']['gflops_per_core']} GFLOPs per core)")
             elif opt['type'] == 'vGPU':
                 variant_spec = vgpu_variants[opt['variant']]
-                msg.append(f"   └─ Resources: {opt['count']}x vGPU-{opt['variant']}")
+                max_units = variant_spec.get("num_cores", 1)
+                total_compute = variant_spec['fp16_tflops'] * opt['count']
+                msg.append(f"   └─ Resources: {opt['count']}x vGPU-{opt['variant']} (max {max_units} units)")
                 msg.append(f"   └─ Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['fp16_tflops']:.2f} TFLOPs (FP16)")
-                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {variant_spec['fp16_tflops'] * opt['count']:.2f} TFLOPs")
+                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {total_compute:.2f} TFLOPs")
             else:  # vNPU
                 variant_spec = vnpu_variants[opt['variant']]
-                msg.append(f"   └─ Resources: {opt['count']}x vNPU-{opt['variant']}")
+                max_units = variant_spec.get("num_cores", 1)
+                total_compute = variant_spec['bf16_tflops'] * opt['count']
+                msg.append(f"   └─ Resources: {opt['count']}x vNPU-{opt['variant']} (max {max_units} units)")
                 msg.append(f"   └─ Per Unit: {variant_spec['memory_gb']}GB memory, {variant_spec['bf16_tflops']:.2f} TFLOPs (BF16)")
-                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {variant_spec['bf16_tflops'] * opt['count']:.2f} TFLOPs")
+                msg.append(f"   └─ Total Capacity: {variant_spec['memory_gb'] * opt['count']:.0f}GB memory, {total_compute:.2f} TFLOPs")
 
-            # 성능 메트릭
             msg.append(f"   └─ Performance:")
             msg.append(f"      • Total Time: {opt['total_time']:.4f}s (Load: {opt['load_time']:.4f}s" +
                        (f", Transfer: {opt['transfer_time']:.4f}s" if opt['transfer_time'] > 0 else "") +
@@ -333,7 +322,6 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         msg.append(f"   - Time Score: normalized from 0.0 (worst) to 1.0 (best)")
         msg.append(f"   - Power Score: normalized from 0.0 (worst) to 1.0 (best)")
     else:
-        # 간단 출력 모드: 최고 점수 옵션만 한 줄로
         if best['type'] == 'vCPU':
             resource_str = f"{best['count']} vCPU cores"
         else:
@@ -341,7 +329,6 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
 
         msg.append(f"HW Mapping: {resource_str}")
 
-    # 점수 딕셔너리 생성 (기존 인터페이스 호환성)
     scores = {"vCPU": 0, "vGPU": 0, "vNPU": 0}
     scores[best["type"]] = 100
 

@@ -293,9 +293,9 @@ def main():
 
     elif TASK == "cv":
         # CV 모델용 (torchvision.models 사용)
-        # model_name = "resnet101"
+        model_name = "resnet101"
         # model_name = "efficientnet_b7"
-        model_name = "vit_b_16"
+        # model_name = "vit_b_16"
 
         device = "cuda"  # or "cpu" (memory measurement only works with "cuda")
         dtype = torch.float32
