@@ -65,6 +65,7 @@ def broadcast_shapes(shape1: List[int], shape2: List[int]) -> List[int]:
 
 def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: int = 1024, 
                         img_height: int = 224, img_width: int = 224, channels: int = 3,
+                        latent_height: int = 128, latent_width: int = 128, hidden_size: int = 2048,
                         model_type: str = "llm") -> Dict[str, List[int]]:
     """Build dictionary tracking all tensor shapes in the model"""
     tensor_shapes = {}
@@ -97,6 +98,8 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
     for input_tensor in model.graph.input:
         if input_tensor.name not in tensor_shapes:
             shape = []
+            input_name_lower = input_tensor.name.lower()
+            
             for i, dim in enumerate(input_tensor.type.tensor_type.shape.dim):
                 if dim.dim_value > 0:
                     shape.append(dim.dim_value)
@@ -106,7 +109,36 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                             shape.append(batch_size)
                         else:
                             shape.append(seq_len)
-                    else:
+                    elif model_type == "diffusion":
+                        # Diffusion 모델 입력 처리
+                        if 'sample' in input_name_lower or 'latent' in input_name_lower:
+                            # latent: (B, 4, H, W)
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(4)  # latent channels
+                            elif i == 2:
+                                shape.append(latent_height)
+                            elif i == 3:
+                                shape.append(latent_width)
+                            else:
+                                shape.append(1)
+                        elif 'timestep' in input_name_lower:
+                            # timestep: (B,)
+                            shape.append(batch_size)
+                        elif 'encoder_hidden_states' in input_name_lower or 'text_embeddings' in input_name_lower:
+                            # encoder_hidden_states: (B, seq_len, hidden_size)
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(seq_len)
+                            elif i == 2:
+                                shape.append(hidden_size)
+                            else:
+                                shape.append(1)
+                        else:
+                            shape.append(batch_size if i == 0 else 1)
+                    else:  # CV model
                         if i == 0:
                             shape.append(batch_size)
                         elif i == 1:
@@ -120,7 +152,33 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                 else:
                     if model_type == "llm":
                         shape.append(batch_size if i == 0 else seq_len)
-                    else:
+                    elif model_type == "diffusion":
+                        # Diffusion 모델 기본 shape 추론
+                        if 'sample' in input_name_lower or 'latent' in input_name_lower:
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(4)
+                            elif i == 2:
+                                shape.append(latent_height)
+                            elif i == 3:
+                                shape.append(latent_width)
+                            else:
+                                shape.append(1)
+                        elif 'timestep' in input_name_lower:
+                            shape.append(batch_size)
+                        elif 'encoder_hidden_states' in input_name_lower or 'text_embeddings' in input_name_lower:
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(seq_len)
+                            elif i == 2:
+                                shape.append(hidden_size)
+                            else:
+                                shape.append(1)
+                        else:
+                            shape.append(batch_size if i == 0 else 1)
+                    else:  # CV model
                         if i == 0:
                             shape.append(batch_size)
                         elif i == 1:
@@ -680,9 +738,11 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
 
 def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: int = 1024,
                           img_height: int = 224, img_width: int = 224, channels: int = 3,
+                          latent_height: int = 128, latent_width: int = 128, hidden_size: int = 2048,
                           model_type: str = "llm") -> Tuple[int, Dict]:
     """Calculate total FLOPs for an ONNX model"""
-    tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels, model_type)
+    tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels, 
+                                        latent_height, latent_width, hidden_size, model_type)
     
     total_flops = 0
     flops_by_op = {}
@@ -1162,6 +1222,110 @@ def analyze_llm_model(
         'total_nodes': len(model.graph.node)
     }
 
+def analyze_diffusion_model(
+    model: onnx.ModelProto,
+    onnx_path: str = "",
+    batch_size: int = 1,
+    latent_height: int = 128,
+    latent_width: int = 128,
+    seq_len: int = 77,
+    hidden_size: int = 2048,
+    bytes_per_elem: int = 2  # float16 for SD XL
+) -> Dict:
+    """Analyze memory usage for diffusion model (UNet)"""
+    initializer_names = {init.name for init in model.graph.initializer}
+    
+    # Calculate weight memory
+    total_weight_memory = 0
+    for initializer in model.graph.initializer:
+        shape = list(initializer.dims)
+        dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
+        total_weight_memory += get_tensor_size(shape, dtype_str)
+    
+    # Calculate input memory (latent, timestep, encoder_hidden_states)
+    total_input_memory = 0
+    latent_channels = 4
+    
+    for input_tensor in model.graph.input:
+        if input_tensor.name not in initializer_names:
+            input_name_lower = input_tensor.name.lower()
+            dtype = onnx.TensorProto.DataType.Name(input_tensor.type.tensor_type.elem_type)
+            
+            if 'sample' in input_name_lower or 'latent' in input_name_lower:
+                # latent: (B, 4, H, W)
+                shape = [batch_size, latent_channels, latent_height, latent_width]
+            elif 'timestep' in input_name_lower:
+                # timestep: (B,)
+                shape = [batch_size]
+            elif 'encoder_hidden_states' in input_name_lower or 'text_embeddings' in input_name_lower:
+                # encoder_hidden_states: (B, seq_len, hidden_size)
+                shape = [batch_size, seq_len, hidden_size]
+            else:
+                # Fallback: try to infer from shape
+                shape = []
+                for dim in input_tensor.type.tensor_type.shape.dim:
+                    if dim.dim_value > 0:
+                        shape.append(dim.dim_value)
+                    else:
+                        shape.append(batch_size if len(shape) == 0 else 1)
+            
+            total_input_memory += get_tensor_size(shape, dtype)
+    
+    # Calculate output memory (noise_pred)
+    total_output_memory = 0
+    for output_tensor in model.graph.output:
+        output_name_lower = output_tensor.name.lower()
+        dtype = onnx.TensorProto.DataType.Name(output_tensor.type.tensor_type.elem_type)
+        
+        # Output is typically same shape as latent input
+        if 'noise_pred' in output_name_lower or 'sample' in output_name_lower:
+            shape = [batch_size, latent_channels, latent_height, latent_width]
+        else:
+            # Try to infer from value_info
+            shape = []
+            for dim in output_tensor.type.tensor_type.shape.dim:
+                if dim.dim_value > 0:
+                    shape.append(dim.dim_value)
+                else:
+                    shape.append(batch_size if len(shape) == 0 else latent_height if len(shape) == 2 else latent_width if len(shape) == 3 else latent_channels)
+        
+        total_output_memory += get_tensor_size(shape, dtype)
+    
+    # Calculate activation buffer (similar to CV, but using latent dimensions)
+    # For simplicity, use a similar approach to CV but with latent dimensions
+    activation_result = calculate_activation_buffer_size_cv(
+        model,
+        batch_size=batch_size,
+        img_height=latent_height,
+        img_width=latent_width,
+        channels=latent_channels,
+        bytes_per_elem=bytes_per_elem
+    )
+    
+    # Calculate total memory
+    total_memory = (
+        total_weight_memory + 
+        total_input_memory + 
+        total_output_memory + 
+        activation_result['max_activation_buffer_bytes']
+    )
+    
+    return {
+        'weight_memory_mb': total_weight_memory / MB_CONVERSION_FACTOR,
+        'weight_memory_bytes': total_weight_memory,
+        'input_memory_mb': total_input_memory / MB_CONVERSION_FACTOR,
+        'input_memory_bytes': total_input_memory,
+        'output_memory_mb': total_output_memory / MB_CONVERSION_FACTOR,
+        'output_memory_bytes': total_output_memory,
+        'activation_buffer_mb': activation_result['max_activation_buffer_mb'],
+        'activation_buffer_bytes': activation_result['max_activation_buffer_bytes'],
+        'peak_active_tensors': activation_result['peak_active_tensors'],
+        'total_intermediate_tensors': activation_result['total_intermediate_tensors'],
+        'total_memory_mb': total_memory / MB_CONVERSION_FACTOR,
+        'total_memory_bytes': total_memory,
+        'activation_details': activation_result,
+    }
+
 def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
     """Find ONNX model file path"""
     if model_type == "cv":
@@ -1178,6 +1342,18 @@ def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
             Path("./onnx_models/llm") / model_basename / "model.onnx",
             Path("./onnx_models/llm") / model_basename / "decoder_model.onnx",
             Path("./onnx_models/llm") / model_basename / f"{model_basename}.onnx",
+        ]
+        for path in possible_paths:
+            if path.exists():
+                return path
+        if Path(model_name).exists():
+            return Path(model_name)
+    elif model_type == "diffusion":
+        model_basename = model_name.split("/")[-1].lower().replace("/", "_").replace(".onnx", "")
+        possible_paths = [
+            Path("./onnx_models/diffusion") / model_basename / "unet" / "model.onnx",
+            Path("./onnx_models/diffusion") / model_basename / "unet.onnx",
+            Path("./onnx_models/diffusion") / model_basename / "model.onnx",
         ]
         for path in possible_paths:
             if path.exists():
@@ -1304,6 +1480,121 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
     print(f"[export_cv_to_onnx] ONNX export completed: {onnx_path}")
     return onnx_path
 
+def export_diffusion_to_onnx(
+    model_name: str,
+    latent_height: int = 128,
+    latent_width: int = 128,
+    batch_size: int = 1,
+    seq_len: int = 77,
+    hidden_size: int = 2048
+) -> Path:
+    """
+    Export Stable Diffusion XL UNet to ONNX using diffusers.
+    
+    Args:
+        model_name: Hugging Face model name (e.g., "stabilityai/stable-diffusion-xl-base-1.0")
+        latent_height: Latent height (default: 128)
+        latent_width: Latent width (default: 128)
+        batch_size: Batch size for export (default: 1)
+        seq_len: Sequence length for encoder_hidden_states (default: 77)
+        hidden_size: Hidden size for encoder_hidden_states (default: 2048)
+    """
+    from diffusers import DiffusionPipeline, UNet2DConditionModel
+    import torch
+    
+    model_basename = model_name.split("/")[-1].lower().replace("/", "_")
+    
+    # Save to ./onnx_models/diffusion/{model_name}/unet/ directory
+    output_dir = Path("./onnx_models/diffusion") / model_basename / "unet"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    onnx_path = output_dir / "model.onnx"
+    if onnx_path.exists():
+        return onnx_path
+    
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    
+    print(f"[export_diffusion_to_onnx] Downloading and converting diffusion model to ONNX: {model_name}")
+    print(f"  device={device}, dtype={dtype}, latent_size=({latent_height}, {latent_width})")
+    
+    # Load pipeline and extract UNet
+    print("  Loading pipeline...")
+    pipe = DiffusionPipeline.from_pretrained(
+        model_name,
+        torch_dtype=dtype,
+        use_safetensors=True,
+        variant="fp16" if dtype == torch.float16 else None,
+    )
+    pipe.to(device)
+    
+    unet = pipe.unet
+    unet.eval()
+    
+    # Create dummy inputs
+    latent_channels = 4
+    latent = torch.randn(batch_size, latent_channels, latent_height, latent_width, device=device, dtype=dtype)
+    timestep = torch.randint(low=0, high=1000, size=(batch_size,), device=device, dtype=torch.long)
+    encoder_hidden_states = torch.randn(batch_size, seq_len, hidden_size, device=device, dtype=dtype)
+    
+    # SD XL 추가 조건
+    text_embeds = torch.randn(batch_size, 1280, device=device, dtype=dtype)
+    time_ids = torch.randn(batch_size, 6, device=device, dtype=dtype)
+    added_cond_kwargs = {
+        "text_embeds": text_embeds,
+        "time_ids": time_ids,
+    }
+    
+    # Export to ONNX
+    # SD XL UNet은 added_cond_kwargs를 필요로 하므로 wrapper를 사용
+    print("  Creating wrapper model for added_cond_kwargs...")
+    
+    class UNetWrapper(torch.nn.Module):
+        def __init__(self, unet):
+            super().__init__()
+            self.unet = unet
+        
+        def forward(self, sample, timestep, encoder_hidden_states, text_embeds, time_ids):
+            added_cond_kwargs = {
+                "text_embeds": text_embeds,
+                "time_ids": time_ids,
+            }
+            return self.unet(
+                sample,
+                timestep,
+                encoder_hidden_states=encoder_hidden_states,
+                added_cond_kwargs=added_cond_kwargs,
+            )
+    
+    wrapped_unet = UNetWrapper(unet)
+    wrapped_unet.eval()
+    
+    print("  Starting ONNX export...")
+    torch.onnx.export(
+        wrapped_unet,
+        (latent, timestep, encoder_hidden_states, text_embeds, time_ids),
+        str(onnx_path),
+        export_params=True,
+        opset_version=14,
+        do_constant_folding=True,
+        input_names=['sample', 'timestep', 'encoder_hidden_states', 'text_embeds', 'time_ids'],
+        output_names=['noise_pred'],
+        dynamic_axes={
+            'sample': {0: 'batch_size'},
+            'timestep': {0: 'batch_size'},
+            'encoder_hidden_states': {0: 'batch_size'},
+            'text_embeds': {0: 'batch_size'},
+            'time_ids': {0: 'batch_size'},
+            'noise_pred': {0: 'batch_size'},
+        },
+    )
+    
+    if not onnx_path.exists():
+        raise FileNotFoundError(f"Exported diffusion ONNX model not found at: {onnx_path}")
+    
+    print(f"[export_diffusion_to_onnx] ONNX export completed: {onnx_path}")
+    return onnx_path
+
 def analyze_onnx_model(
     model_path: str,
     model_type: str,
@@ -1311,6 +1602,9 @@ def analyze_onnx_model(
     seq_len: int = 1024,
     img_height: int = 224,
     img_width: int = 224,
+    latent_height: int = 128,
+    latent_width: int = 128,
+    hidden_size: int = 2048,
     skip_flops: bool = False
 ) -> Dict:
     """
@@ -1318,11 +1612,14 @@ def analyze_onnx_model(
     
     Args:
         model_path: ONNX model file path or model name (HF repo id or local path)
-        model_type: Model type ("cv" or "llm")
+        model_type: Model type ("cv", "llm", or "diffusion")
         batch_size: Batch size (default: 1)
-        seq_len: Sequence length for LLM models (default: 1024)
+        seq_len: Sequence length for LLM/diffusion models (default: 1024 for LLM, 77 for diffusion)
         img_height: Image height for CV models (default: 224)
         img_width: Image width for CV models (default: 224)
+        latent_height: Latent height for diffusion models (default: 128)
+        latent_width: Latent width for diffusion models (default: 128)
+        hidden_size: Hidden size for diffusion encoder_hidden_states (default: 2048)
         skip_flops: Skip FLOPs calculation (default: False)
     
     Returns:
@@ -1331,6 +1628,8 @@ def analyze_onnx_model(
                      total_memory_mb, flops (GFLOPs, if skip_flops=False)
         - LLM models: weight_memory_gb, kv_cache_gb, input_memory_mb, 
                       output_memory_mb, total_memory_gb, flops (GFLOPs, if skip_flops=False)
+        - Diffusion models: weight_memory_mb, input_memory_mb, output_memory_mb,
+                            total_memory_mb, flops (GFLOPs, if skip_flops=False)
     
     Raises:
         FileNotFoundError: If model file not found (includes HF export failure for LLMs)
@@ -1344,6 +1643,23 @@ def analyze_onnx_model(
             onnx_path = export_llm_to_onnx(model_path)
         elif model_type == "cv":
             onnx_path = export_cv_to_onnx(model_path, img_height=img_height, img_width=img_width)
+        elif model_type == "diffusion":
+            # Try to export from Hugging Face model name
+            if "/" in model_path or Path(model_path).exists():
+                if Path(model_path).exists():
+                    onnx_path = Path(model_path)
+                else:
+                    # Assume it's a Hugging Face model name, try to export
+                    onnx_path = export_diffusion_to_onnx(
+                        model_path,
+                        latent_height=latent_height,
+                        latent_width=latent_width,
+                        batch_size=batch_size,
+                        seq_len=seq_len,
+                        hidden_size=hidden_size
+                    )
+            else:
+                raise FileNotFoundError(f"ONNX model not found: {model_path}. Please provide Hugging Face model name or direct path.")
         elif Path(model_path).exists():
             onnx_path = Path(model_path)
         else:
@@ -1394,6 +1710,24 @@ def analyze_onnx_model(
             'hidden_dim': memory_result['hidden_dim'],
         })
     
+    elif model_type == "diffusion":
+        memory_result = analyze_diffusion_model(
+            model=model,
+            onnx_path=str(onnx_path_absolute),
+            batch_size=batch_size,
+            latent_height=latent_height,
+            latent_width=latent_width,
+            seq_len=seq_len,
+            hidden_size=hidden_size,
+            bytes_per_elem=2  # float16
+        )
+        result.update({
+            'weight_memory_mb': memory_result['weight_memory_mb'],
+            'input_memory_mb': memory_result['input_memory_mb'],
+            'output_memory_mb': memory_result['output_memory_mb'],
+            'total_memory_mb': memory_result['total_memory_mb'],
+        })
+    
     # FLOPs analysis
     if not skip_flops:
         if model_type == "cv":
@@ -1406,7 +1740,20 @@ def analyze_onnx_model(
                 channels=3,
                 model_type="cv"
             )
-        else:
+        elif model_type == "diffusion":
+            total_flops, flops_by_op = calculate_total_flops(
+                model,
+                batch_size=batch_size,
+                seq_len=seq_len,
+                img_height=0,
+                img_width=0,
+                channels=3,
+                latent_height=latent_height,
+                latent_width=latent_width,
+                hidden_size=hidden_size,
+                model_type="diffusion"
+            )
+        else:  # llm
             total_flops, flops_by_op = calculate_total_flops(
                 model,
                 batch_size=batch_size,

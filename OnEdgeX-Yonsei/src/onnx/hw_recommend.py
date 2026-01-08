@@ -232,25 +232,26 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
         return "vCPU", {"vCPU": 0, "vGPU": 0, "vNPU": 0}, msg, 0, 0
 
     times_list = [opt["total_time"] for opt in options]
-    powers_list = [opt["power_w"] for opt in options]
+    energies_list = [opt["energy_j"] for opt in options]
 
     min_time = min(times_list)
     max_time = max(times_list)
-    min_power = min(powers_list)
-    max_power = max(powers_list)
+    min_energies = min(energies_list)
+    max_energies = max(energies_list)
 
     time_range = max_time - min_time if max_time > min_time else 1.0
-    power_range = max_power - min_power if max_power > min_power else 1.0
+    # power_range = max_power - min_power if max_power > min_power else 1.0
+    energies_range = max_energies - min_energies if max_energies > min_energies else 1.0
 
     scored_options = []
     for opt in options:
         time_norm = 1.0 - ((opt["total_time"] - min_time) / time_range) if time_range > 0 else 0.5
-        power_norm = 1.0 - ((opt["power_w"] - min_power) / power_range) if power_range > 0 else 0.5
+        energy_norm = 1.0 - ((opt["energy_j"] - min_energies) / energies_range) if energies_range > 0 else 0.5
 
-        total_score = 0.6 * time_norm + 0.4 * power_norm
+        total_score = 0.6 * time_norm + 0.4 * energy_norm
 
         opt["time_norm"] = time_norm
-        opt["power_norm"] = power_norm
+        opt["energy_norm"] = energy_norm
         opt["total_score"] = total_score
         scored_options.append(opt)
 

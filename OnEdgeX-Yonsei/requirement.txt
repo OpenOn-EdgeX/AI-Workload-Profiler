@@ -2,4 +2,4 @@ ultralytics
 torch
 transformers
 pandas
-
+diffusers
