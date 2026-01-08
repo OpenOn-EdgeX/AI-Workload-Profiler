@@ -355,47 +355,88 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                     for output_name in node.output:
                         tensor_shapes[output_name] = []
                 
-                elif node.op_type == 'Conv' and model_type == "cv":
+                elif node.op_type == 'Conv':
+                    # Conv 연산의 출력 shape 계산
                     input_shape = tensor_shapes.get(node.input[0])
-                    if input_shape and len(input_shape) >= 4:
-                        stride_h, stride_w = 1, 1
-                        pad_h, pad_w = 0, 0
-                        kernel_h, kernel_w = 1, 1
-                        out_channels = input_shape[1]
+                    weight_shape = tensor_shapes.get(node.input[1]) if len(node.input) > 1 else None
+                    
+                    if input_shape and weight_shape and len(input_shape) >= 4 and len(weight_shape) >= 4:
+                        import math
+                        
+                        batch = input_shape[0]
+                        C_out = weight_shape[0]
+                        kernel_h = weight_shape[2]
+                        kernel_w = weight_shape[3]
+                        H_in = input_shape[2]
+                        W_in = input_shape[3]
+                        
+                        # Attributes 읽기
+                        strides = [1, 1]
+                        pads = [0, 0, 0, 0]
+                        dilations = [1, 1]
                         
                         for attr in node.attribute:
-                            if attr.name == "strides":
-                                if len(attr.ints) >= 2:
-                                    stride_h, stride_w = attr.ints[0], attr.ints[1]
-                            elif attr.name == "pads":
-                                if len(attr.ints) >= 4:
-                                    pad_h, pad_w = attr.ints[0], attr.ints[2]
-                            elif attr.name == "kernel_shape":
-                                if len(attr.ints) >= 2:
-                                    kernel_h, kernel_w = attr.ints[0], attr.ints[1]
+                            if attr.name == 'strides':
+                                strides = list(attr.ints) if attr.ints else [1, 1]
+                            elif attr.name == 'pads':
+                                pads = list(attr.ints) if attr.ints else [0, 0, 0, 0]
+                            elif attr.name == 'dilations':
+                                dilations = list(attr.ints) if attr.ints else [1, 1]
                         
-                        if len(node.input) >= 2:
-                            weight_name = node.input[1]
-                            for init in model.graph.initializer:
-                                if init.name == weight_name:
-                                    if len(init.dims) > 0:
-                                        out_channels = init.dims[0]
-                                    break
+                        stride_h = strides[0] if len(strides) > 0 else 1
+                        stride_w = strides[1] if len(strides) > 1 else stride_h
+                        pad_h = pads[0] + pads[2] if len(pads) >= 4 else (pads[0] * 2 if pads else 0)
+                        pad_w = pads[1] + pads[3] if len(pads) >= 4 else (pads[1] * 2 if len(pads) > 1 else pad_h)
+                        dilation_h = dilations[0] if len(dilations) > 0 else 1
+                        dilation_w = dilations[1] if len(dilations) > 1 else dilation_h
                         
-                        h, w = input_shape[2], input_shape[3]
-                        out_h = (h + 2 * pad_h - kernel_h) // stride_h + 1
-                        out_w = (w + 2 * pad_w - kernel_w) // stride_w + 1
-                        output_shape = [input_shape[0], out_channels, out_h, out_w]
+                        # 출력 크기 계산
+                        H_out = math.floor((H_in + pad_h - dilation_h * (kernel_h - 1) - 1) / stride_h) + 1
+                        W_out = math.floor((W_in + pad_w - dilation_w * (kernel_w - 1) - 1) / stride_w) + 1
                         
+                        output_shape = [batch, C_out, H_out, W_out]
                         for output_name in node.output:
                             tensor_shapes[output_name] = output_shape
                 
-                else:
-                    # Propagate first input shape to output for other operations
-                    if input_shapes and input_shapes[0] is not None:
+                elif node.op_type == 'MaxPool':
+                    # MaxPool 연산의 출력 shape 계산
+                    input_shape = tensor_shapes.get(node.input[0])
+
+                    if input_shape and len(input_shape) >= 4:
+                        import math
+
+                        batch = input_shape[0]
+                        C = input_shape[1]
+                        H_in = input_shape[2]
+                        W_in = input_shape[3]
+
+                        # Attributes 읽기
+                        kernel_shape = [1, 1]
+                        strides = [1, 1]
+                        pads = [0, 0, 0, 0]
+
+                        for attr in node.attribute:
+                            if attr.name == 'kernel_shape':
+                                kernel_shape = list(attr.ints) if attr.ints else [1, 1]
+                            elif attr.name == 'strides':
+                                strides = list(attr.ints) if attr.ints else [1, 1]
+                            elif attr.name == 'pads':
+                                pads = list(attr.ints) if attr.ints else [0, 0, 0, 0]
+
+                        kernel_h = kernel_shape[0] if len(kernel_shape) > 0 else 1
+                        kernel_w = kernel_shape[1] if len(kernel_shape) > 1 else kernel_h
+                        stride_h = strides[0] if len(strides) > 0 else 1
+                        stride_w = strides[1] if len(strides) > 1 else stride_h
+                        pad_h = pads[0] + pads[2] if len(pads) >= 4 else (pads[0] * 2 if pads else 0)
+                        pad_w = pads[1] + pads[3] if len(pads) >= 4 else (pads[1] * 2 if len(pads) > 1 else pad_h)
+
+                        # 출력 크기 계산
+                        H_out = math.floor((H_in + pad_h - kernel_h) / stride_h) + 1
+                        W_out = math.floor((W_in + pad_w - kernel_w) / stride_w) + 1
+
+                        output_shape = [batch, C, H_out, W_out]
                         for output_name in node.output:
-                            if output_name not in tensor_shapes:
-                                tensor_shapes[output_name] = input_shapes[0]
+                            tensor_shapes[output_name] = output_shape
             
             except Exception as e:
                 pass
@@ -481,16 +522,78 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
         elif op_type == 'Conv' and len(node.input) >= 2:
             input_shape = tensor_shapes.get(node.input[0])
             weight_shape = tensor_shapes.get(node.input[1])
+            # 출력 shape을 직접 가져오기 (stride/padding이 반영된 정확한 크기)
+            output_shape = tensor_shapes.get(node.output[0]) if node.output else None
 
             if input_shape and weight_shape and len(input_shape) >= 3 and len(weight_shape) >= 4:
                 batch = input_shape[0]
-                C_in = weight_shape[1]
+                C_in = weight_shape[1]  # groups > 1인 경우 C_in/groups
                 C_out = weight_shape[0]
                 kernel_h = weight_shape[2]
                 kernel_w = weight_shape[3] if len(weight_shape) > 3 else 1
-                H_out = input_shape[2] if len(input_shape) > 2 else 1
-                W_out = input_shape[3] if len(input_shape) > 3 else 1
+
+                # 출력 크기는 shape inference 결과에서 가져오기 (권장)
+                if output_shape and len(output_shape) >= 4:
+                    H_out = output_shape[2]
+                    W_out = output_shape[3]
+                else:
+                    # Fallback: stride/padding을 읽어서 계산
+                    H_in = input_shape[2]
+                    W_in = input_shape[3] if len(input_shape) > 3 else 1
+
+                    # Attributes에서 stride, padding, dilation 읽기
+                    strides = [1, 1]
+                    pads = [0, 0, 0, 0]  # [pad_top, pad_left, pad_bottom, pad_right]
+                    dilations = [1, 1]
+
+                    for attr in node.attribute:
+                        if attr.name == 'strides':
+                            strides = list(attr.ints) if attr.ints else [1, 1]
+                        elif attr.name == 'pads':
+                            pads = list(attr.ints) if attr.ints else [0, 0, 0, 0]
+                        elif attr.name == 'dilations':
+                            dilations = list(attr.ints) if attr.ints else [1, 1]
+
+                    stride_h = strides[0] if len(strides) > 0 else 1
+                    stride_w = strides[1] if len(strides) > 1 else stride_h
+                    pad_h = pads[0] + pads[2] if len(pads) >= 4 else (pads[0] * 2 if pads else 0)
+                    pad_w = pads[1] + pads[3] if len(pads) >= 4 else (pads[1] * 2 if len(pads) > 1 else pad_h)
+                    dilation_h = dilations[0] if len(dilations) > 0 else 1
+                    dilation_w = dilations[1] if len(dilations) > 1 else dilation_h
+
+                    # 출력 크기 계산
+                    import math
+                    H_out = math.floor((H_in + pad_h - dilation_h * (kernel_h - 1) - 1) / stride_h) + 1
+                    W_out = math.floor((W_in + pad_w - dilation_w * (kernel_w - 1) - 1) / stride_w) + 1
+
+                # FLOPs = 2 × batch × C_out × H_out × W_out × (C_in × kernel_h × kernel_w)
                 flops = 2 * batch * C_out * C_in * kernel_h * kernel_w * H_out * W_out
+
+        
+        elif op_type == 'MaxPool':
+            # MaxPool: 각 출력 픽셀마다 kernel_size 개의 비교 연산
+            output_shape = tensor_shapes.get(node.output[0]) if node.output else None
+            
+            if output_shape and len(output_shape) >= 4:
+                # Attributes 읽기
+                kernel_shape = [1, 1]
+                
+                for attr in node.attribute:
+                    if attr.name == 'kernel_shape':
+                        kernel_shape = list(attr.ints) if attr.ints else [1, 1]
+                
+                kernel_h = kernel_shape[0] if len(kernel_shape) > 0 else 1
+                kernel_w = kernel_shape[1] if len(kernel_shape) > 1 else kernel_h
+                
+                # FLOPs = batch × channels × H_out × W_out × (kernel_h × kernel_w - 1)
+                # 각 출력 픽셀마다 (kernel_size - 1)번의 비교 연산 필요
+                batch = output_shape[0]
+                channels = output_shape[1]
+                H_out = output_shape[2]
+                W_out = output_shape[3]
+                
+                comparisons_per_pixel = kernel_h * kernel_w - 1
+                flops = batch * channels * H_out * W_out * comparisons_per_pixel
 
         elif op_type in ['Add', 'Sub', 'Mul', 'Div', 'And', 'Or', 'Xor', 'Equal',
                          'Greater', 'Less', 'GreaterOrEqual', 'LessOrEqual']:
