@@ -1,8 +1,8 @@
 # AI Model Resource Profiler & Hardware Recommendation
 
-AI 모델의 리소스 사용량(메모리, FLOPs)을 분석하고 최적 하드웨어 구성을 추천하는 도구입니다.
+A tool for analyzing AI model resource usage (memory, FLOPs) and recommending optimal hardware configurations.
 
-## 지원 모델
+## Supported Models
 
 ### Computer Vision Models
 - **ResNet50** (`resnet50`)
@@ -14,55 +14,55 @@ AI 모델의 리소스 사용량(메모리, FLOPs)을 분석하고 최적 하드
 - **Qwen3-0.6B** (`Qwen/Qwen3-0.6B`)
 - **Llama-2-7B** (`meta-llama/Llama-2-7b-hf`)
 
-## 설치
+## Installation
 
 ```bash
 pip install torch transformers onnx torchvision pandas
 ```
 
-## 사용 방법
+## Usage
 
-### 기본 명령어
+### Basic Command
 
 ```bash
 python src/onnx/main.py -model_type <cv|llm> -model_name <model_name> [options]
 ```
 
-### 실행 예시
+### Examples
 
-**CV 모델:**
+**CV Models:**
 ```bash
 python src/onnx/main.py -model_type cv -model_name resnet50
 python src/onnx/main.py -model_type cv -model_name resnet101 -img_height 320 -img_width 320
 ```
 
-**LLM 모델:**
+**LLM Models:**
 ```bash
 python src/onnx/main.py -model_type llm -model_name gpt2 -seq_len 512
 python src/onnx/main.py -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 1024
 ```
 
-### 주요 옵션
+### Options
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-model_type` | 모델 타입: `cv` 또는 `llm` | 필수 |
-| `-model_name` | 모델 이름 | 필수 |
-| `-batch_size` | 배치 크기 | `1` |
-| `-img_height` | 이미지 높이 (CV 전용) | `224` |
-| `-img_width` | 이미지 너비 (CV 전용) | `224` |
-| `-seq_len` | 시퀀스 길이 (LLM 전용) | `1024` |
-| `--skip_flops` | FLOPs 계산 건너뛰기 | `False` |
+| `-model_type` | Model type: `cv` or `llm` | Required |
+| `-model_name` | Model name | Required |
+| `-batch_size` | Batch size | `1` |
+| `-img_height` | Image height (CV only) | `224` |
+| `-img_width` | Image width (CV only) | `224` |
+| `-seq_len` | Sequence length (LLM only) | `1024` |
+| `--skip_flops` | Skip FLOPs calculation | `False` |
 
-## 작동 방식
+## How It Works
 
-1. **모델 분석**: ONNX 형식으로 변환하여 메모리 사용량과 FLOPs를 분석합니다.
-2. **리소스 계산**: 모델의 가중치 메모리, 활성화 메모리, KV 캐시(LLM)를 계산합니다.
-3. **하드웨어 추천**: 가상 리소스 풀(vCPU, vGPU, vNPU)을 기반으로 최적 하드웨어 구성을 추천합니다.
-   - 메모리 및 계산 제약 조건을 고려
-   - 시간(60%)과 전력(40%) 점수를 종합하여 최적 옵션 선택
+1. **Model Analysis**: Converts models to ONNX format and analyzes memory usage and FLOPs.
+2. **Resource Calculation**: Calculates weight memory, activation memory, and KV cache (for LLMs).
+3. **Hardware Recommendation**: Recommends optimal hardware configuration based on virtual resource pool (vCPU, vGPU, vNPU).
+   - Considers memory and compute constraints
+   - Selects optimal option by combining time (60%) and power (40%) scores
 
-## 출력 예시
+## Output Example
 
 ```
 Memory:
