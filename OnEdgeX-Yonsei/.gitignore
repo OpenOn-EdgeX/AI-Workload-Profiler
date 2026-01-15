@@ -11,6 +11,7 @@ src/log/*
 src/onnx/onnx_models/
 src/onnx/onnx_models/cv/*
 src/onnx/onnx_models/llm/*
+onnx_models/*
 
 # Python cache
 __pycache__/

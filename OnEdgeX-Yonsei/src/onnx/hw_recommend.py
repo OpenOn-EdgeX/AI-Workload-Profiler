@@ -299,7 +299,7 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
                        f", Inference: {opt['inf_time']:.4f}s)")
             msg.append(f"      • Power: {opt['power_w']:.1f}W")
             msg.append(f"      • Energy: {opt['energy_j']:.4f}J ({opt['energy_j']/3600:.6f}Wh)")
-            msg.append(f"      • Overall Score: {opt['total_score']:.3f} (Time: {opt['time_norm']:.3f}, Power: {opt['power_norm']:.3f})")
+            msg.append(f"      • Overall Score: {opt['total_score']:.3f} (Time: {opt['time_norm']:.3f}, Power: {opt['energy_norm']:.3f})")
 
             if is_best:
                 msg.append(f"   └─ ✅ RECOMMENDED (Best overall score)")

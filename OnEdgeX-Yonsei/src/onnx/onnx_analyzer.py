@@ -69,6 +69,7 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                         model_type: str = "llm") -> Dict[str, List[int]]:
     """Build dictionary tracking all tensor shapes in the model"""
     tensor_shapes = {}
+    audio_seq_len = 4 if model_type == "text-to-audio" else None
     
     if model_type == "llm":
         # Extract LLM architecture info
@@ -109,6 +110,25 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                             shape.append(batch_size)
                         else:
                             shape.append(seq_len)
+                    elif model_type == "text-to-audio":
+                        if 'decoder_input_ids' in input_name_lower:
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(audio_seq_len)
+                            elif i == 2:
+                                shape.append(4)  # num_codebooks (MusicGen)
+                            else:
+                                shape.append(1)
+                        elif 'audio' in input_name_lower or 'audio_outputs' in input_name_lower:
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(audio_seq_len)
+                            else:
+                                shape.append(1)
+                        else:
+                            shape.append(batch_size if i == 0 else seq_len)
                     elif model_type == "diffusion":
                         # Diffusion 모델 입력 처리
                         if 'sample' in input_name_lower or 'latent' in input_name_lower:
@@ -152,6 +172,25 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                 else:
                     if model_type == "llm":
                         shape.append(batch_size if i == 0 else seq_len)
+                    elif model_type == "text-to-audio":
+                        if 'decoder_input_ids' in input_name_lower:
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(audio_seq_len)
+                            elif i == 2:
+                                shape.append(4)
+                            else:
+                                shape.append(1)
+                        elif 'audio' in input_name_lower or 'audio_outputs' in input_name_lower:
+                            if i == 0:
+                                shape.append(batch_size)
+                            elif i == 1:
+                                shape.append(audio_seq_len)
+                            else:
+                                shape.append(1)
+                        else:
+                            shape.append(batch_size if i == 0 else seq_len)
                     elif model_type == "diffusion":
                         # Diffusion 모델 기본 shape 추론
                         if 'sample' in input_name_lower or 'latent' in input_name_lower:
@@ -316,7 +355,13 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                     if input0_shape:
                         for output_name in node.output:
                             tensor_shapes[output_name] = input0_shape
-                
+
+                elif node.op_type == 'InstanceNormalization':
+                    input0_shape = tensor_shapes.get(node.input[0])
+                    if input0_shape:
+                        for output_name in node.output:
+                            tensor_shapes[output_name] = input0_shape
+
                 elif node.op_type in ['Unsqueeze', 'Squeeze']:
                     input0_shape = tensor_shapes.get(node.input[0])
                     if input0_shape:
@@ -456,6 +501,52 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
                         for output_name in node.output:
                             tensor_shapes[output_name] = output_shape
                 
+                elif node.op_type == 'Resize':
+                    # Resize 연산의 출력 shape 추론
+                    # Resize has inputs: X, [roi], [scales], [sizes]
+                    # Output shape = input_shape * scales OR sizes (if provided)
+                    input_shape = tensor_shapes.get(node.input[0])
+                    if input_shape and len(input_shape) == 4:
+                        output_shape = list(input_shape)
+
+                        # Try to read scales or sizes from initializers
+                        scales = None
+                        sizes = None
+
+                        # Check for scales (3rd input) or sizes (4th input)
+                        if len(node.input) >= 3 and node.input[2]:
+                            scales_name = node.input[2]
+                            for init in model.graph.initializer:
+                                if init.name == scales_name:
+                                    if init.data_type == onnx.TensorProto.FLOAT:
+                                        scales = list(init.float_data) if init.float_data else \
+                                                [struct.unpack('<f', init.raw_data[i:i+4])[0]
+                                                 for i in range(0, len(init.raw_data), 4)]
+                                    break
+
+                        if len(node.input) >= 4 and node.input[3]:
+                            sizes_name = node.input[3]
+                            for init in model.graph.initializer:
+                                if init.name == sizes_name:
+                                    if init.data_type == onnx.TensorProto.INT64:
+                                        sizes = list(init.int64_data) if init.int64_data else \
+                                               [struct.unpack('<q', init.raw_data[i:i+8])[0]
+                                                for i in range(0, len(init.raw_data), 8)]
+                                    break
+
+                        # Apply sizes (priority) or scales
+                        if sizes and len(sizes) == 4:
+                            output_shape = [int(s) for s in sizes]
+                        elif scales and len(scales) == 4:
+                            output_shape = [int(input_shape[i] * scales[i]) for i in range(4)]
+
+                        for output_name in node.output:
+                            tensor_shapes[output_name] = output_shape
+                    elif input_shape:
+                        # Fallback: keep input shape
+                        for output_name in node.output:
+                            tensor_shapes[output_name] = input_shape
+
                 elif node.op_type == 'MaxPool':
                     # MaxPool 연산의 출력 shape 계산
                     input_shape = tensor_shapes.get(node.input[0])
@@ -502,6 +593,21 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
         if len(tensor_shapes) == prev_count:
             break
     
+    # Text-to-audio: adjust decoder-side sequence lengths
+    if model_type == "text-to-audio":
+        for name, shape in list(tensor_shapes.items()):
+            if not shape or len(shape) < 2:
+                continue
+            name_lower = name.lower()
+            if "decoder" in name_lower and "encoder" not in name_lower:
+                new_shape = list(shape)
+                if len(new_shape) >= 1 and new_shape[0] != batch_size:
+                    new_shape[0] = batch_size
+                if len(new_shape) >= 2 and "encoder_attn" not in name_lower:
+                    if new_shape[1] != audio_seq_len and new_shape[1] != 1:
+                        new_shape[1] = audio_seq_len
+                tensor_shapes[name] = new_shape
+
     # Architecture-aware fallback for attention MatMul nodes with failed shape inference
     if model_type == "llm" and hidden_dim > 0 and num_heads > 0:
         head_dim = hidden_dim // num_heads if num_heads > 0 else 128
@@ -532,11 +638,18 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
     
     return tensor_shapes
 
-def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int]], 
-                         batch_size: int = 1, seq_len: int = 512) -> int:
-    """Calculate FLOPs for an ONNX node"""
+def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int]],
+                         batch_size: int = 1, seq_len: int = 512,
+                         initializer_names: Optional[Set[str]] = None,
+                         matmul_weight_only: bool = False) -> Tuple[int, bool]:
+    """Calculate FLOPs for an ONNX node
+
+    Returns:
+        Tuple[int, bool]: (flops, is_supported)
+    """
     op_type = node.op_type
     flops = 0
+    is_supported = True
 
     def get_elements(shape: List[int]) -> int:
         """Calculate total number of elements from shape"""
@@ -553,6 +666,9 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
             input1_shape = tensor_shapes.get(node.input[1])
 
             if input0_shape and input1_shape and len(input0_shape) >= 2 and len(input1_shape) >= 2:
+                if matmul_weight_only and initializer_names is not None:
+                    if node.input[0] not in initializer_names and node.input[1] not in initializer_names:
+                        return 0, True
                 batch_dims = 1
                 for dim in input0_shape[:-2]:
                     batch_dims *= dim
@@ -682,6 +798,14 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
             if input_shape:
                 flops = 5 * get_elements(input_shape)
 
+        elif op_type == 'InstanceNormalization':
+            input_shape = tensor_shapes.get(node.input[0]) if node.input else None
+            if input_shape:
+                # InstanceNorm: mean, variance, subtract, divide, scale, shift
+                # For each instance (N) and channel (C), compute mean/var over H×W
+                # FLOPs ≈ 5 * total_elements (similar to LayerNorm)
+                flops = 5 * get_elements(input_shape)
+
         elif op_type in ['ReduceMean', 'ReduceSum', 'ReduceMax', 'ReduceMin']:
             input_shape = tensor_shapes.get(node.input[0]) if node.input else None
             if input_shape:
@@ -731,32 +855,81 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
             if input_shape:
                 flops = get_elements(input_shape)
 
+        elif op_type == 'Resize':
+            # Resize (upsample/downsample): interpolation FLOPs
+            output_shape = tensor_shapes.get(node.output[0]) if node.output else None
+            if output_shape:
+                # For bilinear/nearest interpolation: approximately 1 FLOP per output element
+                flops = get_elements(output_shape)
+
+        else:
+            # Unsupported operation
+            is_supported = False
+
     except Exception as e:
         pass
 
-    return flops
+    return flops, is_supported
 
 def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: int = 1024,
                           img_height: int = 224, img_width: int = 224, channels: int = 3,
                           latent_height: int = 128, latent_width: int = 128, hidden_size: int = 2048,
-                          model_type: str = "llm") -> Tuple[int, Dict]:
+                          model_type: str = "llm",
+                          matmul_weight_only: bool = False) -> Tuple[int, Dict]:
     """Calculate total FLOPs for an ONNX model"""
-    tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels, 
+    tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels,
                                         latent_height, latent_width, hidden_size, model_type)
-    
+
     total_flops = 0
     flops_by_op = {}
-    
+    unsupported_ops = []  # Track unsupported operations
+
+    initializer_names = {init.name for init in model.graph.initializer}
+
     for node in model.graph.node:
-        node_flops = calculate_node_flops(node, tensor_shapes, batch_size, seq_len)
+        node_flops, is_supported = calculate_node_flops(
+            node,
+            tensor_shapes,
+            batch_size,
+            seq_len,
+            initializer_names=initializer_names,
+            matmul_weight_only=matmul_weight_only
+        )
         total_flops += node_flops
-        
+
         op_type = node.op_type
         if op_type not in flops_by_op:
             flops_by_op[op_type] = {'count': 0, 'flops': 0}
         flops_by_op[op_type]['count'] += 1
         flops_by_op[op_type]['flops'] += node_flops
-    
+
+        # Track unsupported operations
+        if not is_supported:
+            node_name = node.name if node.name else f"<unnamed_{op_type}>"
+            unsupported_ops.append({
+                'op_type': op_type,
+                'node_name': node_name
+            })
+            print(f"⚠️  Unsupported operation: {op_type} (node: {node_name})")
+
+    # Print summary of unsupported operations
+    if unsupported_ops:
+        print("\n" + "="*70)
+        print("📊 Unsupported Operations Summary")
+        print("="*70)
+
+        # Count by operation type
+        op_type_counts = {}
+        for op_info in unsupported_ops:
+            op_type = op_info['op_type']
+            op_type_counts[op_type] = op_type_counts.get(op_type, 0) + 1
+
+        print(f"Total unsupported operation nodes: {len(unsupported_ops)}")
+        print(f"\nBreakdown by operation type:")
+        for op_type, count in sorted(op_type_counts.items(), key=lambda x: x[1], reverse=True):
+            print(f"  - {op_type}: {count} node(s)")
+        print("="*70 + "\n")
+
     return total_flops, flops_by_op
 
 
@@ -1222,6 +1395,158 @@ def analyze_llm_model(
         'total_nodes': len(model.graph.node)
     }
 
+def analyze_rnn_model(
+    model: onnx.ModelProto,
+    onnx_path: str = "",
+    batch_size: int = 1,
+    seq_len: int = 1024,
+    bytes_per_elem: int = 4
+) -> Dict:
+    """Analyze memory usage for RNN model (RWKV)"""
+    hidden_dim = 0
+    for initializer in model.graph.initializer:
+        name_lower = initializer.name.lower()
+        shape = list(initializer.dims)
+
+        if 'embed' in name_lower and len(shape) == 2:
+            hidden_dim = shape[1]
+            break
+
+    total_weight_memory = 0
+    for initializer in model.graph.initializer:
+        shape = list(initializer.dims)
+        dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
+        total_weight_memory += get_tensor_size(shape, dtype_str)
+
+    total_input_memory = 0
+    for input_tensor in model.graph.input:
+        if input_tensor.name not in [init.name for init in model.graph.initializer]:
+            shape = [dim.dim_value if dim.dim_value > 0 else (batch_size if i == 0 else seq_len)
+                    for i, dim in enumerate(input_tensor.type.tensor_type.shape.dim)]
+            dtype = onnx.TensorProto.DataType.Name(input_tensor.type.tensor_type.elem_type)
+            total_input_memory += get_tensor_size(shape, dtype)
+
+    total_output_memory = 0
+    for output_tensor in model.graph.output:
+        shape = [dim.dim_value if dim.dim_value > 0 else (batch_size if i == 0 else seq_len)
+                for i, dim in enumerate(output_tensor.type.tensor_type.shape.dim)]
+        dtype = onnx.TensorProto.DataType.Name(output_tensor.type.tensor_type.elem_type)
+        total_output_memory += get_tensor_size(shape, dtype)
+
+    num_layers = 0
+    if hidden_dim > 0:
+        layer_names = set()
+        for initializer in model.graph.initializer:
+            name_lower = initializer.name.lower()
+            patterns = [
+                r'layer[._](\d+)',
+                r'layers[._](\d+)',
+                r'blocks[._](\d+)',
+            ]
+            for pattern in patterns:
+                match = re.search(pattern, name_lower)
+                if match:
+                    layer_idx = int(match.group(1))
+                    layer_names.add(layer_idx)
+
+        if layer_names:
+            num_layers = max(layer_names) + 1
+        else:
+            # Fallback: count blocks
+            block_count = sum(1 for init in model.graph.initializer
+                           if 'block' in init.name.lower())
+            if block_count > 0:
+                num_layers = max(1, block_count // 4)
+
+    # RNN state memory: for RWKV, state is typically (num_layers, hidden_dim)
+    state_memory = 0
+    if hidden_dim > 0 and num_layers > 0:
+        bytes_per_element = 4
+        # RWKV state: each layer has a fixed-size state (independent of sequence length)
+        state_memory = num_layers * hidden_dim * bytes_per_element
+
+    total_memory = (
+        total_weight_memory +
+        total_input_memory +
+        total_output_memory +
+        state_memory
+    )
+
+    return {
+        'weight_memory_gb': total_weight_memory / (1024**3),
+        'input_memory_mb': total_input_memory / (1024**2),
+        'output_memory_mb': total_output_memory / (1024**2),
+        'state_memory_mb': state_memory / (1024**2),
+        'total_memory_gb': total_memory / (1024**3),
+        'num_layers': num_layers,
+        'hidden_dim': hidden_dim,
+        'total_nodes': len(model.graph.node)
+    }
+
+
+def analyze_text_to_audio_model(
+    model: onnx.ModelProto,
+    onnx_path: str = "",
+    batch_size: int = 1,
+    seq_len: int = 1024,
+    bytes_per_elem: int = 4
+) -> Dict:
+    """Analyze memory usage for Text-to-Audio model (MusicGen)"""
+    audio_seq_len = 4
+    initializer_names = {init.name for init in model.graph.initializer}
+
+    total_weight_memory = 0
+    for initializer in model.graph.initializer:
+        shape = list(initializer.dims)
+        dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
+        total_weight_memory += get_tensor_size(shape, dtype_str)
+
+    total_input_memory = 0
+    for input_tensor in model.graph.input:
+        if input_tensor.name in initializer_names:
+            continue
+        shape = []
+        for i, dim in enumerate(input_tensor.type.tensor_type.shape.dim):
+            if dim.dim_value > 0:
+                shape.append(dim.dim_value)
+            else:
+                if i == 0:
+                    shape.append(batch_size)
+                elif i == 1:
+                    shape.append(seq_len)
+                else:
+                    shape.append(1)
+        dtype = onnx.TensorProto.DataType.Name(input_tensor.type.tensor_type.elem_type)
+        total_input_memory += get_tensor_size(shape, dtype)
+
+    total_output_memory = 0
+    for output_tensor in model.graph.output:
+        output_name_lower = output_tensor.name.lower()
+        shape = []
+        for i, dim in enumerate(output_tensor.type.tensor_type.shape.dim):
+            if dim.dim_value > 0:
+                shape.append(dim.dim_value)
+            else:
+                if i == 0:
+                    shape.append(batch_size)
+                elif i == 1:
+                    shape.append(audio_seq_len if 'audio' in output_name_lower else seq_len)
+                else:
+                    shape.append(1)
+        dtype = onnx.TensorProto.DataType.Name(output_tensor.type.tensor_type.elem_type)
+        total_output_memory += get_tensor_size(shape, dtype)
+
+    total_memory = total_weight_memory + total_input_memory + total_output_memory
+
+    return {
+        'weight_memory_gb': total_weight_memory / (1024**3),
+        'input_memory_mb': total_input_memory / (1024**2),
+        'output_memory_mb': total_output_memory / (1024**2),
+        'total_memory_gb': total_memory / (1024**3),
+        'total_nodes': len(model.graph.node)
+    }
+
+
 def analyze_diffusion_model(
     model: onnx.ModelProto,
     onnx_path: str = "",
@@ -1329,13 +1654,11 @@ def analyze_diffusion_model(
 def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
     """Find ONNX model file path"""
     if model_type == "cv":
-        # Normalize torchvision model name: lowercase and replace '/' with '_'
-        model_basename = model_name.lower().replace("/", "_").replace(".pt", "").replace(".onnx", "")
-        onnx_path = Path("./onnx_models/cv") / model_basename / "model.onnx"
-        if onnx_path.exists():
-            return onnx_path
+        # For CV models, don't look for cached models here
+        # Let export_cv_to_onnx handle caching with image dimensions in filename
         if Path(model_name).exists():
             return Path(model_name)
+        return None  # Force export with correct dimensions
     elif model_type == "llm":
         model_basename = model_name.split("/")[-1].lower()
         possible_paths = [
@@ -1401,6 +1724,186 @@ def export_llm_to_onnx(model_name: str) -> Path:
 
     return onnx_path
 
+def export_text_to_audio_to_onnx(model_name: str, seq_len: int = 1024, batch_size: int = 1) -> Path:
+    """
+    Download Text-to-Audio model from Hugging Face Hub and export to ONNX.
+    Uses existing exported model if available.
+    """
+    from transformers import MusicgenForConditionalGeneration, AutoProcessor
+    import torch
+
+    # Extract base name from model name (e.g., facebook/musicgen-large -> musicgen-large)
+    model_basename = model_name.split("/")[-1].lower()
+
+    # Save to ./onnx_models/text_to_audio/{model_name}/ directory
+    output_dir = Path("./onnx_models/text_to_audio") / model_basename
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    onnx_path = output_dir / "model.onnx"
+    if onnx_path.exists():
+        return onnx_path
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    print(f"ONNX model not found. Attempting to convert Text-to-Audio model to ONNX: {model_name}")
+    print(f"Starting ONNX conversion (device={device}, seq_len={seq_len})...")
+
+    # Load Text-to-Audio model and processor
+    model = MusicgenForConditionalGeneration.from_pretrained(
+        model_name,
+        dtype=torch.float32,
+    )
+    model.eval()
+    model = model.to(device)
+    if hasattr(model, "config"):
+        model.config.use_cache = False
+    if hasattr(model, "generation_config"):
+        model.generation_config.use_cache = False
+
+    processor = AutoProcessor.from_pretrained(model_name)
+
+    # Create dummy text input using processor
+    dummy_texts = ["instrumental music"] * batch_size
+    inputs = processor(text=dummy_texts, padding=True, return_tensors="pt").to(device)
+    input_ids = inputs["input_ids"]
+    attention_mask = inputs["attention_mask"]
+
+    # MusicGen uses EnCodec with multiple codebooks for decoder
+    num_codebooks = model.decoder.config.num_codebooks
+    decoder_input_ids = torch.zeros(
+        (batch_size, 4, num_codebooks),
+        dtype=torch.long,
+        device=device
+    )
+
+    class MusicgenOnnxWrapper(torch.nn.Module):
+        def __init__(self, base_model: torch.nn.Module):
+            super().__init__()
+            self.base_model = base_model
+
+        def forward(self, input_ids, attention_mask, decoder_input_ids):
+            outputs = self.base_model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                decoder_input_ids=decoder_input_ids,
+                use_cache=False,
+                return_dict=False,
+            )
+            return outputs[0]
+
+    wrapped_model = MusicgenOnnxWrapper(model)
+    wrapped_model.eval()
+
+    # Export to ONNX with proper input structure
+    print("  Exporting Text-to-Audio model to ONNX...")
+    torch.onnx.export(
+        wrapped_model,
+        (input_ids, attention_mask, decoder_input_ids),
+        str(onnx_path),
+        input_names=['input_ids', 'attention_mask', 'decoder_input_ids'],
+        output_names=['audio_outputs'],
+        dynamic_axes={
+            'input_ids': {0: 'batch_size', 1: 'seq_len'},
+            'attention_mask': {0: 'batch_size', 1: 'seq_len'},
+            'decoder_input_ids': {0: 'batch_size', 1: 'audio_seq_len'},
+            'audio_outputs': {0: 'batch_size', 1: 'audio_seq_len'}
+        },
+        opset_version=18,
+        do_constant_folding=True,
+        dynamo=False,
+    )
+
+    if not onnx_path.exists():
+        raise FileNotFoundError(f"Exported ONNX model not found at: {onnx_path}")
+
+    print(f"  ONNX model saved to: {onnx_path}")
+    return onnx_path
+
+def export_rnn_to_onnx(model_name: str, seq_len: int = 1024, batch_size: int = 1) -> Path:
+    """
+    Download RNN (RWKV) from Hugging Face Hub and export to ONNX.
+    Uses existing exported model if available.
+
+    Note: RWKV models with custom CUDA kernels cannot be exported to ONNX.
+    This function will raise an error with instructions for manual ONNX conversion.
+    """
+    from transformers import RwkvForCausalLM
+    import torch
+
+    # Extract base name from model name (e.g., RWKV/rwkv-4-169m-pile -> rwkv-4-169m-pile)
+    model_basename = model_name.split("/")[-1].lower()
+
+    # Save to ./onnx_models/rnn/{model_name}/ directory
+    output_dir = Path("./onnx_models/rnn") / model_basename
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    onnx_path = output_dir / "model.onnx"
+    if onnx_path.exists():
+        return onnx_path
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    print(f"ONNX model not found. Attempting to convert RNN model to ONNX: {model_name}")
+    print(f"Starting ONNX conversion (device={device}, seq_len={seq_len})...")
+    print("WARNING: RWKV models with custom CUDA kernels cannot be directly exported to ONNX.")
+
+    # Load RNN model
+    try:
+        model = RwkvForCausalLM.from_pretrained(
+            model_name,
+            torch_dtype=torch.float32,
+        )
+        model.eval()
+        model = model.to(device)
+
+        # Create dummy input
+        vocab_size = model.config.vocab_size
+        dummy_input = torch.randint(
+            low=0,
+            high=vocab_size,
+            size=(batch_size, seq_len),
+            device=device
+        )
+
+        # Export to ONNX
+        print("  Exporting RNN model to ONNX...")
+        torch.onnx.export(
+            model,
+            dummy_input,
+            str(onnx_path),
+            input_names=['input_ids'],
+            output_names=['logits'],
+            dynamic_axes={
+                'input_ids': {0: 'batch_size', 1: 'seq_len'},
+                'logits': {0: 'batch_size', 1: 'seq_len'}
+            },
+            opset_version=14,
+            do_constant_folding=True,
+        )
+
+        if not onnx_path.exists():
+            raise FileNotFoundError(f"Exported ONNX model not found at: {onnx_path}")
+
+        print(f"  ONNX model saved to: {onnx_path}")
+        return onnx_path
+
+    except Exception as e:
+        error_msg = f"""
+Failed to export RNN model to ONNX: {str(e)}
+
+RWKV models use custom CUDA kernels (pybind11) that cannot be traced by torch.export.
+
+Options:
+1. Use a pre-converted ONNX model: Place your ONNX file at {onnx_path}
+2. Use the PyTorch model directly with deepspeed_profiling.py instead
+3. Convert using a pure PyTorch implementation of RWKV (without custom kernels)
+
+For analysis, you can:
+- Run: python test/profiling/deepspeed_profling.py (with TASK="rnn")
+- Or provide a direct path to an already-converted ONNX file
+"""
+        raise RuntimeError(error_msg) from e
+
 
 def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 224) -> Path:
     """
@@ -1426,7 +1929,8 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
     output_dir = Path("./onnx_models/cv") / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    onnx_path = output_dir / "model.onnx"
+    # Include image dimensions in the filename to cache different sizes separately
+    onnx_path = output_dir / f"model_{img_height}x{img_width}.onnx"
     if onnx_path.exists():
         return onnx_path
 
@@ -1660,6 +2164,12 @@ def analyze_onnx_model(
                     )
             else:
                 raise FileNotFoundError(f"ONNX model not found: {model_path}. Please provide Hugging Face model name or direct path.")
+        elif model_type == "rnn":
+            onnx_path = export_rnn_to_onnx(model_path, seq_len=seq_len, batch_size=batch_size)
+        elif model_type == "lstm":
+            pass
+        elif model_type == "text-to-audio":
+            onnx_path = export_text_to_audio_to_onnx(model_path, seq_len=seq_len, batch_size=batch_size)
         elif Path(model_path).exists():
             onnx_path = Path(model_path)
         else:
@@ -1727,12 +2237,45 @@ def analyze_onnx_model(
             'output_memory_mb': memory_result['output_memory_mb'],
             'total_memory_mb': memory_result['total_memory_mb'],
         })
-    
+
+    elif model_type == "rnn":
+        memory_result = analyze_rnn_model(
+            model=model,
+            onnx_path=str(onnx_path_absolute),
+            batch_size=batch_size,
+            seq_len=seq_len,
+            bytes_per_elem=4
+        )
+        result.update({
+            'weight_memory_gb': memory_result['weight_memory_gb'],
+            'state_memory_mb': memory_result['state_memory_mb'],
+            'input_memory_mb': memory_result['input_memory_mb'],
+            'output_memory_mb': memory_result['output_memory_mb'],
+            'total_memory_gb': memory_result['total_memory_gb'],
+            'num_layers': memory_result['num_layers'],
+            'hidden_dim': memory_result['hidden_dim'],
+        })
+
+    elif model_type == "text-to-audio":
+        memory_result = analyze_text_to_audio_model(
+            model=model,
+            onnx_path=str(onnx_path_absolute),
+            batch_size=batch_size,
+            seq_len=seq_len,
+            bytes_per_elem=4
+        )
+        result.update({
+            'weight_memory_gb': memory_result['weight_memory_gb'],
+            'input_memory_mb': memory_result['input_memory_mb'],
+            'output_memory_mb': memory_result['output_memory_mb'],
+            'total_memory_gb': memory_result['total_memory_gb'],
+        })
+
     # FLOPs analysis
     if not skip_flops:
         if model_type == "cv":
             total_flops, flops_by_op = calculate_total_flops(
-                model, 
+                model,
                 batch_size=batch_size,
                 seq_len=seq_len,
                 img_height=img_height,
@@ -1752,6 +2295,27 @@ def analyze_onnx_model(
                 latent_width=latent_width,
                 hidden_size=hidden_size,
                 model_type="diffusion"
+            )
+        elif model_type == "rnn":
+            total_flops, flops_by_op = calculate_total_flops(
+                model,
+                batch_size=batch_size,
+                seq_len=seq_len,
+                img_height=0,
+                img_width=0,
+                channels=3,
+                model_type="rnn"
+            )
+        elif model_type == "text-to-audio":
+            total_flops, flops_by_op = calculate_total_flops(
+                model,
+                batch_size=batch_size,
+                seq_len=seq_len,
+                img_height=0,
+                img_width=0,
+                channels=3,
+                model_type="text-to-audio",
+                matmul_weight_only=True
             )
         else:  # llm
             total_flops, flops_by_op = calculate_total_flops(

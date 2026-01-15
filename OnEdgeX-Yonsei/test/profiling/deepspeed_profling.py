@@ -1,6 +1,11 @@
 import torch
 from transformers import (
     AutoModelForCausalLM,
+    AutoTokenizer,
+    RwkvForCausalLM,
+    AutoProcessor,
+    MusicgenForConditionalGeneration,
+    AutoModelForTextToWaveform,
 )
 from torchvision.models import (
     resnet50,
@@ -15,6 +20,41 @@ from torchvision.models import (
 from deepspeed.profiling.flops_profiler import get_model_profile
 from diffusers import DiffusionPipeline, UNet2DConditionModel
 
+def load_lstm(model_name: str, device: str = "cuda", dtype=torch.float32):
+    """LSTM 모델 로드 (Tacotron2 + WaveGlow)"""
+    # Tacotron2: Encoder-Decoder with attention for text-to-mel
+    tacotron2 = torch.hub.load('NVIDIA/DeepLearningExamples:torchhub', 'nvidia_tacotron2', model_math='fp16')
+    tacotron2 = tacotron2.to(device)
+    tacotron2.eval()
+
+    # WaveGlow: Flow-based generative model for mel-to-audio
+    waveglow = torch.hub.load('NVIDIA/DeepLearningExamples:torchhub', 'nvidia_waveglow', model_math='fp16')
+    waveglow = waveglow.remove_weightnorm(waveglow)
+    waveglow = waveglow.to(device)  # Use passed device parameter
+    waveglow.eval()
+
+    return tacotron2, waveglow
+
+def load_rnn(model_name: str, device: str = "cuda", dtype=torch.float32):
+    """RNN 모델 로드 (RWKV 등)"""
+    model = RwkvForCausalLM.from_pretrained(
+        model_name,
+        torch_dtype=dtype,
+    )
+    model.eval()
+    model.to(device)
+    return model
+
+def load_text_to_audio(model_name: str, device: str = "cuda", dtype=torch.float16):
+    """Text-to-Audio 모델 로드 (MusicGen)"""
+    model = MusicgenForConditionalGeneration.from_pretrained(
+        model_name,
+        torch_dtype=dtype,
+    )
+    processor = AutoProcessor.from_pretrained(model_name)
+    model.eval()
+    model.to(device)
+    return model, processor
 
 def load_llm(model_name: str, device: str = "cpu", dtype=torch.float16):
     """LLM (CausalLM) 로드"""
@@ -25,7 +65,6 @@ def load_llm(model_name: str, device: str = "cpu", dtype=torch.float16):
     model.eval()
     model.to(device)
     return model
-
 
 def load_cv(model_name: str, device: str = "cpu", dtype=torch.float32):
     """CV 분류 모델 로드 (torchvision.models 사용)"""
@@ -270,6 +309,349 @@ def profile_decode(
         "peak_memory_gb": peak_memory_gb,
     }
 
+def profile_text_to_audio(
+    model,
+    processor,
+    text_seq_len: int = 256,
+    batch_size: int = 1,
+    device: str = "cuda",
+):
+    """
+    Text-to-Audio forward (MusicGen):
+    - input: text descriptions
+    - generates audio waveform from text using MusicGen
+    - MusicGen uses text encoder + audio decoder architecture
+    """
+    # 텍스트 입력 생성
+    texts = ["upbeat electronic dance music with heavy bass"] * batch_size
+
+    # MusicGen processor는 텍스트를 직접 처리
+    inputs = processor(
+        text=texts,
+        padding="max_length",
+        max_length=text_seq_len,
+        truncation=True,
+        return_tensors="pt",
+    ).to(device)
+
+    input_ids = inputs["input_ids"]
+    attention_mask = inputs.get("attention_mask")
+
+    # 메모리 측정 준비 (CUDA인 경우)
+    peak_memory_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    # FLOPs/MACs 프로파일링 - forward pass만 (generate는 autoregressive이므로)
+    # MusicGen의 경우 decoder_input_ids도 필요
+    # MusicGen uses EnCodec with 4 codebooks
+    num_codebooks = model.decoder.config.num_codebooks  # Usually 4 for MusicGen
+    decoder_input_ids = torch.zeros(
+        (batch_size, 4, num_codebooks),  # (B, audio_seq_len, num_codebooks) to match ONNX export
+        dtype=torch.long,
+        device=device
+    )
+
+    profile_kwargs = {
+        "input_ids": input_ids,
+        "decoder_input_ids": decoder_input_ids,
+    }
+    if attention_mask is not None:
+        profile_kwargs["attention_mask"] = attention_mask
+
+    flops, macs, params = get_model_profile(
+        model=model,
+        kwargs=profile_kwargs,
+        print_profile=True,
+        detailed=True,
+    )
+
+    # 실제 forward pass를 별도로 실행하여 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+        with torch.no_grad():
+            # Single forward pass (not full generation)
+            _ = model(input_ids=input_ids, attention_mask=attention_mask, decoder_input_ids=decoder_input_ids)
+
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_gb = peak_memory_bytes / (1024 ** 3)
+
+    return {
+        "stage": "text_to_audio_forward",
+        "text_seq_len": text_seq_len,
+        "batch_size": batch_size,
+        "flops": flops,
+        "macs": macs,
+        "params": params,
+        "peak_memory_gb": peak_memory_gb,
+    }
+
+def profile_rnn_forward(
+    model,
+    seq_len: int,
+    batch_size: int = 1,
+    device: str = "cpu",
+):
+    """
+    RNN forward (RWKV):
+    - input: (B, L)
+    - Linear complexity O(L) - processes sequence sequentially with state
+    - No attention, uses recurrent state instead
+    """
+    vocab_size = model.config.vocab_size
+
+    input_ids = torch.randint(
+        low=0,
+        high=vocab_size,
+        size=(batch_size, seq_len),
+        device=device
+    )
+
+    # 메모리 측정 준비 (CUDA인 경우)
+    peak_memory_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    # FLOPs/MACs 프로파일링
+    flops, macs, params = get_model_profile(
+        model=model,
+        args=(input_ids,),
+        print_profile=True,
+        detailed=True
+    )
+
+    # 실제 forward pass를 별도로 실행하여 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+        with torch.no_grad():
+            _ = model(input_ids)
+
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_gb = peak_memory_bytes / (1024 ** 3)
+
+    return {
+        "stage": "rnn_forward",
+        "seq_len": seq_len,
+        "batch_size": batch_size,
+        "flops": flops,
+        "macs": macs,
+        "params": params,
+        "peak_memory_gb": peak_memory_gb,
+    }
+
+
+def profile_rnn_single_step(
+    model,
+    past_seq_len: int,
+    batch_size: int = 1,
+    device: str = "cpu",
+):
+    """
+    RNN single step (RWKV with state):
+    - input: (B, 1)
+    - state-based: uses recurrent state instead of KV cache
+    - Constant complexity O(1) per token
+    """
+    vocab_size = model.config.vocab_size
+
+    # 1️⃣ Build state using forward pass on past sequence
+    past_ids = torch.randint(
+        low=0,
+        high=vocab_size,
+        size=(batch_size, past_seq_len),
+        device=device
+    )
+
+    with torch.no_grad():
+        outputs = model(past_ids)
+        state = outputs.state if hasattr(outputs, 'state') else None
+
+    # 2️⃣ Process single token with state
+    single_token = torch.randint(
+        low=0,
+        high=vocab_size,
+        size=(batch_size, 1),
+        device=device
+    )
+
+    # 메모리 측정 준비 (CUDA인 경우)
+    peak_memory_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    # FLOPs/MACs 프로파일링
+    if state is not None:
+        flops, macs, params = get_model_profile(
+            model=model,
+            args=(single_token,),
+            kwargs={"state": state},
+            print_profile=True,
+            detailed=True
+        )
+    else:
+        # state가 없는 경우 기본 forward
+        flops, macs, params = get_model_profile(
+            model=model,
+            args=(single_token,),
+            print_profile=True,
+            detailed=True
+        )
+
+    # 실제 forward pass를 별도로 실행하여 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+        with torch.no_grad():
+            if state is not None:
+                _ = model(single_token, state=state)
+            else:
+                _ = model(single_token)
+
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_gb = peak_memory_bytes / (1024 ** 3)
+
+    return {
+        "stage": "rnn_single_step",
+        "past_seq_len": past_seq_len,
+        "batch_size": batch_size,
+        "flops": flops,
+        "macs": macs,
+        "params": params,
+        "peak_memory_gb": peak_memory_gb,
+    }
+
+def profile_lstm_forward(
+    tacotron2,
+    waveglow,
+    seq_len: int,
+    batch_size: int = 1,
+    device: str = "cuda",
+):
+    """
+    LSTM forward (Tacotron2 + WaveGlow):
+    - Tacotron2: Text -> Mel spectrogram (Encoder-Decoder with attention + LSTM)
+    - WaveGlow: Mel -> Audio (Flow-based generative model)
+    - Sequential processing with LSTM cells
+    """
+    # Prepare text input
+    text = "Hello world, I missed you so much."
+    utils = torch.hub.load('NVIDIA/DeepLearningExamples:torchhub', 'nvidia_tts_utils')
+    sequences, lengths = utils.prepare_input_sequence([text])
+    sequences = sequences.to(device)
+    lengths = lengths.to(device)
+
+    # ========== Tacotron2 Profiling ==========
+    print("\n[Tacotron2: Text-to-Mel]")
+
+    # 메모리 측정 준비 (CUDA인 경우)
+    peak_memory_tacotron_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    # FLOPs/MACs 프로파일링 for Tacotron2
+    flops_tacotron, macs_tacotron, params_tacotron = get_model_profile(
+        model=tacotron2,
+        args=(sequences, lengths),
+        print_profile=True,
+        detailed=True
+    )
+
+    # 실제 forward pass를 별도로 실행하여 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    with torch.no_grad():
+        mel, mel_lengths, _ = tacotron2.infer(sequences, lengths)
+
+    if device.startswith("cuda"):
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_tacotron_gb = peak_memory_bytes / (1024 ** 3)
+
+    print(f"Generated mel spectrogram shape: {mel.shape}")
+
+    # ========== WaveGlow Profiling ==========
+    print("\n[WaveGlow: Mel-to-Audio]")
+
+    # 메모리 측정 준비 (CUDA인 경우)
+    peak_memory_waveglow_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    # FLOPs/MACs 프로파일링 for WaveGlow
+    flops_waveglow, macs_waveglow, params_waveglow = get_model_profile(
+        model=waveglow,
+        args=(mel,),
+        print_profile=True,
+        detailed=True
+    )
+
+    # 실제 forward pass를 별도로 실행하여 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+
+    with torch.no_grad():
+        audio = waveglow.infer(mel)
+
+    if device.startswith("cuda"):
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_waveglow_gb = peak_memory_bytes / (1024 ** 3)
+
+    print(f"Generated audio shape: {audio.shape}")
+
+    # 총 FLOPs와 MACs 계산
+    total_flops = flops_tacotron + flops_waveglow
+    total_macs = macs_tacotron + macs_waveglow
+    total_params = params_tacotron + params_waveglow
+
+    # 메모리는 더 큰 값 사용 (두 모델이 순차적으로 실행되므로)
+    peak_memory_gb = None
+    if peak_memory_tacotron_gb is not None and peak_memory_waveglow_gb is not None:
+        peak_memory_gb = max(peak_memory_tacotron_gb, peak_memory_waveglow_gb)
+
+    return {
+        "stage": "lstm_forward",
+        "seq_len": seq_len,
+        "batch_size": batch_size,
+        "flops": total_flops,
+        "macs": total_macs,
+        "params": total_params,
+        "peak_memory_gb": peak_memory_gb,
+        "tacotron2": {
+            "flops": flops_tacotron,
+            "macs": macs_tacotron,
+            "params": params_tacotron,
+            "peak_memory_gb": peak_memory_tacotron_gb,
+        },
+        "waveglow": {
+            "flops": flops_waveglow,
+            "macs": macs_waveglow,
+            "params": params_waveglow,
+            "peak_memory_gb": peak_memory_waveglow_gb,
+        }
+    }
+
 
 def profile_diffusion_forward(
     model,
@@ -393,7 +775,7 @@ def profile_diffusion_forward(
 
 def main():
     # TASK 설정: "llm", "cv", 또는 "diffusion"
-    TASK = "diffusion"  # "cv" 로 바꾸면 CV 모델 프로파일링, "diffusion"으로 변경 시 Stable Diffusion 프로파일링
+    TASK = "text-to-audio"  # "cv" 로 바꾸면 CV 모델 프로파일링, "diffusion"으로 변경 시 Stable Diffusion 프로파일링
 
     if TASK == "llm":
         # model_name = "Qwen/Qwen3-0.6B"
@@ -539,6 +921,158 @@ def main():
                 f"MACs={macs_str}"
                 f"{memory_str}"
             )
+
+    elif TASK == "text-to-audio":
+        model_name = "facebook/musicgen-large"
+        device = "cuda"  # or "cpu"
+        dtype = torch.float32
+
+        model, processor = load_text_to_audio(model_name, device=device, dtype=dtype)
+
+        print("\n================ Text-to-Audio Forward =================")
+        result = profile_text_to_audio(
+            model,
+            processor,
+            text_seq_len=256,
+            batch_size=1,
+            device=device,
+        )
+
+        print("\n================ Text-to-Audio Summary =================")
+        print(f"Model: {model_name}")
+        print(f"Device: {device}, Dtype: {dtype}")
+        print("Note: MusicGen uses Transformer encoder-decoder architecture for text-to-audio generation")
+        if device.startswith("cpu"):
+            print("Note: Memory measurement is only available for CUDA device.")
+        print("-" * 80)
+        # flops와 macs가 숫자인지 문자열인지 확인
+        flops_str = f"{float(result['flops']):.2e}" if isinstance(result['flops'], (int, float)) else str(result['flops'])
+        macs_str = f"{float(result['macs']):.2e}" if isinstance(result['macs'], (int, float)) else str(result['macs'])
+        memory_str = f" | Peak Memory={result['peak_memory_gb']:.2f} GB" if result['peak_memory_gb'] is not None else ""
+        print(
+            f"[{result['stage']}] "
+            f"text_seq_len={result['text_seq_len']} "
+            f"batch_size={result['batch_size']} | "
+            f"FLOPs={flops_str}FLOPs | "
+            f"MACs={macs_str}"
+            f"{memory_str}"
+        )
+
+    # 미완성
+    elif TASK == "rnn":
+        model_name = "RWKV/rwkv-4-169m-pile"
+        device = "cuda"  # or "cuda"
+        dtype = torch.float32
+
+        model = load_rnn(model_name, device=device, dtype=dtype)
+
+        print("\n================ RNN Forward =================")
+        rnn_forward_result = profile_rnn_forward(
+            model,
+            seq_len=1024,
+            batch_size=1,
+            device=device,
+        )
+
+        print("\n================ RNN Single Step =================")
+        rnn_single_step_result = profile_rnn_single_step(
+            model,
+            past_seq_len=1024,
+            batch_size=1,
+            device=device,
+        )
+
+        print("\n================ RNN Summary =================")
+        print(f"Model: {model_name}")
+        print(f"Device: {device}, Dtype: {dtype}")
+        print("Note: RNN uses linear complexity O(L) with state-based processing")
+        if device.startswith("cpu"):
+            print("Note: Memory measurement is only available for CUDA device.")
+        print("-" * 80)
+        for r in [rnn_forward_result, rnn_single_step_result]:
+            # flops와 macs가 숫자인지 문자열인지 확인
+            flops_str = f"{float(r['flops']):.2e}" if isinstance(r['flops'], (int, float)) else str(r['flops'])
+            macs_str = f"{float(r['macs']):.2e}" if isinstance(r['macs'], (int, float)) else str(r['macs'])
+            memory_str = f" | Peak Memory={r['peak_memory_gb']:.2f} GB" if r['peak_memory_gb'] is not None else ""
+
+            if r['stage'] == "rnn_forward":
+                print(
+                    f"[{r['stage']}] "
+                    f"seq_len={r['seq_len']} "
+                    f"batch_size={r['batch_size']} | "
+                    f"FLOPs={flops_str}FLOPs | "
+                    f"MACs={macs_str}"
+                    f"{memory_str}"
+                )
+            elif r['stage'] == "rnn_single_step":
+                print(
+                    f"[{r['stage']}] "
+                    f"past_seq_len={r['past_seq_len']} "
+                    f"batch_size={r['batch_size']} | "
+                    f"FLOPs={flops_str}FLOPs | "
+                    f"MACs={macs_str}"
+                    f"{memory_str}"
+                )
+
+    # 미완성
+    elif TASK == 'lstm':
+        model_name = "Tacotron2"
+        device = 'cuda'
+        dtype = torch.float16
+
+        tacotron2, waveglow = load_lstm(model_name, device=device, dtype=dtype)
+
+        print("\n================ Tacotron2 Forward =================")
+        lstm_forward_result = profile_lstm_forward(
+            tacotron2,
+            waveglow,
+            seq_len=800,
+            batch_size=1,
+            device=device,
+        )
+
+        print("\n================ LSTM Summary =================")
+        print(f"Model: {model_name}")
+        print(f"Device: {device}, Dtype: {dtype}")
+        print("Note: LSTM-based seq2seq model (Tacotron2) + Flow-based vocoder (WaveGlow)")
+        if device.startswith("cpu"):
+            print("Note: Memory measurement is only available for CUDA device.")
+        print("-" * 80)
+
+        # Total statistics
+        flops_str = f"{float(lstm_forward_result['flops']):.2e}" if isinstance(lstm_forward_result['flops'], (int, float)) else str(lstm_forward_result['flops'])
+        macs_str = f"{float(lstm_forward_result['macs']):.2e}" if isinstance(lstm_forward_result['macs'], (int, float)) else str(lstm_forward_result['macs'])
+        memory_str = f" | Peak Memory={lstm_forward_result['peak_memory_gb']:.2f} GB" if lstm_forward_result['peak_memory_gb'] is not None else ""
+        print(
+            f"[{lstm_forward_result['stage']}_total] "
+            f"FLOPs={flops_str}FLOPs | "
+            f"MACs={macs_str}"
+            f"{memory_str}"
+        )
+
+        # Tacotron2 statistics
+        t2 = lstm_forward_result['tacotron2']
+        flops_t2_str = f"{float(t2['flops']):.2e}" if isinstance(t2['flops'], (int, float)) else str(t2['flops'])
+        macs_t2_str = f"{float(t2['macs']):.2e}" if isinstance(t2['macs'], (int, float)) else str(t2['macs'])
+        memory_t2_str = f" | Peak Memory={t2['peak_memory_gb']:.2f} GB" if t2['peak_memory_gb'] is not None else ""
+        print(
+            f"  [tacotron2] "
+            f"FLOPs={flops_t2_str}FLOPs | "
+            f"MACs={macs_t2_str}"
+            f"{memory_t2_str}"
+        )
+
+        # WaveGlow statistics
+        wg = lstm_forward_result['waveglow']
+        flops_wg_str = f"{float(wg['flops']):.2e}" if isinstance(wg['flops'], (int, float)) else str(wg['flops'])
+        macs_wg_str = f"{float(wg['macs']):.2e}" if isinstance(wg['macs'], (int, float)) else str(wg['macs'])
+        memory_wg_str = f" | Peak Memory={wg['peak_memory_gb']:.2f} GB" if wg['peak_memory_gb'] is not None else ""
+        print(
+            f"  [waveglow] "
+            f"FLOPs={flops_wg_str}FLOPs | "
+            f"MACs={macs_wg_str}"
+            f"{memory_wg_str}"
+        )
 
 
 if __name__ == "__main__":

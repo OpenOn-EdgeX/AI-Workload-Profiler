@@ -35,8 +35,8 @@ Examples:
         "-model_type",
         type=str,
         required=True,
-        choices=["cv", "llm", "diffusion"],
-        help="Model type: cv (computer vision), llm (language model), or diffusion (diffusion model)",
+        choices=["cv", "llm", "diffusion", "rnn", "lstm", "text-to-audio"],
+        help="Model type: cv (computer vision), llm (language model), diffusion (diffusion model), or rnn (recurrent neural network)",
     )
     parser.add_argument(
         "-model_name",
@@ -127,6 +127,18 @@ Examples:
             print(f"  input: {result['input_memory_mb']:.2f} MB")
             print(f"  output: {result['output_memory_mb']:.2f} MB")
             print(f"  total: {result['total_memory_mb']:.2f} MB")
+        elif args.model_type == "rnn":
+            print(f"  weight: {result['weight_memory_gb']:.2f} GB")
+            print(f"  state: {result['state_memory_mb']:.2f} MB")
+            print(f"  input: {result['input_memory_mb']:.2f} MB")
+            print(f"  output: {result['output_memory_mb']:.2f} MB")
+            print(f"  total: {result['total_memory_gb']:.2f} GB")
+        elif args.model_type == "text-to-audio":
+            print(f"  weight: {result['weight_memory_gb']:.2f} GB")
+            # print(f"  kv cache: {result['kv_cache_gb']:.2f} GB")
+            print(f"  input: {result['input_memory_mb']:.2f} MB")
+            print(f"  output: {result['output_memory_mb']:.2f} MB")
+            print(f"  total: {result['total_memory_gb']:.2f} GB")
         else:  # llm
             print(f"  weight: {result['weight_memory_gb']:.2f} GB")
             print(f"  kv cache: {result['kv_cache_gb']:.2f} GB")
@@ -147,6 +159,14 @@ Examples:
                 weight_bytes = result["weight_memory_mb"] * 1024**2
                 activation_bytes = result["output_memory_mb"] * 1024**2
                 kv_cache_bytes = 0
+            elif args.model_type == "rnn":
+                weight_bytes = result["weight_memory_gb"] * 1024**3
+                activation_bytes = result["output_memory_mb"] * 1024**2
+                kv_cache_bytes = result["state_memory_mb"] * 1024**2  # Use state instead of KV cache
+            elif args.model_type == "text-to-audio":
+                weight_bytes = result["weight_memory_gb"] * 1024**3
+                activation_bytes = result["output_memory_mb"] * 1024**2
+                kv_cache_bytes = 0
             else:  # llm
                 weight_bytes = result["weight_memory_gb"] * 1024**3
                 activation_bytes = result["output_memory_mb"] * 1024**2
@@ -158,7 +178,7 @@ Examples:
                 total_flops=total_flops,
                 activation_mem=activation_bytes,
                 weight_mem=weight_bytes,
-                seq_len=seq_len if args.model_type in ["llm", "diffusion"] else args.img_height,
+                seq_len=seq_len if args.model_type in ["llm", "diffusion", "rnn"] else args.img_height,
                 kv_cache_mem=kv_cache_bytes,
                 model_type=args.model_type,
                 verbose=False,
