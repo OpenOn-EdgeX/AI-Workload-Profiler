@@ -18,6 +18,9 @@ A tool for analyzing AI model resource usage (memory, FLOPs) and recommending op
 ### Diffusion Models
 - **Stable Diffusion 1.x / SDXL / SD3/SD3.5** (HF repo id, e.g. `stabilityai/stable-diffusion-3.5-large`)
 
+### Text-to-Audio (Voice) Models
+- **MusicGen Large** (`facebook/musicgen-large`)
+
 ## Installation
 
 ```bash
@@ -50,6 +53,11 @@ python src/onnx/main.py -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 102
 ```bash
 python src/onnx/main.py -model_type diffusion -model_name stabilityai/stable-diffusion-3.5-large --sd_components \
   -seq_len 77 -latent_height 64 -latent_width 64 -hidden_size 4096 --num_inference_steps 50
+```
+
+**Text-to-Audio (Voice) Models:**
+```bash
+python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-large -seq_len 512
 ```
 
 ### Options
