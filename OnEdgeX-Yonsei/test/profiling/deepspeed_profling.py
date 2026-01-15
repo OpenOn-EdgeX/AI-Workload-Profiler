@@ -1021,11 +1021,7 @@ def profile_diffusion_forward(
                     encoder_hidden_states=encoder_hidden_states,
                     added_cond_kwargs=self.added_cond_kwargs,
                 )
-<<<<<<< Updated upstream
         
-=======
-    
->>>>>>> Stashed changes
         wrapped_model = UNetWrapper(model, added_cond_kwargs)
     else:
         class UNetWrapper(torch.nn.Module):
