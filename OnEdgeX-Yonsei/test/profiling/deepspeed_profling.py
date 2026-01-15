@@ -1021,7 +1021,11 @@ def profile_diffusion_forward(
                     encoder_hidden_states=encoder_hidden_states,
                     added_cond_kwargs=self.added_cond_kwargs,
                 )
+<<<<<<< Updated upstream
         
+=======
+    
+>>>>>>> Stashed changes
         wrapped_model = UNetWrapper(model, added_cond_kwargs)
     else:
         class UNetWrapper(torch.nn.Module):
@@ -1282,11 +1286,11 @@ def main():
     if TASK == "llm":
         # model_name = "Qwen/Qwen3-0.6B"
         # model_name = "gpt2"
-        # model_name = "meta-llama/Llama-2-7b-hf"
+        model_name = "meta-llama/Llama-2-7b-hf"
         # model_name = "meta-llama/Llama-3.2-3B"
-        model_name = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
+        # model_name = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
 
-        device = "cpu"  # or "cuda"
+        device = "cuda"  # or "cuda"
         dtype = torch.float32
 
         model = load_llm(model_name, device=device, dtype=dtype)
@@ -1294,27 +1298,19 @@ def main():
         print("\n================ Prefill =================")
         prefill_result = profile_prefill(
             model,
-            seq_len=1024,
+            seq_len=512,
             batch_size=1,
             device=device,
         )
 
-        print("\n================ Decode =================")
-        decode_result = profile_decode(
-            model,
-            past_seq_len=1024,
-            batch_size=1,
-            device=device,
-        )
 
         print("\n================ Summary =================")
-        for r in [prefill_result, decode_result]:
+        for r in [prefill_result]:
             # flops와 macs가 숫자인지 문자열인지 확인
             flops_str = f"{float(r['flops']):.2e}" if isinstance(r['flops'], (int, float)) else str(r['flops'])
             macs_str = f"{float(r['macs']):.2e}" if isinstance(r['macs'], (int, float)) else str(r['macs'])
             memory_str = f" | Peak Memory={r['peak_memory_gb']:.2f} GB" if r['peak_memory_gb'] is not None else ""
             print(
-                f"[{r['stage']}] "
                 f"FLOPs={flops_str}FLOPs | "
                 f"MACs={macs_str}"
                 f"{memory_str}"

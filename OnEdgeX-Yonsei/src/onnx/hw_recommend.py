@@ -157,27 +157,31 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
     required_vcores = calculate_required_vcpu(flops_gflops, vcpu_config["performance"]["gflops_per_core"])
     required_vram = calculate_required_vram(weight_gb, activation_gb, kv_cache_gb)
 
+    max_vcpu_cores = vcpu_config.get("num_cores", required_vcores)
+    vcpu_exceeds = required_vcores > max_vcpu_cores
+    if vcpu_exceeds:
+        required_vcores = max_vcpu_cores
+
     available_ram = required_vcores * vcpu_config["memory"]["default_ram_gb_per_core"]
-    if available_ram < required_vram:
-        import math
-        required_vcores = math.ceil(required_vram / vcpu_config["memory"]["default_ram_gb_per_core"])
+    vcpu_insufficient_ram = available_ram < required_vram
 
-    total_time, load_time, inf_time = calc_cpu_time(required_vcores, bw, weight_gb, flops_gflops)
-    power_w = required_vcores * vcpu_config["power_w_per_core"]
-    energy_j = total_time * power_w
+    if not vcpu_insufficient_ram:
+        total_time, load_time, inf_time = calc_cpu_time(required_vcores, bw, weight_gb, flops_gflops)
+        power_w = required_vcores * vcpu_config["power_w_per_core"]
+        energy_j = total_time * power_w
 
-    options.append({
-        "type": "vCPU",
-        "count": required_vcores,
-        "variant": None,
-        "spec": f"{required_vcores} vCores, {required_vcores * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB vRAM",
-        "total_time": total_time,
-        "load_time": load_time,
-        "inf_time": inf_time,
-        "transfer_time": 0,
-        "power_w": power_w,
-        "energy_j": energy_j,
-    })
+        options.append({
+            "type": "vCPU",
+            "count": required_vcores,
+            "variant": None,
+            "spec": f"{required_vcores} vCores, {required_vcores * vcpu_config['memory']['default_ram_gb_per_core']:.0f}GB vRAM",
+            "total_time": total_time,
+            "load_time": load_time,
+            "inf_time": inf_time,
+            "transfer_time": 0,
+            "power_w": power_w,
+            "energy_j": energy_j,
+        })
 
     vgpu_name, vgpu_spec, vgpu_count = select_minimal_accelerator(
         total_mem_gb, flops_tflops, vgpu_variants, "fp16_tflops"
@@ -261,6 +265,10 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
     msg = []
 
     if verbose:
+        if vcpu_exceeds:
+            msg.append(f"⚠️ vCPU requirement exceeds available cores; capped to {max_vcpu_cores} cores for scoring.")
+        if vcpu_insufficient_ram:
+            msg.append(f"⚠️ vCPU RAM不足: requires {required_vram:.2f}GB, but only {available_ram:.2f}GB available; vCPU option excluded.")
         msg.append(f"📊 Model Requirements:")
         msg.append(f"   - Total Memory: {total_mem_gb:.2f}GB (Weight: {weight_gb:.2f}GB, Activation: {activation_gb:.2f}GB, KV Cache: {kv_cache_gb:.2f}GB)")
         msg.append(f"   - Computation: {flops_tflops:.3f} TFLOPs ({flops_gflops:.2f} GFLOPs)")
@@ -334,4 +342,3 @@ def recommend_hardware(model_params, total_flops, activation_mem, weight_mem, se
     scores[best["type"]] = 100
 
     return best["type"], scores, msg, best["power_w"], best["energy_j"]
-

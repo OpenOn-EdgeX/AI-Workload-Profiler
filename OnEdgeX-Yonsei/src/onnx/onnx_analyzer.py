@@ -6,6 +6,8 @@ Supports both CV and LLM models
 """
 
 import struct
+import hashlib
+import json
 import onnx
 import numpy as np
 import re
@@ -27,6 +29,37 @@ DTYPE_SIZE_MAP: Dict[str, int] = {
     'UINT8': 1,
     'DOUBLE': 8,
 }
+
+
+def _analysis_cache_dir() -> Path:
+    cache_dir = Path("./onnx_models/.analysis_cache")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def _analysis_cache_key(payload: Dict) -> str:
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _load_analysis_cache(cache_key: str) -> Optional[Dict]:
+    cache_path = _analysis_cache_dir() / f"{cache_key}.json"
+    if not cache_path.exists():
+        return None
+    try:
+        with cache_path.open("r", encoding="utf-8") as fp:
+            return json.load(fp)
+    except Exception:
+        return None
+
+
+def _save_analysis_cache(cache_key: str, payload: Dict) -> None:
+    cache_path = _analysis_cache_dir() / f"{cache_key}.json"
+    try:
+        with cache_path.open("w", encoding="utf-8") as fp:
+            json.dump(payload, fp, ensure_ascii=True)
+    except Exception:
+        return None
 
 
 def _get_initializer_ints(model: onnx.ModelProto, name: str) -> Optional[List[int]]:
@@ -3387,6 +3420,30 @@ def analyze_onnx_model(
             raise FileNotFoundError(f"ONNX model not found: {model_path}")
     
     onnx_path_absolute = onnx_path.resolve()
+    try:
+        onnx_stat = onnx_path_absolute.stat()
+    except FileNotFoundError:
+        onnx_stat = None
+
+    cache_key = _analysis_cache_key({
+        "kind": "onnx_model",
+        "onnx_path": str(onnx_path_absolute),
+        "onnx_mtime_ns": onnx_stat.st_mtime_ns if onnx_stat else None,
+        "onnx_size": onnx_stat.st_size if onnx_stat else None,
+        "model_type": model_type,
+        "batch_size": batch_size,
+        "seq_len": seq_len,
+        "img_height": img_height,
+        "img_width": img_width,
+        "latent_height": latent_height,
+        "latent_width": latent_width,
+        "hidden_size": hidden_size,
+        "skip_flops": skip_flops,
+    })
+    cached = _load_analysis_cache(cache_key)
+    if cached is not None:
+        return cached
+
     model = onnx.load(str(onnx_path_absolute))
     
     result = {
@@ -3545,6 +3602,7 @@ def analyze_onnx_model(
             'flops_by_op': flops_by_op,
         })
     
+    _save_analysis_cache(cache_key, result)
     return result
 
 
@@ -3565,6 +3623,24 @@ def analyze_stable_diffusion_components(
     Stable Diffusion 전체 구성요소(Text Encoder, UNet, VAE Decoder)를 각각 ONNX로 내보내고
     메모리/FLOPs를 분리 계산한 뒤 합산 결과를 반환한다.
     """
+    cache_key = _analysis_cache_key({
+        "kind": "sd_components",
+        "model_name": model_name,
+        "batch_size": batch_size,
+        "img_height": img_height,
+        "img_width": img_width,
+        "latent_height": latent_height,
+        "latent_width": latent_width,
+        "seq_len": seq_len,
+        "hidden_size": hidden_size,
+        "num_inference_steps": num_inference_steps,
+        "skip_flops": skip_flops,
+        "export_device": export_device,
+    })
+    cached = _load_analysis_cache(cache_key)
+    if cached is not None:
+        return cached
+
     # 1) 각 컴포넌트 ONNX export
     text_onnx_list = export_diffusion_text_encoders_to_onnx(
         model_name=model_name,
@@ -3693,7 +3769,7 @@ def analyze_stable_diffusion_components(
         denoiser_res["flops_total_gflops"] = denoiser_total
         total_flops_g = text_flops_g + denoiser_total + float(vae_res.get("flops", 0.0))
 
-    return {
+    result = {
         "model_name": model_name,
         "batch_size": batch_size,
         "img_height": img_height,
@@ -3722,3 +3798,5 @@ def analyze_stable_diffusion_components(
             "flops_gflops": total_flops_g,
         },
     }
+    _save_analysis_cache(cache_key, result)
+    return result
