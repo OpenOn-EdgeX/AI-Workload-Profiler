@@ -1,0 +1,1858 @@
+
+================ GPU Information =================
+Available GPUs: 2
+  GPU 0: NVIDIA A100-PCIE-40GB
+  GPU 1: NVIDIA A100-PCIE-40GB
+Using: cuda (single GPU mode)
+--------------------------------------------------------------------------------
+
+================ Text Encoder Profiling =================
+
+-------------------------- DeepSpeed Flops Profiler --------------------------
+Profile Summary at step 1:
+Notations:
+data parallel size (dp_size), model parallel size(mp_size),
+number of parameters (params), number of multiply-accumulate operations(MACs),
+number of floating-point operations (flops), floating-point operations per second (FLOPS),
+fwd latency (forward propagation latency), bwd latency (backward propagation latency),
+step (weights update latency), iter latency (sum of fwd, bwd and step latency)
+
+params per GPU:                                                         123.06 M
+params of model = params per GPU * mp_size:                             0       
+fwd MACs per GPU:                                                       6.65 GMACs
+fwd flops per GPU:                                                      13.31 G 
+fwd flops of model = fwd flops per GPU * mp_size:                       13.31 G 
+fwd latency:                                                            21.53 ms
+fwd FLOPS per GPU = fwd flops per GPU / fwd latency:                    618.09 GFLOPS
+
+----------------------------- Aggregated Profile per GPU -----------------------------
+Top 1 modules in terms of params, MACs or fwd latency at different model depths:
+depth 0:
+    params      - {'CLIPTextModel': '123.06 M'}
+    MACs        - {'CLIPTextModel': '6.65 GMACs'}
+    fwd latency - {'CLIPTextModel': '21.53 ms'}
+depth 1:
+    params      - {'CLIPTextTransformer': '123.06 M'}
+    MACs        - {'CLIPTextTransformer': '6.65 GMACs'}
+    fwd latency - {'CLIPTextTransformer': '21.45 ms'}
+depth 2:
+    params      - {'CLIPEncoder': '85.05 M'}
+    MACs        - {'CLIPEncoder': '6.65 GMACs'}
+    fwd latency - {'CLIPEncoder': '20.35 ms'}
+depth 3:
+    params      - {'ModuleList': '85.05 M'}
+    MACs        - {'ModuleList': '6.65 GMACs'}
+    fwd latency - {'ModuleList': '19.91 ms'}
+depth 4:
+    params      - {'CLIPEncoderLayer': '85.05 M'}
+    MACs        - {'CLIPEncoderLayer': '6.65 GMACs'}
+    fwd latency - {'CLIPEncoderLayer': '19.91 ms'}
+depth 5:
+    params      - {'CLIPMLP': '56.67 M'}
+    MACs        - {'CLIPMLP': '4.36 GMACs'}
+    fwd latency - {'CLIPAttention': '9.66 ms'}
+
+------------------------------ Detailed Profile per GPU ------------------------------
+Each module profile is listed after its name in the following order: 
+params, percentage of total params, MACs, percentage of total MACs, fwd latency, percentage of total fwd latency, fwd FLOPS
+
+Note: 1. A module can have torch.nn.module or torch.nn.functional to compute logits (e.g. CrossEntropyLoss). They are not counted as submodules, thus not to be printed out. However they make up the difference between a parent's MACs (or latency) and the sum of its submodules'.
+2. Number of floating-point operations is a theoretical estimation, thus FLOPS computed using that could be larger than the maximum system throughput.
+3. The fwd latency listed in the top module's profile is directly captured at the module forward function in PyTorch, thus it's less than the fwd latency shown above which is captured in DeepSpeed.
+
+CLIPTextModel(
+  123.06 M = 100% Params, 6.65 GMACs = 100% MACs, 21.53 ms = 100% latency, 618.09 GFLOPS
+  (text_model): CLIPTextTransformer(
+    123.06 M = 100% Params, 6.65 GMACs = 100% MACs, 21.45 ms = 99.62% latency, 620.46 GFLOPS
+    (embeddings): CLIPTextEmbeddings(
+      38 M = 30.88% Params, 0 MACs = 0% MACs, 379.56 us = 1.76% latency, 0 FLOPS
+      (token_embedding): Embedding(37.95 M = 30.83% Params, 0 MACs = 0% MACs, 145.44 us = 0.68% latency, 0 FLOPS, 49408, 768)
+      (position_embedding): Embedding(59.14 K = 0.05% Params, 0 MACs = 0% MACs, 81.54 us = 0.38% latency, 0 FLOPS, 77, 768)
+    )
+    (encoder): CLIPEncoder(
+      85.05 M = 69.12% Params, 6.65 GMACs = 100% MACs, 20.35 ms = 94.51% latency, 653.98 GFLOPS
+      (layers): ModuleList(
+        (0): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.96 ms = 9.11% latency, 565.36 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 1.03 ms = 4.76% latency, 371.99 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 118.49 us = 0.55% latency, 766.56 GFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 93.46 us = 0.43% latency, 971.89 GFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 310.42 us = 1.44% latency, 292.61 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 118.26 us = 0.55% latency, 768.11 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 91.31 us = 0.42% latency, 3.24 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 560.28 us = 2.6% latency, 1.3 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 101.8 us = 0.47% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 100.85 us = 0.47% latency, 3.6 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 260.11 us = 1.21% latency, 1.4 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 79.39 us = 0.37% latency, 3.72 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (1): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.63 ms = 7.57% latency, 680.22 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 744.58 us = 3.46% latency, 512.43 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 90.36 us = 0.42% latency, 1.01 TFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 86.31 us = 0.4% latency, 1.05 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 109.43 us = 0.51% latency, 830.02 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 112.77 us = 0.52% latency, 805.46 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 76.53 us = 0.36% latency, 3.86 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 546.93 us = 2.54% latency, 1.33 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 97.27 us = 0.45% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 97.99 us = 0.46% latency, 3.71 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 257.25 us = 1.2% latency, 1.41 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 72.72 us = 0.34% latency, 4.07 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (2): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.61 ms = 7.49% latency, 687.66 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 747.44 us = 3.47% latency, 510.47 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 91.08 us = 0.42% latency, 997.33 GFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 85.12 us = 0.4% latency, 1.07 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 124.45 us = 0.58% latency, 729.85 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 110.39 us = 0.51% latency, 822.85 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 77.49 us = 0.36% latency, 3.82 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 529.77 us = 2.46% latency, 1.37 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 93.94 us = 0.44% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 92.74 us = 0.43% latency, 3.92 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 249.62 us = 1.16% latency, 1.46 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 71.76 us = 0.33% latency, 4.12 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (3): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.6 ms = 7.42% latency, 694.13 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 719.79 us = 3.34% latency, 530.08 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 89.17 us = 0.41% latency, 1.02 TFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 84.64 us = 0.39% latency, 1.07 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 107.29 us = 0.5% latency, 846.62 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 109.91 us = 0.51% latency, 826.42 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 75.82 us = 0.35% latency, 3.9 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 553.13 us = 2.57% latency, 1.31 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 103.47 us = 0.48% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 243.66 us = 1.13% latency, 1.49 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 111.82 us = 0.52% latency, 3.25 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 71.29 us = 0.33% latency, 4.15 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (4): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.62 ms = 7.51% latency, 686.04 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 894.78 us = 4.16% latency, 426.41 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 88.21 us = 0.41% latency, 1.03 TFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 87.5 us = 0.41% latency, 1.04 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 104.67 us = 0.49% latency, 867.84 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 271.56 us = 1.26% latency, 334.49 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 73.19 us = 0.34% latency, 4.04 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 390.77 us = 1.82% latency, 1.86 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 93.7 us = 0.44% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 100.14 us = 0.47% latency, 3.63 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 104.9 us = 0.49% latency, 3.46 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 74.86 us = 0.35% latency, 3.95 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (5): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.76 ms = 8.19% latency, 628.64 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 900.98 us = 4.19% latency, 423.48 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 245.81 us = 1.14% latency, 369.53 GFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 105.14 us = 0.49% latency, 863.9 GFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 101.57 us = 0.47% latency, 894.32 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 109.43 us = 0.51% latency, 830.02 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 71.53 us = 0.33% latency, 4.13 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 533.82 us = 2.48% latency, 1.36 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 94.89 us = 0.44% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 95.13 us = 0.44% latency, 3.82 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 252.01 us = 1.17% latency, 1.44 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 72.48 us = 0.34% latency, 4.08 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (6): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.59 ms = 7.39% latency, 696.93 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 722.65 us = 3.36% latency, 527.98 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 92.03 us = 0.43% latency, 987 GFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 85.83 us = 0.4% latency, 1.06 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 108 us = 0.5% latency, 841.02 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 110.39 us = 0.51% latency, 822.85 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 75.34 us = 0.35% latency, 3.92 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 536.2 us = 2.49% latency, 1.36 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 92.98 us = 0.43% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 93.46 us = 0.43% latency, 3.89 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 257.02 us = 1.19% latency, 1.41 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 69.62 us = 0.32% latency, 4.25 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (7): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.56 ms = 7.26% latency, 709.26 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 719.55 us = 3.34% latency, 530.26 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 89.17 us = 0.41% latency, 1.02 TFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 85.59 us = 0.4% latency, 1.06 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 109.67 us = 0.51% latency, 828.22 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 110.39 us = 0.51% latency, 822.85 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 75.34 us = 0.35% latency, 3.92 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 517.13 us = 2.4% latency, 1.41 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 90.84 us = 0.42% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 92.03 us = 0.43% latency, 3.95 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 242.23 us = 1.13% latency, 1.5 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 70.1 us = 0.33% latency, 4.22 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (8): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.6 ms = 7.42% latency, 694.44 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 719.55 us = 3.34% latency, 530.26 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 91.31 us = 0.42% latency, 994.73 GFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 86.78 us = 0.4% latency, 1.05 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 110.39 us = 0.51% latency, 822.85 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 107.53 us = 0.5% latency, 844.75 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 75.1 us = 0.35% latency, 3.94 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 555.75 us = 2.58% latency, 1.31 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 103.24 us = 0.48% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 245.57 us = 1.14% latency, 1.48 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 110.39 us = 0.51% latency, 3.29 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 70.1 us = 0.33% latency, 4.22 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (9): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.63 ms = 7.58% latency, 679.12 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 747.44 us = 3.47% latency, 510.47 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 87.98 us = 0.41% latency, 1.03 TFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 83.45 us = 0.39% latency, 1.09 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 104.9 us = 0.49% latency, 865.87 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 114.2 us = 0.53% latency, 795.37 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 80.11 us = 0.37% latency, 3.69 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 556.47 us = 2.58% latency, 1.31 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 104.19 us = 0.48% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 242.95 us = 1.13% latency, 1.5 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 112.06 us = 0.52% latency, 3.24 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 72 us = 0.33% latency, 4.11 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (10): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.56 ms = 7.26% latency, 709.05 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 844 us = 3.92% latency, 452.07 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 87.5 us = 0.41% latency, 1.04 TFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 85.12 us = 0.4% latency, 1.07 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 100.61 us = 0.47% latency, 902.8 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 244.38 us = 1.14% latency, 371.69 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 72.72 us = 0.34% latency, 4.07 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 390.05 us = 1.81% latency, 1.86 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 94.18 us = 0.44% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 99.42 us = 0.46% latency, 3.65 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 105.38 us = 0.49% latency, 3.45 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 76.29 us = 0.35% latency, 3.88 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+        (11): CLIPEncoderLayer(
+          7.09 M = 5.76% Params, 554.1 MMACs = 8.33% MACs, 1.78 ms = 8.26% latency, 623.83 GFLOPS
+          (self_attn): CLIPAttention(
+            2.36 M = 1.92% Params, 190.77 MMACs = 2.87% MACs, 876.9 us = 4.07% latency, 435.11 GFLOPS
+            (k_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 103 us = 0.48% latency, 881.9 GFLOPS, in_features=768, out_features=768, bias=True)
+            (v_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 87.26 us = 0.41% latency, 1.04 TFLOPS, in_features=768, out_features=768, bias=True)
+            (q_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 241.99 us = 1.12% latency, 375.35 GFLOPS, in_features=768, out_features=768, bias=True)
+            (out_proj): Linear(590.59 K = 0.48% Params, 45.42 MMACs = 0.68% MACs, 111.82 us = 0.52% latency, 812.33 GFLOPS, in_features=768, out_features=768, bias=True)
+          )
+          (layer_norm1): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 71.76 us = 0.33% latency, 4.12 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+          (mlp): CLIPMLP(
+            4.72 M = 3.84% Params, 363.33 MMACs = 5.46% MACs, 572.2 us = 2.66% latency, 1.27 TFLOPS
+            (activation_fn): QuickGELUActivation(0 = 0% Params, 0 MACs = 0% MACs, 139.71 us = 0.65% latency, 0 FLOPS)
+            (fc1): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 92.51 us = 0.43% latency, 3.93 TFLOPS, in_features=768, out_features=3072, bias=True)
+            (fc2): Linear(2.36 M = 1.92% Params, 181.67 MMACs = 2.73% MACs, 246.76 us = 1.15% latency, 1.47 TFLOPS, in_features=3072, out_features=768, bias=True)
+          )
+          (layer_norm2): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 71.05 us = 0.33% latency, 4.16 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+        )
+      )
+    )
+    (final_layer_norm): LayerNorm(1.54 K = 0% Params, 0 MACs = 0% MACs, 82.02 us = 0.38% latency, 3.61 GFLOPS, (768,), eps=1e-05, elementwise_affine=True)
+  )
+)
+------------------------------------------------------------------------------
+
+================ UNet Profiling =================
+
+-------------------------- DeepSpeed Flops Profiler --------------------------
+Profile Summary at step 1:
+Notations:
+data parallel size (dp_size), model parallel size(mp_size),
+number of parameters (params), number of multiply-accumulate operations(MACs),
+number of floating-point operations (flops), floating-point operations per second (FLOPS),
+fwd latency (forward propagation latency), bwd latency (backward propagation latency),
+step (weights update latency), iter latency (sum of fwd, bwd and step latency)
+
+params per GPU:                                                         859.52 M
+params of model = params per GPU * mp_size:                             0       
+fwd MACs per GPU:                                                       464.66 GMACs
+fwd flops per GPU:                                                      929.87 G
+fwd flops of model = fwd flops per GPU * mp_size:                       929.87 G
+fwd latency:                                                            623.99 ms
+fwd FLOPS per GPU = fwd flops per GPU / fwd latency:                    1.49 TFLOPS
+
+----------------------------- Aggregated Profile per GPU -----------------------------
+Top 1 modules in terms of params, MACs or fwd latency at different model depths:
+depth 0:
+    params      - {'UNetWrapper': '859.52 M'}
+    MACs        - {'UNetWrapper': '464.66 GMACs'}
+    fwd latency - {'UNetWrapper': '623.99 ms'}
+depth 1:
+    params      - {'UNet2DConditionModel': '859.52 M'}
+    MACs        - {'UNet2DConditionModel': '464.66 GMACs'}
+    fwd latency - {'UNet2DConditionModel': '623.92 ms'}
+depth 2:
+    params      - {'ModuleList': '760.41 M'}
+    MACs        - {'ModuleList': '458.49 GMACs'}
+    fwd latency - {'ModuleList': '614.7 ms'}
+depth 3:
+    params      - {'CrossAttnUpBlock2D': '348.55 M'}
+    MACs        - {'CrossAttnUpBlock2D': '295.77 GMACs'}
+    fwd latency - {'CrossAttnDownBlock2D': '551.76 ms'}
+depth 4:
+    params      - {'ModuleList': '760.41 M'}
+    MACs        - {'ModuleList': '458.49 GMACs'}
+    fwd latency - {'ModuleList': '612.54 ms'}
+depth 5:
+    params      - {'ResnetBlock2D': '475.39 M'}
+    MACs        - {'Transformer2DModel': '253.16 GMACs'}
+    fwd latency - {'Transformer2DModel': '569.46 ms'}
+depth 6:
+    params      - {'Conv2d': '526.82 M'}
+    MACs        - {'ModuleList': '240.58 GMACs'}
+    fwd latency - {'ModuleList': '559.36 ms'}
+depth 7:
+    params      - {'BasicTransformerBlock': '210.93 M'}
+    MACs        - {'BasicTransformerBlock': '240.58 GMACs'}
+    fwd latency - {'BasicTransformerBlock': '559.36 ms'}
+depth 8:
+    params      - {'FeedForward': '129.12 M'}
+    MACs        - {'Attention': '165.08 GMACs'}
+    fwd latency - {'Attention': '537.82 ms'}
+depth 9:
+    params      - {'ModuleList': '150.65 M'}
+    MACs        - {'ModuleList': '88.08 GMACs'}
+    fwd latency - {'Linear': '515.94 ms'}
+depth 10:
+    params      - {'GEGLU': '86.11 M'}
+    MACs        - {'GEGLU': '50.33 GMACs'}
+    fwd latency - {'GEGLU': '8.86 ms'}
+
+------------------------------ Detailed Profile per GPU ------------------------------
+Each module profile is listed after its name in the following order: 
+params, percentage of total params, MACs, percentage of total MACs, fwd latency, percentage of total fwd latency, fwd FLOPS
+
+Note: 1. A module can have torch.nn.module or torch.nn.functional to compute logits (e.g. CrossEntropyLoss). They are not counted as submodules, thus not to be printed out. However they make up the difference between a parent's MACs (or latency) and the sum of its submodules'.
+2. Number of floating-point operations is a theoretical estimation, thus FLOPS computed using that could be larger than the maximum system throughput.
+3. The fwd latency listed in the top module's profile is directly captured at the module forward function in PyTorch, thus it's less than the fwd latency shown above which is captured in DeepSpeed.
+
+UNetWrapper(
+  859.52 M = 100% Params, 464.66 GMACs = 100% MACs, 623.99 ms = 100% latency, 1.49 TFLOPS
+  (unet): UNet2DConditionModel(
+    859.52 M = 100% Params, 464.66 GMACs = 100% MACs, 623.92 ms = 99.99% latency, 1.49 TFLOPS
+    (conv_in): Conv2d(11.84 K = 0% Params, 47.19 MMACs = 0.01% MACs, 215.53 us = 0.03% latency, 443.94 GFLOPS, 4, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+    (time_proj): Timesteps(0 = 0% Params, 0 MACs = 0% MACs, 548.36 us = 0.09% latency, 0 FLOPS)
+    (time_embedding): TimestepEmbedding(
+      2.05 M = 0.24% Params, 2.05 MMACs = 0% MACs, 459.91 us = 0.07% latency, 8.91 GFLOPS
+      (linear_1): Linear(410.88 K = 0.05% Params, 409.6 KMACs = 0% MACs, 177.38 us = 0.03% latency, 4.62 GFLOPS, in_features=320, out_features=1280, bias=True)
+      (act): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 81.78 us = 0.01% latency, 15.65 MFLOPS)
+      (linear_2): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 88.69 us = 0.01% latency, 36.95 GFLOPS, in_features=1280, out_features=1280, bias=True)
+    )
+    (down_blocks): ModuleList(
+      (0): CrossAttnDownBlock2D(
+        10.52 M = 1.22% Params, 76.65 GMACs = 16.5% MACs, 13.02 ms = 2.09% latency, 11.78 TFLOPS
+        (attentions): ModuleList(
+          (0): Transformer2DModel(
+            2.55 M = 0.3% Params, 30.3 GMACs = 6.52% MACs, 5.01 ms = 0.8% latency, 12.11 TFLOPS
+            (norm): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 114.44 us = 0.02% latency, 57.27 GFLOPS, 32, 320, eps=1e-06, affine=True)
+            (proj_in): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 139 us = 0.02% latency, 6.04 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                2.34 M = 0.27% Params, 29.47 GMACs = 6.34% MACs, 4.29 ms = 0.69% latency, 13.73 TFLOPS
+                (norm1): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 326.87 us = 0.05% latency, 20.05 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  409.92 K = 0.05% Params, 23.15 GMACs = 4.98% MACs, 1.31 ms = 0.21% latency, 35.25 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 143.77 us = 0.02% latency, 5.83 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 83.92 us = 0.01% latency, 10 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_v): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 74.15 us = 0.01% latency, 11.31 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 122.07 us = 0.02% latency, 6.87 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 41.25 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 79.87 us = 0.01% latency, 82.05 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  696.64 K = 0.08% Params, 1.28 GMACs = 0.28% MACs, 1.14 ms = 0.18% latency, 2.24 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 107.77 us = 0.02% latency, 7.78 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 119.92 us = 0.02% latency, 315.59 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_v): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 85.12 us = 0.01% latency, 444.66 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 113.73 us = 0.02% latency, 7.38 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.34 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 75.1 us = 0.01% latency, 87.26 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  1.23 M = 0.14% Params, 5.03 GMACs = 1.08% MACs, 895.74 us = 0.14% latency, 11.24 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 634.67 us = 0.1% latency, 10.58 TFLOPS
+                      (proj): Linear(821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 298.74 us = 0.05% latency, 22.46 TFLOPS, in_features=320, out_features=2560, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.53 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(409.92 K = 0.05% Params, 1.68 GMACs = 0.36% MACs, 117.78 us = 0.02% latency, 28.49 TFLOPS, in_features=1280, out_features=320, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 148.77 us = 0.02% latency, 5.65 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): Transformer2DModel(
+            2.55 M = 0.3% Params, 30.3 GMACs = 6.52% MACs, 4.42 ms = 0.71% latency, 13.71 TFLOPS
+            (norm): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 115.87 us = 0.02% latency, 56.56 GFLOPS, 32, 320, eps=1e-06, affine=True)
+            (proj_in): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 128.03 us = 0.02% latency, 6.56 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                2.34 M = 0.27% Params, 29.47 GMACs = 6.34% MACs, 3.76 ms = 0.6% latency, 15.67 TFLOPS
+                (norm1): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 104.43 us = 0.02% latency, 62.76 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  409.92 K = 0.05% Params, 23.15 GMACs = 4.98% MACs, 1.19 ms = 0.19% latency, 38.88 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 112.77 us = 0.02% latency, 7.44 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 79.87 us = 0.01% latency, 10.5 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_v): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 75.1 us = 0.01% latency, 11.17 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 97.75 us = 0.02% latency, 8.58 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.67 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 75.34 us = 0.01% latency, 86.99 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  696.64 K = 0.08% Params, 1.28 GMACs = 0.28% MACs, 1.06 ms = 0.17% latency, 2.43 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 280.14 us = 0.04% latency, 2.99 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 116.11 us = 0.02% latency, 325.96 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_v): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 89.17 us = 0.01% latency, 424.44 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 97.75 us = 0.02% latency, 8.58 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.95 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 72.48 us = 0.01% latency, 90.42 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  1.23 M = 0.14% Params, 5.03 GMACs = 1.08% MACs, 986.34 us = 0.16% latency, 10.21 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 572.92 us = 0.09% latency, 11.72 TFLOPS
+                      (proj): Linear(821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 291.35 us = 0.05% latency, 23.03 TFLOPS, in_features=320, out_features=2560, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.05 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(409.92 K = 0.05% Params, 1.68 GMACs = 0.36% MACs, 270.13 us = 0.04% latency, 12.42 TFLOPS, in_features=1280, out_features=320, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 141.38 us = 0.02% latency, 5.94 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            2.26 M = 0.26% Params, 7.55 GMACs = 1.62% MACs, 1.76 ms = 0.28% latency, 8.61 TFLOPS
+            (norm1): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 159.74 us = 0.03% latency, 41.03 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (conv1): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 220.54 us = 0.04% latency, 34.24 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(409.92 K = 0.05% Params, 409.6 KMACs = 0% MACs, 125.17 us = 0.02% latency, 6.54 GFLOPS, in_features=1280, out_features=320, bias=True)
+            (norm2): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 137.57 us = 0.02% latency, 47.64 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 47.45 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 181.91 us = 0.03% latency, 41.51 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 461.82 us = 0.07% latency, 5.68 GFLOPS)
+          )
+          (1): ResnetBlock2D(
+            2.26 M = 0.26% Params, 7.55 GMACs = 1.62% MACs, 1.44 ms = 0.23% latency, 10.53 TFLOPS
+            (norm1): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 119.45 us = 0.02% latency, 54.87 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (conv1): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 174.76 us = 0.03% latency, 43.21 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(409.92 K = 0.05% Params, 409.6 KMACs = 0% MACs, 101.33 us = 0.02% latency, 8.08 GFLOPS, in_features=1280, out_features=320, bias=True)
+            (norm2): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 117.54 us = 0.02% latency, 55.76 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.24 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 326.87 us = 0.05% latency, 23.1 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 158.07 us = 0.03% latency, 16.59 GFLOPS)
+          )
+        )
+        (downsamplers): ModuleList(
+          (0): Downsample2D(
+            921.92 K = 0.11% Params, 943.72 MMACs = 0.2% MACs, 199.32 us = 0.03% latency, 9.47 TFLOPS
+            (conv): Conv2d(921.92 K = 0.11% Params, 943.72 MMACs = 0.2% MACs, 145.91 us = 0.02% latency, 12.94 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
+          )
+        )
+      )
+      (1): CrossAttnDownBlock2D(
+        36.82 M = 4.28% Params, 37.07 GMACs = 7.98% MACs, 16.37 ms = 2.62% latency, 4.53 TFLOPS
+        (attentions): ModuleList(
+          (0): Transformer2DModel(
+            9.19 M = 1.07% Params, 11.35 GMACs = 2.44% MACs, 4.25 ms = 0.68% latency, 5.34 TFLOPS
+            (norm): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 183.58 us = 0.03% latency, 17.85 GFLOPS, 32, 640, eps=1e-06, affine=True)
+            (proj_in): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 126.6 us = 0.02% latency, 6.63 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                8.37 M = 0.97% Params, 10.51 GMACs = 2.26% MACs, 3.52 ms = 0.56% latency, 5.97 TFLOPS
+                (norm1): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 103 us = 0.02% latency, 31.81 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  1.64 M = 0.19% Params, 4.36 GMACs = 0.94% MACs, 886.44 us = 0.14% latency, 9.84 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 115.16 us = 0.02% latency, 7.28 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 80.11 us = 0.01% latency, 10.47 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_v): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 74.63 us = 0.01% latency, 11.24 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 99.9 us = 0.02% latency, 8.4 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.91 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 77.01 us = 0.01% latency, 42.55 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  1.8 M = 0.21% Params, 1.12 GMACs = 0.24% MACs, 862.6 us = 0.14% latency, 2.59 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 106.57 us = 0.02% latency, 7.87 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 100.14 us = 0.02% latency, 755.91 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_v): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 86.31 us = 0.01% latency, 877.03 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 97.27 us = 0.02% latency, 8.62 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.62 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 73.91 us = 0.01% latency, 44.34 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  4.92 M = 0.57% Params, 5.03 GMACs = 1.08% MACs, 1.25 ms = 0.2% latency, 8.04 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 999.21 us = 0.16% latency, 6.72 TFLOPS
+                      (proj): Linear(3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 114.68 us = 0.02% latency, 58.52 TFLOPS, in_features=640, out_features=5120, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.86 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(1.64 M = 0.19% Params, 1.68 GMACs = 0.36% MACs, 116.11 us = 0.02% latency, 28.9 TFLOPS, in_features=2560, out_features=640, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 141.86 us = 0.02% latency, 5.92 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): Transformer2DModel(
+            9.19 M = 1.07% Params, 11.35 GMACs = 2.44% MACs, 5.09 ms = 0.82% latency, 4.46 TFLOPS
+            (norm): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 110.15 us = 0.02% latency, 29.75 GFLOPS, 32, 640, eps=1e-06, affine=True)
+            (proj_in): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 125.17 us = 0.02% latency, 6.71 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                8.37 M = 0.97% Params, 10.51 GMACs = 2.26% MACs, 4.45 ms = 0.71% latency, 4.73 TFLOPS
+                (norm1): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 99.42 us = 0.02% latency, 32.96 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  1.64 M = 0.19% Params, 4.36 GMACs = 0.94% MACs, 829.22 us = 0.13% latency, 10.52 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 107.29 us = 0.02% latency, 7.82 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 78.44 us = 0.01% latency, 10.69 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_v): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 72 us = 0.01% latency, 11.65 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 96.8 us = 0.02% latency, 8.67 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.76 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 71.76 us = 0.01% latency, 45.66 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  1.8 M = 0.21% Params, 1.12 GMACs = 0.24% MACs, 854.97 us = 0.14% latency, 2.61 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 104.9 us = 0.02% latency, 8 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 98.47 us = 0.02% latency, 768.73 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_v): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 86.31 us = 0.01% latency, 877.03 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 98.94 us = 0.02% latency, 8.48 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.62 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 72.72 us = 0.01% latency, 45.06 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  4.92 M = 0.57% Params, 5.03 GMACs = 1.08% MACs, 2.25 ms = 0.36% latency, 4.47 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 2 ms = 0.32% latency, 3.36 TFLOPS
+                      (proj): Linear(3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 742.67 us = 0.12% latency, 9.04 TFLOPS, in_features=640, out_features=5120, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.86 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(1.64 M = 0.19% Params, 1.68 GMACs = 0.36% MACs, 118.97 us = 0.02% latency, 28.2 TFLOPS, in_features=2560, out_features=640, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 139 us = 0.02% latency, 6.04 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            6.56 M = 0.76% Params, 5.87 GMACs = 1.26% MACs, 1.76 ms = 0.28% latency, 6.68 TFLOPS
+            (norm1): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 120.88 us = 0.02% latency, 13.55 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (conv1): Conv2d(1.84 M = 0.21% Params, 1.89 GMACs = 0.41% MACs, 157.83 us = 0.03% latency, 23.92 TFLOPS, 320, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(819.84 K = 0.1% Params, 819.2 KMACs = 0% MACs, 237.46 us = 0.04% latency, 6.9 GFLOPS, in_features=1280, out_features=640, bias=True)
+            (norm2): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 118.73 us = 0.02% latency, 27.6 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(3.69 M = 0.43% Params, 3.77 GMACs = 0.81% MACs, 370.98 us = 0.06% latency, 20.35 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 156.88 us = 0.03% latency, 6.27 GFLOPS)
+            (conv_shortcut): Conv2d(205.44 K = 0.02% Params, 209.72 MMACs = 0.05% MACs, 139.47 us = 0.02% latency, 3.01 TFLOPS, 320, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): ResnetBlock2D(
+            8.2 M = 0.95% Params, 7.55 GMACs = 1.62% MACs, 4.86 ms = 0.78% latency, 3.11 TFLOPS
+            (norm1): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 117.78 us = 0.02% latency, 27.82 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (conv1): Conv2d(3.69 M = 0.43% Params, 3.77 GMACs = 0.81% MACs, 3.73 ms = 0.6% latency, 2.03 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(819.84 K = 0.1% Params, 819.2 KMACs = 0% MACs, 95.37 us = 0.02% latency, 17.18 GFLOPS, in_features=1280, out_features=640, bias=True)
+            (norm2): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 130.89 us = 0.02% latency, 25.03 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.05 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(3.69 M = 0.43% Params, 3.77 GMACs = 0.81% MACs, 214.34 us = 0.03% latency, 35.23 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 167.61 us = 0.03% latency, 7.83 GFLOPS)
+          )
+        )
+        (downsamplers): ModuleList(
+          (0): Downsample2D(
+            3.69 M = 0.43% Params, 943.72 MMACs = 0.2% MACs, 221.25 us = 0.04% latency, 8.53 TFLOPS
+            (conv): Conv2d(3.69 M = 0.43% Params, 943.72 MMACs = 0.2% MACs, 167.85 us = 0.03% latency, 11.25 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
+          )
+        )
+      )
+      (2): CrossAttnDownBlock2D(
+        139.99 M = 16.29% Params, 32.32 GMACs = 6.96% MACs, 522.37 ms = 83.72% latency, 123.8 GFLOPS
+        (attentions): ModuleList(
+          (0): Transformer2DModel(
+            34.76 M = 4.04% Params, 8.98 GMACs = 1.93% MACs, 510.83 ms = 81.87% latency, 35.16 GFLOPS
+            (norm): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 121.83 us = 0.02% latency, 13.45 GFLOPS, 32, 1280, eps=1e-06, affine=True)
+            (proj_in): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 134.23 us = 0.02% latency, 6.25 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                31.48 M = 3.66% Params, 8.14 GMACs = 1.75% MACs, 510.17 ms = 81.76% latency, 31.91 GFLOPS
+                (norm1): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 103.71 us = 0.02% latency, 15.8 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  6.55 M = 0.76% Params, 2.01 GMACs = 0.43% MACs, 280.29 ms = 44.92% latency, 14.37 GFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 112.06 us = 0.02% latency, 7.49 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 279.3 ms = 44.76% latency, 3 GFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_v): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 93.7 us = 0.02% latency, 8.95 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 263.45 us = 0.04% latency, 3.18 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 41.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 77.01 us = 0.01% latency, 21.28 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  5.24 M = 0.61% Params, 1.09 GMACs = 0.23% MACs, 228.71 ms = 36.65% latency, 9.54 GFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 226.85 ms = 36.36% latency, 3.7 GFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 97.75 us = 0.02% latency, 1.55 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_v): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 73.43 us = 0.01% latency, 2.06 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 1.2 ms = 0.19% latency, 701.44 GFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.29 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 76.53 us = 0.01% latency, 21.41 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  19.67 M = 2.29% Params, 5.03 GMACs = 1.08% MACs, 632.29 us = 0.1% latency, 15.92 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 261.55 us = 0.04% latency, 25.66 TFLOPS
+                      (proj): Linear(13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 126.6 us = 0.02% latency, 53.01 TFLOPS, in_features=1280, out_features=10240, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(6.55 M = 0.76% Params, 1.68 GMACs = 0.36% MACs, 238.9 us = 0.04% latency, 14.05 TFLOPS, in_features=5120, out_features=1280, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 134.47 us = 0.02% latency, 6.24 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): Transformer2DModel(
+            34.76 M = 4.04% Params, 8.98 GMACs = 1.93% MACs, 4.12 ms = 0.66% latency, 4.36 TFLOPS
+            (norm): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 122.79 us = 0.02% latency, 13.34 GFLOPS, 32, 1280, eps=1e-06, affine=True)
+            (proj_in): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 136.61 us = 0.02% latency, 6.14 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                31.48 M = 3.66% Params, 8.14 GMACs = 1.75% MACs, 3.45 ms = 0.55% latency, 4.72 TFLOPS
+                (norm1): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 101.33 us = 0.02% latency, 16.17 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  6.55 M = 0.76% Params, 2.01 GMACs = 0.43% MACs, 1.18 ms = 0.19% latency, 3.4 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 108.96 us = 0.02% latency, 7.7 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 240.09 us = 0.04% latency, 3.49 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_v): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 89.41 us = 0.01% latency, 9.38 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 245.81 us = 0.04% latency, 3.41 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 41.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 75.34 us = 0.01% latency, 21.75 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  5.24 M = 0.61% Params, 1.09 GMACs = 0.23% MACs, 1.12 ms = 0.18% latency, 1.95 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 244.38 us = 0.04% latency, 3.43 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 89.88 us = 0.01% latency, 1.68 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_v): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 70.33 us = 0.01% latency, 2.15 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 233.41 us = 0.04% latency, 3.59 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.1 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 76.53 us = 0.01% latency, 21.41 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  19.67 M = 2.29% Params, 5.03 GMACs = 1.08% MACs, 628.47 us = 0.1% latency, 16.02 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 389.1 us = 0.06% latency, 17.25 TFLOPS
+                      (proj): Linear(13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 244.86 us = 0.04% latency, 27.41 TFLOPS, in_features=1280, out_features=10240, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.95 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(6.55 M = 0.76% Params, 1.68 GMACs = 0.36% MACs, 105.14 us = 0.02% latency, 31.91 TFLOPS, in_features=5120, out_features=1280, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 134.47 us = 0.02% latency, 6.24 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            24.58 M = 2.86% Params, 5.87 GMACs = 1.26% MACs, 5.19 ms = 0.83% latency, 2.27 TFLOPS
+            (norm1): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 130.41 us = 0.02% latency, 6.28 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (conv1): Conv2d(7.37 M = 0.86% Params, 1.89 GMACs = 0.41% MACs, 1.99 ms = 0.32% latency, 1.9 TFLOPS, 640, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 95.61 us = 0.02% latency, 34.27 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 116.83 us = 0.02% latency, 14.02 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.62 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 565.53 us = 0.09% latency, 13.35 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 1.14 ms = 0.18% latency, 432.96 MFLOPS)
+            (conv_shortcut): Conv2d(820.48 K = 0.1% Params, 209.72 MMACs = 0.05% MACs, 138.76 us = 0.02% latency, 3.03 TFLOPS, 640, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): ResnetBlock2D(
+            31.14 M = 3.62% Params, 7.55 GMACs = 1.63% MACs, 1.73 ms = 0.28% latency, 8.72 TFLOPS
+            (norm1): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 117.06 us = 0.02% latency, 14 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (conv1): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 274.18 us = 0.04% latency, 27.54 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 233.17 us = 0.04% latency, 14.05 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 115.87 us = 0.02% latency, 14.14 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.52 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 272.04 us = 0.04% latency, 27.75 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 156.16 us = 0.03% latency, 4.2 GFLOPS)
+          )
+        )
+        (downsamplers): ModuleList(
+          (0): Downsample2D(
+            14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 308.75 us = 0.05% latency, 6.11 TFLOPS
+            (conv): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 245.33 us = 0.04% latency, 7.69 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
+          )
+        )
+      )
+      (3): DownBlock2D(
+        62.28 M = 7.25% Params, 3.78 GMACs = 0.81% MACs, 2.96 ms = 0.48% latency, 2.55 TFLOPS
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            31.14 M = 3.62% Params, 1.89 GMACs = 0.41% MACs, 1.52 ms = 0.24% latency, 2.49 TFLOPS
+            (norm1): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 119.21 us = 0.02% latency, 3.44 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (conv1): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 239.37 us = 0.04% latency, 7.89 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 226.97 us = 0.04% latency, 14.44 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 118.73 us = 0.02% latency, 3.45 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.76 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 242.71 us = 0.04% latency, 7.78 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 157.59 us = 0.03% latency, 1.05 GFLOPS)
+          )
+          (1): ResnetBlock2D(
+            31.14 M = 3.62% Params, 1.89 GMACs = 0.41% MACs, 1.36 ms = 0.22% latency, 2.79 TFLOPS
+            (norm1): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 108.96 us = 0.02% latency, 3.76 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (conv1): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 243.9 us = 0.04% latency, 7.74 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 93.7 us = 0.02% latency, 34.97 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 110.63 us = 0.02% latency, 3.7 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 240.09 us = 0.04% latency, 7.86 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 159.26 us = 0.03% latency, 1.04 GFLOPS)
+          )
+        )
+      )
+    )
+    (up_blocks): ModuleList(
+      (0): UpBlock2D(
+        162.24 M = 18.88% Params, 12.9 GMACs = 2.78% MACs, 6.32 ms = 1.01% latency, 4.08 TFLOPS
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            49.16 M = 5.72% Params, 3.04 GMACs = 0.65% MACs, 1.87 ms = 0.3% latency, 3.25 TFLOPS
+            (norm1): GroupNorm(5.12 K = 0% Params, 0 MACs = 0% MACs, 119.69 us = 0.02% latency, 6.84 GFLOPS, 32, 2560, eps=1e-05, affine=True)
+            (conv1): Conv2d(29.49 M = 3.43% Params, 1.89 GMACs = 0.41% MACs, 544.07 us = 0.09% latency, 6.94 TFLOPS, 2560, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 94.41 us = 0.02% latency, 34.71 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 113.96 us = 0.02% latency, 3.59 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.15 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 240.8 us = 0.04% latency, 7.84 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 163.56 us = 0.03% latency, 1.51 GFLOPS)
+            (conv_shortcut): Conv2d(3.28 M = 0.38% Params, 209.72 MMACs = 0.05% MACs, 142.57 us = 0.02% latency, 2.94 TFLOPS, 2560, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): ResnetBlock2D(
+            49.16 M = 5.72% Params, 3.04 GMACs = 0.65% MACs, 1.84 ms = 0.29% latency, 3.31 TFLOPS
+            (norm1): GroupNorm(5.12 K = 0% Params, 0 MACs = 0% MACs, 113.49 us = 0.02% latency, 7.22 GFLOPS, 32, 2560, eps=1e-05, affine=True)
+            (conv1): Conv2d(29.49 M = 3.43% Params, 1.89 GMACs = 0.41% MACs, 392.44 us = 0.06% latency, 9.62 TFLOPS, 2560, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 91.79 us = 0.01% latency, 35.7 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 110.39 us = 0.02% latency, 3.71 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 242.95 us = 0.04% latency, 7.77 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 301.36 us = 0.05% latency, 819.75 MFLOPS)
+            (conv_shortcut): Conv2d(3.28 M = 0.38% Params, 209.72 MMACs = 0.05% MACs, 144.48 us = 0.02% latency, 2.9 TFLOPS, 2560, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): ResnetBlock2D(
+            49.16 M = 5.72% Params, 3.04 GMACs = 0.65% MACs, 1.82 ms = 0.29% latency, 3.35 TFLOPS
+            (norm1): GroupNorm(5.12 K = 0% Params, 0 MACs = 0% MACs, 108.48 us = 0.02% latency, 7.55 GFLOPS, 32, 2560, eps=1e-05, affine=True)
+            (conv1): Conv2d(29.49 M = 3.43% Params, 1.89 GMACs = 0.41% MACs, 381.47 us = 0.06% latency, 9.9 TFLOPS, 2560, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 224.83 us = 0.04% latency, 14.57 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 112.77 us = 0.02% latency, 3.63 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.29 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 240.8 us = 0.04% latency, 7.84 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 158.07 us = 0.03% latency, 1.56 GFLOPS)
+            (conv_shortcut): Conv2d(3.28 M = 0.38% Params, 209.72 MMACs = 0.05% MACs, 132.32 us = 0.02% latency, 3.17 TFLOPS, 2560, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (upsamplers): ModuleList(
+          (0): Upsample2D(
+            14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 511.41 us = 0.08% latency, 14.76 TFLOPS
+            (conv): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 390.05 us = 0.06% latency, 19.36 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          )
+        )
+      )
+      (1): CrossAttnUpBlock2D(
+        258.33 M = 30.06% Params, 76.43 GMACs = 16.45% MACs, 19.01 ms = 3.05% latency, 8.04 TFLOPS
+        (attentions): ModuleList(
+          (0): Transformer2DModel(
+            34.76 M = 4.04% Params, 8.98 GMACs = 1.93% MACs, 3.98 ms = 0.64% latency, 4.51 TFLOPS
+            (norm): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 121.36 us = 0.02% latency, 13.5 GFLOPS, 32, 1280, eps=1e-06, affine=True)
+            (proj_in): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 132.8 us = 0.02% latency, 6.32 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                31.48 M = 3.66% Params, 8.14 GMACs = 1.75% MACs, 3.32 ms = 0.53% latency, 4.9 TFLOPS
+                (norm1): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 101.09 us = 0.02% latency, 16.21 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  6.55 M = 0.76% Params, 2.01 GMACs = 0.43% MACs, 1.2 ms = 0.19% latency, 3.35 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 111.1 us = 0.02% latency, 7.55 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 80.35 us = 0.01% latency, 10.44 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_v): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 230.07 us = 0.04% latency, 3.65 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 254.39 us = 0.04% latency, 3.3 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.77 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 74.86 us = 0.01% latency, 21.89 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  5.24 M = 0.61% Params, 1.09 GMACs = 0.23% MACs, 1.11 ms = 0.18% latency, 1.96 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 108.72 us = 0.02% latency, 7.72 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 78.92 us = 0.01% latency, 1.92 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_v): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 69.86 us = 0.01% latency, 2.17 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 229.84 us = 0.04% latency, 3.65 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.1 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 75.34 us = 0.01% latency, 21.75 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  19.67 M = 2.29% Params, 5.03 GMACs = 1.08% MACs, 485.9 us = 0.08% latency, 20.72 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 256.54 us = 0.04% latency, 26.16 TFLOPS
+                      (proj): Linear(13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 123.74 us = 0.02% latency, 54.23 TFLOPS, in_features=1280, out_features=10240, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(6.55 M = 0.76% Params, 1.68 GMACs = 0.36% MACs, 100.37 us = 0.02% latency, 33.43 TFLOPS, in_features=5120, out_features=1280, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 133.75 us = 0.02% latency, 6.27 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): Transformer2DModel(
+            34.76 M = 4.04% Params, 8.98 GMACs = 1.93% MACs, 3.95 ms = 0.63% latency, 4.54 TFLOPS
+            (norm): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 121.36 us = 0.02% latency, 13.5 GFLOPS, 32, 1280, eps=1e-06, affine=True)
+            (proj_in): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 129.46 us = 0.02% latency, 6.48 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                31.48 M = 3.66% Params, 8.14 GMACs = 1.75% MACs, 3.3 ms = 0.53% latency, 4.93 TFLOPS
+                (norm1): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 100.61 us = 0.02% latency, 16.28 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  6.55 M = 0.76% Params, 2.01 GMACs = 0.43% MACs, 1.17 ms = 0.19% latency, 3.45 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 111.58 us = 0.02% latency, 7.52 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 80.82 us = 0.01% latency, 10.38 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_v): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 221.97 us = 0.04% latency, 3.78 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 237.23 us = 0.04% latency, 3.54 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 41.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 74.15 us = 0.01% latency, 22.1 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  5.24 M = 0.61% Params, 1.09 GMACs = 0.23% MACs, 1.12 ms = 0.18% latency, 1.95 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 107.29 us = 0.02% latency, 7.82 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 78.92 us = 0.01% latency, 1.92 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_v): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 72 us = 0.01% latency, 2.1 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 242.47 us = 0.04% latency, 3.46 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.62 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 74.15 us = 0.01% latency, 22.1 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  19.67 M = 2.29% Params, 5.03 GMACs = 1.08% MACs, 501.39 us = 0.08% latency, 20.08 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 260.59 us = 0.04% latency, 25.76 TFLOPS
+                      (proj): Linear(13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 125.17 us = 0.02% latency, 53.61 TFLOPS, in_features=1280, out_features=10240, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.05 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(6.55 M = 0.76% Params, 1.68 GMACs = 0.36% MACs, 98.47 us = 0.02% latency, 34.08 TFLOPS, in_features=5120, out_features=1280, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 130.65 us = 0.02% latency, 6.42 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): Transformer2DModel(
+            34.76 M = 4.04% Params, 8.98 GMACs = 1.93% MACs, 4.06 ms = 0.65% latency, 4.42 TFLOPS
+            (norm): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 113.49 us = 0.02% latency, 14.44 GFLOPS, 32, 1280, eps=1e-06, affine=True)
+            (proj_in): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 122.55 us = 0.02% latency, 6.85 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                31.48 M = 3.66% Params, 8.14 GMACs = 1.75% MACs, 3.42 ms = 0.55% latency, 4.76 TFLOPS
+                (norm1): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 236.03 us = 0.04% latency, 6.94 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  6.55 M = 0.76% Params, 2.01 GMACs = 0.43% MACs, 1.16 ms = 0.19% latency, 3.47 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 116.11 us = 0.02% latency, 7.22 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 89.88 us = 0.01% latency, 9.33 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_v): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 77.49 us = 0.01% latency, 10.83 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 242.71 us = 0.04% latency, 3.46 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 41.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 76.29 us = 0.01% latency, 21.47 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  5.24 M = 0.61% Params, 1.09 GMACs = 0.23% MACs, 975.61 us = 0.16% latency, 2.24 TFLOPS
+                  (to_q): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 108.48 us = 0.02% latency, 7.73 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                  (to_k): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 75.82 us = 0.01% latency, 2 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_v): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 71.53 us = 0.01% latency, 2.12 TFLOPS, in_features=768, out_features=1280, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 244.62 us = 0.04% latency, 3.43 TFLOPS, in_features=1280, out_features=1280, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.58 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 74.39 us = 0.01% latency, 22.03 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  19.67 M = 2.29% Params, 5.03 GMACs = 1.08% MACs, 631.33 us = 0.1% latency, 15.95 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 394.82 us = 0.06% latency, 17 TFLOPS
+                      (proj): Linear(13.12 M = 1.53% Params, 3.36 GMACs = 0.72% MACs, 250.82 us = 0.04% latency, 26.76 TFLOPS, in_features=1280, out_features=10240, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.72 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(6.55 M = 0.76% Params, 1.68 GMACs = 0.36% MACs, 103.71 us = 0.02% latency, 32.35 TFLOPS, in_features=5120, out_features=1280, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(1.64 M = 0.19% Params, 419.43 MMACs = 0.09% MACs, 134.47 us = 0.02% latency, 6.24 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            49.16 M = 5.72% Params, 12.17 GMACs = 2.62% MACs, 1.98 ms = 0.32% latency, 12.28 TFLOPS
+            (norm1): GroupNorm(5.12 K = 0% Params, 0 MACs = 0% MACs, 114.44 us = 0.02% latency, 28.63 GFLOPS, 32, 2560, eps=1e-05, affine=True)
+            (conv1): Conv2d(29.49 M = 3.43% Params, 7.55 GMACs = 1.62% MACs, 422.72 us = 0.07% latency, 35.72 TFLOPS, 2560, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 91.08 us = 0.01% latency, 35.98 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 106.57 us = 0.02% latency, 15.37 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 388.62 us = 0.06% latency, 19.43 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 152.35 us = 0.02% latency, 6.46 GFLOPS)
+            (conv_shortcut): Conv2d(3.28 M = 0.38% Params, 838.86 MMACs = 0.18% MACs, 145.44 us = 0.02% latency, 11.54 TFLOPS, 2560, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): ResnetBlock2D(
+            49.16 M = 5.72% Params, 12.17 GMACs = 2.62% MACs, 2.02 ms = 0.32% latency, 12.02 TFLOPS
+            (norm1): GroupNorm(5.12 K = 0% Params, 0 MACs = 0% MACs, 109.91 us = 0.02% latency, 29.81 GFLOPS, 32, 2560, eps=1e-05, affine=True)
+            (conv1): Conv2d(29.49 M = 3.43% Params, 7.55 GMACs = 1.62% MACs, 424.15 us = 0.07% latency, 35.6 TFLOPS, 2560, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 89.17 us = 0.01% latency, 36.75 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 111.58 us = 0.02% latency, 14.68 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 50.07 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 391.24 us = 0.06% latency, 19.3 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 155.21 us = 0.02% latency, 6.34 GFLOPS)
+            (conv_shortcut): Conv2d(3.28 M = 0.38% Params, 838.86 MMACs = 0.18% MACs, 139.47 us = 0.02% latency, 12.03 TFLOPS, 2560, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): ResnetBlock2D(
+            40.97 M = 4.77% Params, 10.07 GMACs = 2.17% MACs, 1.97 ms = 0.32% latency, 10.25 TFLOPS
+            (norm1): GroupNorm(3.84 K = 0% Params, 0 MACs = 0% MACs, 122.55 us = 0.02% latency, 20.05 GFLOPS, 32, 1920, eps=1e-05, affine=True)
+            (conv1): Conv2d(22.12 M = 2.57% Params, 5.66 GMACs = 1.22% MACs, 350.95 us = 0.06% latency, 32.27 TFLOPS, 1920, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 227.21 us = 0.04% latency, 14.42 GFLOPS, in_features=1280, out_features=1280, bias=True)
+            (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 118.49 us = 0.02% latency, 13.83 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(14.75 M = 1.72% Params, 3.77 GMACs = 0.81% MACs, 267.03 us = 0.04% latency, 28.27 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 162.6 us = 0.03% latency, 5.05 GFLOPS)
+            (conv_shortcut): Conv2d(2.46 M = 0.29% Params, 629.15 MMACs = 0.14% MACs, 254.63 us = 0.04% latency, 4.94 TFLOPS, 1920, 1280, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (upsamplers): ModuleList(
+          (0): Upsample2D(
+            14.75 M = 1.72% Params, 15.1 GMACs = 3.25% MACs, 522.38 us = 0.08% latency, 57.82 TFLOPS
+            (conv): Conv2d(14.75 M = 1.72% Params, 15.1 GMACs = 3.25% MACs, 412.94 us = 0.07% latency, 73.13 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          )
+        )
+      )
+      (2): CrossAttnUpBlock2D(
+        71.41 M = 8.31% Params, 87.74 GMACs = 18.88% MACs, 16.36 ms = 2.62% latency, 10.73 TFLOPS
+        (attentions): ModuleList(
+          (0): Transformer2DModel(
+            9.19 M = 1.07% Params, 11.35 GMACs = 2.44% MACs, 3.48 ms = 0.56% latency, 6.52 TFLOPS
+            (norm): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 108.24 us = 0.02% latency, 30.27 GFLOPS, 32, 640, eps=1e-06, affine=True)
+            (proj_in): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 118.73 us = 0.02% latency, 7.07 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                8.37 M = 0.97% Params, 10.51 GMACs = 2.26% MACs, 2.66 ms = 0.43% latency, 7.92 TFLOPS
+                (norm1): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 99.66 us = 0.02% latency, 32.88 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  1.64 M = 0.19% Params, 4.36 GMACs = 0.94% MACs, 834.23 us = 0.13% latency, 10.46 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 109.2 us = 0.02% latency, 7.68 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 77.01 us = 0.01% latency, 10.89 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_v): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 72 us = 0.01% latency, 11.65 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 96.56 us = 0.02% latency, 8.69 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.91 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 72.72 us = 0.01% latency, 45.06 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  1.8 M = 0.21% Params, 1.12 GMACs = 0.24% MACs, 831.13 us = 0.13% latency, 2.69 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 102.28 us = 0.02% latency, 8.2 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 97.27 us = 0.02% latency, 778.15 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_v): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 86.07 us = 0.01% latency, 879.46 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 95.84 us = 0.02% latency, 8.75 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.19 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 71.53 us = 0.01% latency, 45.81 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  4.92 M = 0.57% Params, 5.03 GMACs = 1.08% MACs, 481.61 us = 0.08% latency, 20.91 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 254.15 us = 0.04% latency, 26.42 TFLOPS
+                      (proj): Linear(3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 102.76 us = 0.02% latency, 65.31 TFLOPS, in_features=640, out_features=5120, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(1.64 M = 0.19% Params, 1.68 GMACs = 0.36% MACs, 97.04 us = 0.02% latency, 34.58 TFLOPS, in_features=2560, out_features=640, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 322.34 us = 0.05% latency, 2.6 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): Transformer2DModel(
+            9.19 M = 1.07% Params, 11.35 GMACs = 2.44% MACs, 3.51 ms = 0.56% latency, 6.48 TFLOPS
+            (norm): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 112.3 us = 0.02% latency, 29.18 GFLOPS, 32, 640, eps=1e-06, affine=True)
+            (proj_in): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 116.35 us = 0.02% latency, 7.22 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                8.37 M = 0.97% Params, 10.51 GMACs = 2.26% MACs, 2.87 ms = 0.46% latency, 7.32 TFLOPS
+                (norm1): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 98.47 us = 0.02% latency, 33.28 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  1.64 M = 0.19% Params, 4.36 GMACs = 0.94% MACs, 842.57 us = 0.14% latency, 10.35 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 107.77 us = 0.02% latency, 7.78 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 79.87 us = 0.01% latency, 10.5 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_v): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 72.96 us = 0.01% latency, 11.5 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 97.04 us = 0.02% latency, 8.64 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.43 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 74.15 us = 0.01% latency, 44.19 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  1.8 M = 0.21% Params, 1.12 GMACs = 0.24% MACs, 837.56 us = 0.13% latency, 2.67 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 103.24 us = 0.02% latency, 8.13 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 97.99 us = 0.02% latency, 772.47 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_v): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 88.21 us = 0.01% latency, 858.06 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 96.8 us = 0.02% latency, 8.67 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.43 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 73.91 us = 0.01% latency, 44.34 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  4.92 M = 0.57% Params, 5.03 GMACs = 1.08% MACs, 670.19 us = 0.11% latency, 15.02 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 411.99 us = 0.07% latency, 16.3 TFLOPS
+                      (proj): Linear(3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 104.43 us = 0.02% latency, 64.26 TFLOPS, in_features=640, out_features=5120, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.1 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(1.64 M = 0.19% Params, 1.68 GMACs = 0.36% MACs, 117.06 us = 0.02% latency, 28.66 TFLOPS, in_features=2560, out_features=640, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 134.23 us = 0.02% latency, 6.25 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): Transformer2DModel(
+            9.19 M = 1.07% Params, 11.35 GMACs = 2.44% MACs, 3.63 ms = 0.58% latency, 6.25 TFLOPS
+            (norm): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 108.72 us = 0.02% latency, 30.14 GFLOPS, 32, 640, eps=1e-06, affine=True)
+            (proj_in): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 124.45 us = 0.02% latency, 6.75 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                8.37 M = 0.97% Params, 10.51 GMACs = 2.26% MACs, 2.99 ms = 0.48% latency, 7.04 TFLOPS
+                (norm1): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 100.85 us = 0.02% latency, 32.49 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  1.64 M = 0.19% Params, 4.36 GMACs = 0.94% MACs, 846.62 us = 0.14% latency, 10.3 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 106.1 us = 0.02% latency, 7.91 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 77.72 us = 0.01% latency, 10.79 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_v): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 73.43 us = 0.01% latency, 11.42 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 98.23 us = 0.02% latency, 8.54 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 71.76 us = 0.01% latency, 45.66 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  1.8 M = 0.21% Params, 1.12 GMACs = 0.24% MACs, 835.66 us = 0.13% latency, 2.67 TFLOPS
+                  (to_q): Linear(409.6 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 101.09 us = 0.02% latency, 8.3 TFLOPS, in_features=640, out_features=640, bias=False)
+                  (to_k): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 97.51 us = 0.02% latency, 776.24 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_v): Linear(491.52 K = 0.06% Params, 37.85 MMACs = 0.01% MACs, 85.59 us = 0.01% latency, 884.36 GFLOPS, in_features=768, out_features=640, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 95.84 us = 0.02% latency, 8.75 TFLOPS, in_features=640, out_features=640, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.48 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 72.24 us = 0.01% latency, 45.36 GFLOPS, (640,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  4.92 M = 0.57% Params, 5.03 GMACs = 1.08% MACs, 797.75 us = 0.13% latency, 12.62 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 554.56 us = 0.09% latency, 12.11 TFLOPS
+                      (proj): Linear(3.28 M = 0.38% Params, 3.36 GMACs = 0.72% MACs, 252.25 us = 0.04% latency, 26.6 TFLOPS, in_features=640, out_features=5120, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.43 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(1.64 M = 0.19% Params, 1.68 GMACs = 0.36% MACs, 109.43 us = 0.02% latency, 30.66 TFLOPS, in_features=2560, out_features=640, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(410.24 K = 0.05% Params, 419.43 MMACs = 0.09% MACs, 132.32 us = 0.02% latency, 6.34 TFLOPS, 640, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            16.8 M = 1.95% Params, 16.36 GMACs = 3.52% MACs, 1.55 ms = 0.25% latency, 21.12 TFLOPS
+            (norm1): GroupNorm(3.84 K = 0% Params, 0 MACs = 0% MACs, 115.87 us = 0.02% latency, 84.84 GFLOPS, 32, 1920, eps=1e-05, affine=True)
+            (conv1): Conv2d(11.06 M = 1.29% Params, 11.32 GMACs = 2.44% MACs, 336.41 us = 0.05% latency, 67.33 TFLOPS, 1920, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(819.84 K = 0.1% Params, 819.2 KMACs = 0% MACs, 93.7 us = 0.02% latency, 17.49 GFLOPS, in_features=1280, out_features=640, bias=True)
+            (norm2): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 108.48 us = 0.02% latency, 30.21 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.72 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(3.69 M = 0.43% Params, 3.77 GMACs = 0.81% MACs, 180.72 us = 0.03% latency, 41.78 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 164.51 us = 0.03% latency, 15.94 GFLOPS)
+            (conv_shortcut): Conv2d(1.23 M = 0.14% Params, 1.26 GMACs = 0.27% MACs, 117.54 us = 0.02% latency, 21.42 TFLOPS, 1920, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): ResnetBlock2D(
+            12.7 M = 1.48% Params, 12.16 GMACs = 2.62% MACs, 1.67 ms = 0.27% latency, 14.54 TFLOPS
+            (norm1): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 118.49 us = 0.02% latency, 55.31 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+            (conv1): Conv2d(7.37 M = 0.86% Params, 7.55 GMACs = 1.62% MACs, 438.21 us = 0.07% latency, 34.46 TFLOPS, 1280, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(819.84 K = 0.1% Params, 819.2 KMACs = 0% MACs, 93.94 us = 0.02% latency, 17.44 GFLOPS, in_features=1280, out_features=640, bias=True)
+            (norm2): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 112.06 us = 0.02% latency, 29.24 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.52 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(3.69 M = 0.43% Params, 3.77 GMACs = 0.81% MACs, 185.25 us = 0.03% latency, 40.76 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 164.75 us = 0.03% latency, 11.94 GFLOPS)
+            (conv_shortcut): Conv2d(819.84 K = 0.1% Params, 838.86 MMACs = 0.18% MACs, 120.64 us = 0.02% latency, 13.91 TFLOPS, 1280, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): ResnetBlock2D(
+            10.66 M = 1.24% Params, 10.07 GMACs = 2.17% MACs, 1.61 ms = 0.26% latency, 12.54 TFLOPS
+            (norm1): GroupNorm(1.92 K = 0% Params, 0 MACs = 0% MACs, 113.25 us = 0.02% latency, 43.4 GFLOPS, 32, 960, eps=1e-05, affine=True)
+            (conv1): Conv2d(5.53 M = 0.64% Params, 5.66 GMACs = 1.22% MACs, 367.16 us = 0.06% latency, 30.85 TFLOPS, 960, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(819.84 K = 0.1% Params, 819.2 KMACs = 0% MACs, 99.18 us = 0.02% latency, 16.52 GFLOPS, in_features=1280, out_features=640, bias=True)
+            (norm2): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 111.58 us = 0.02% latency, 29.37 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.05 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(3.69 M = 0.43% Params, 3.77 GMACs = 0.81% MACs, 184.3 us = 0.03% latency, 40.97 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 171.18 us = 0.03% latency, 9.58 GFLOPS)
+            (conv_shortcut): Conv2d(615.04 K = 0.07% Params, 629.15 MMACs = 0.14% MACs, 119.69 us = 0.02% latency, 10.52 TFLOPS, 960, 640, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (upsamplers): ModuleList(
+          (0): Upsample2D(
+            3.69 M = 0.43% Params, 15.1 GMACs = 3.25% MACs, 536.44 us = 0.09% latency, 56.3 TFLOPS
+            (conv): Conv2d(3.69 M = 0.43% Params, 15.1 GMACs = 3.25% MACs, 429.63 us = 0.07% latency, 70.3 TFLOPS, 640, 640, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          )
+        )
+      )
+      (3): CrossAttnUpBlock2D(
+        18.81 M = 2.19% Params, 131.6 GMACs = 28.32% MACs, 18.28 ms = 2.93% latency, 14.41 TFLOPS
+        (attentions): ModuleList(
+          (0): Transformer2DModel(
+            2.55 M = 0.3% Params, 30.3 GMACs = 6.52% MACs, 4.47 ms = 0.72% latency, 13.58 TFLOPS
+            (norm): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 107.77 us = 0.02% latency, 60.81 GFLOPS, 32, 320, eps=1e-06, affine=True)
+            (proj_in): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 131.85 us = 0.02% latency, 6.37 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                2.34 M = 0.27% Params, 29.47 GMACs = 6.34% MACs, 3.8 ms = 0.61% latency, 15.51 TFLOPS
+                (norm1): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 98.23 us = 0.02% latency, 66.72 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  409.92 K = 0.05% Params, 23.15 GMACs = 4.98% MACs, 1.27 ms = 0.2% latency, 36.39 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 108.96 us = 0.02% latency, 7.7 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 79.63 us = 0.01% latency, 10.53 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_v): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 72.24 us = 0.01% latency, 11.61 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 282.29 us = 0.05% latency, 2.97 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 42.2 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 78.2 us = 0.01% latency, 83.8 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  696.64 K = 0.08% Params, 1.28 GMACs = 0.28% MACs, 947 us = 0.15% latency, 2.7 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 180.72 us = 0.03% latency, 4.64 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 108 us = 0.02% latency, 350.42 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_v): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 88.21 us = 0.01% latency, 429.03 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 100.37 us = 0.02% latency, 8.36 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.62 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 74.86 us = 0.01% latency, 87.54 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  1.23 M = 0.14% Params, 5.03 GMACs = 1.08% MACs, 905.51 us = 0.15% latency, 11.12 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 648.74 us = 0.1% latency, 10.35 TFLOPS
+                      (proj): Linear(821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 281.81 us = 0.05% latency, 23.81 TFLOPS, in_features=320, out_features=2560, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.67 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(409.92 K = 0.05% Params, 1.68 GMACs = 0.36% MACs, 112.3 us = 0.02% latency, 29.88 TFLOPS, in_features=1280, out_features=320, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 143.05 us = 0.02% latency, 5.87 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): Transformer2DModel(
+            2.55 M = 0.3% Params, 30.3 GMACs = 6.52% MACs, 4.31 ms = 0.69% latency, 14.06 TFLOPS
+            (norm): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 112.53 us = 0.02% latency, 58.24 GFLOPS, 32, 320, eps=1e-06, affine=True)
+            (proj_in): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 121.12 us = 0.02% latency, 6.94 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                2.34 M = 0.27% Params, 29.47 GMACs = 6.34% MACs, 3.67 ms = 0.59% latency, 16.08 TFLOPS
+                (norm1): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 99.42 us = 0.02% latency, 65.92 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  409.92 K = 0.05% Params, 23.15 GMACs = 4.98% MACs, 1.24 ms = 0.2% latency, 37.43 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 105.62 us = 0.02% latency, 7.94 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 77.72 us = 0.01% latency, 10.79 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_v): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 72.24 us = 0.01% latency, 11.61 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 115.16 us = 0.02% latency, 7.28 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.77 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 76.77 us = 0.01% latency, 85.37 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  696.64 K = 0.08% Params, 1.28 GMACs = 0.28% MACs, 851.63 us = 0.14% latency, 3.01 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 108 us = 0.02% latency, 7.77 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 97.04 us = 0.02% latency, 390.03 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_v): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 86.78 us = 0.01% latency, 436.1 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 96.56 us = 0.02% latency, 8.69 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.19 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 74.86 us = 0.01% latency, 87.54 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  1.23 M = 0.14% Params, 5.03 GMACs = 1.08% MACs, 1.05 ms = 0.17% latency, 9.55 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 644.45 us = 0.1% latency, 10.42 TFLOPS
+                      (proj): Linear(821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 285.86 us = 0.05% latency, 23.48 TFLOPS, in_features=320, out_features=2560, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.19 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(409.92 K = 0.05% Params, 1.68 GMACs = 0.36% MACs, 262.5 us = 0.04% latency, 12.78 TFLOPS, in_features=1280, out_features=320, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 140.91 us = 0.02% latency, 5.96 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): Transformer2DModel(
+            2.55 M = 0.3% Params, 30.3 GMACs = 6.52% MACs, 4.32 ms = 0.69% latency, 14.03 TFLOPS
+            (norm): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 113.49 us = 0.02% latency, 57.75 GFLOPS, 32, 320, eps=1e-06, affine=True)
+            (proj_in): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 120.4 us = 0.02% latency, 6.98 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+            (transformer_blocks): ModuleList(
+              (0): BasicTransformerBlock(
+                2.34 M = 0.27% Params, 29.47 GMACs = 6.34% MACs, 3.68 ms = 0.59% latency, 16.02 TFLOPS
+                (norm1): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 102.28 us = 0.02% latency, 64.07 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn1): Attention(
+                  409.92 K = 0.05% Params, 23.15 GMACs = 4.98% MACs, 1.29 ms = 0.21% latency, 35.99 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 109.43 us = 0.02% latency, 7.67 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 77.72 us = 0.01% latency, 10.79 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_v): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 265.36 us = 0.04% latency, 3.16 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 102.28 us = 0.02% latency, 8.2 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.77 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm2): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 76.29 us = 0.01% latency, 85.9 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (attn2): Attention(
+                  696.64 K = 0.08% Params, 1.28 GMACs = 0.28% MACs, 1.01 ms = 0.16% latency, 2.53 TFLOPS
+                  (to_q): Linear(102.4 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 107.77 us = 0.02% latency, 7.78 TFLOPS, in_features=320, out_features=320, bias=False)
+                  (to_k): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 98.23 us = 0.02% latency, 385.3 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_v): Linear(245.76 K = 0.03% Params, 18.92 MMACs = 0% MACs, 85.12 us = 0.01% latency, 444.66 GFLOPS, in_features=768, out_features=320, bias=False)
+                  (to_out): ModuleList(
+                    (0): Linear(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 100.37 us = 0.02% latency, 8.36 TFLOPS, in_features=320, out_features=320, bias=True)
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 37.67 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  )
+                )
+                (norm3): LayerNorm(640 = 0% Params, 0 MACs = 0% MACs, 80.11 us = 0.01% latency, 81.81 GFLOPS, (320,), eps=1e-05, elementwise_affine=True)
+                (ff): FeedForward(
+                  1.23 M = 0.14% Params, 5.03 GMACs = 1.08% MACs, 827.31 us = 0.13% latency, 12.17 TFLOPS
+                  (net): ModuleList(
+                    (0): GEGLU(
+                      821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 578.4 us = 0.09% latency, 11.61 TFLOPS
+                      (proj): Linear(821.76 K = 0.1% Params, 3.36 GMACs = 0.72% MACs, 297.78 us = 0.05% latency, 22.54 TFLOPS, in_features=320, out_features=2560, bias=True)
+                    )
+                    (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 38.15 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                    (2): Linear(409.92 K = 0.05% Params, 1.68 GMACs = 0.36% MACs, 113.01 us = 0.02% latency, 29.69 TFLOPS, in_features=1280, out_features=320, bias=True)
+                  )
+                )
+              )
+            )
+            (proj_out): Conv2d(102.72 K = 0.01% Params, 419.43 MMACs = 0.09% MACs, 139.71 us = 0.02% latency, 6.01 TFLOPS, 320, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            4.41 M = 0.51% Params, 16.36 GMACs = 3.52% MACs, 1.66 ms = 0.27% latency, 19.68 TFLOPS
+            (norm1): GroupNorm(1.92 K = 0% Params, 0 MACs = 0% MACs, 154.02 us = 0.02% latency, 127.65 GFLOPS, 32, 960, eps=1e-05, affine=True)
+            (conv1): Conv2d(2.77 M = 0.32% Params, 11.32 GMACs = 2.44% MACs, 413.66 us = 0.07% latency, 54.76 TFLOPS, 960, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(409.92 K = 0.05% Params, 409.6 KMACs = 0% MACs, 108.24 us = 0.02% latency, 7.57 GFLOPS, in_features=1280, out_features=320, bias=True)
+            (norm2): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 113.01 us = 0.02% latency, 57.99 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36.95 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 153.3 us = 0.02% latency, 49.26 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 164.75 us = 0.03% latency, 31.83 GFLOPS)
+            (conv_shortcut): Conv2d(307.52 K = 0.04% Params, 1.26 GMACs = 0.27% MACs, 116.35 us = 0.02% latency, 21.64 TFLOPS, 960, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (1): ResnetBlock2D(
+            3.38 M = 0.39% Params, 12.16 GMACs = 2.62% MACs, 1.59 ms = 0.26% latency, 15.28 TFLOPS
+            (norm1): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 125.17 us = 0.02% latency, 104.72 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (conv1): Conv2d(1.84 M = 0.21% Params, 7.55 GMACs = 1.62% MACs, 357.15 us = 0.06% latency, 42.28 TFLOPS, 640, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(409.92 K = 0.05% Params, 409.6 KMACs = 0% MACs, 102.76 us = 0.02% latency, 7.97 GFLOPS, in_features=1280, out_features=320, bias=True)
+            (norm2): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 114.68 us = 0.02% latency, 57.15 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 155.45 us = 0.02% latency, 48.58 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 164.03 us = 0.03% latency, 23.98 GFLOPS)
+            (conv_shortcut): Conv2d(205.12 K = 0.02% Params, 838.86 MMACs = 0.18% MACs, 117.3 us = 0.02% latency, 14.31 TFLOPS, 640, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+          (2): ResnetBlock2D(
+            3.38 M = 0.39% Params, 12.16 GMACs = 2.62% MACs, 1.58 ms = 0.25% latency, 15.45 TFLOPS
+            (norm1): GroupNorm(1.28 K = 0% Params, 0 MACs = 0% MACs, 126.12 us = 0.02% latency, 103.92 GFLOPS, 32, 640, eps=1e-05, affine=True)
+            (conv1): Conv2d(1.84 M = 0.21% Params, 7.55 GMACs = 1.62% MACs, 355.24 us = 0.06% latency, 42.51 TFLOPS, 640, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (time_emb_proj): Linear(409.92 K = 0.05% Params, 409.6 KMACs = 0% MACs, 102.76 us = 0.02% latency, 7.97 GFLOPS, in_features=1280, out_features=320, bias=True)
+            (norm2): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 113.01 us = 0.02% latency, 57.99 GFLOPS, 32, 320, eps=1e-05, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 33.86 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(921.92 K = 0.11% Params, 3.77 GMACs = 0.81% MACs, 156.16 us = 0.03% latency, 48.35 TFLOPS, 320, 320, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 166.18 us = 0.03% latency, 23.67 GFLOPS)
+            (conv_shortcut): Conv2d(205.12 K = 0.02% Params, 838.86 MMACs = 0.18% MACs, 117.78 us = 0.02% latency, 14.26 TFLOPS, 640, 320, kernel_size=(1, 1), stride=(1, 1))
+          )
+        )
+      )
+    )
+    (mid_block): UNetMidBlock2DCrossAttn(
+      97.04 M = 11.29% Params, 6.07 GMACs = 1.31% MACs, 6.87 ms = 1.1% latency, 1.77 TFLOPS
+      (attentions): ModuleList(
+        (0): Transformer2DModel(
+          34.76 M = 4.04% Params, 2.29 GMACs = 0.49% MACs, 3.79 ms = 0.61% latency, 1.21 TFLOPS
+          (norm): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 111.34 us = 0.02% latency, 3.68 GFLOPS, 32, 1280, eps=1e-06, affine=True)
+          (proj_in): Conv2d(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 154.02 us = 0.02% latency, 1.36 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+          (transformer_blocks): ModuleList(
+            (0): BasicTransformerBlock(
+              31.48 M = 3.66% Params, 2.09 GMACs = 0.45% MACs, 3.09 ms = 0.5% latency, 1.35 TFLOPS
+              (norm1): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 107.53 us = 0.02% latency, 3.81 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+              (attn1): Attention(
+                6.55 M = 0.76% Params, 440.4 MMACs = 0.09% MACs, 1.03 ms = 0.17% latency, 855.18 GFLOPS
+                (to_q): Linear(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 111.34 us = 0.02% latency, 1.88 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                (to_k): Linear(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 77.01 us = 0.01% latency, 2.72 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                (to_v): Linear(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 69.86 us = 0.01% latency, 3 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                (to_out): ModuleList(
+                  (0): Linear(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 274.42 us = 0.04% latency, 764.21 GFLOPS, in_features=1280, out_features=1280, bias=True)
+                  (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 42.92 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                )
+              )
+              (norm2): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 81.54 us = 0.01% latency, 5.02 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+              (attn2): Attention(
+                5.24 M = 0.61% Params, 386.33 MMACs = 0.08% MACs, 989.2 us = 0.16% latency, 781.11 GFLOPS
+                (to_q): Linear(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 105.62 us = 0.02% latency, 1.99 TFLOPS, in_features=1280, out_features=1280, bias=False)
+                (to_k): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 76.06 us = 0.01% latency, 1.99 TFLOPS, in_features=768, out_features=1280, bias=False)
+                (to_v): Linear(983.04 K = 0.11% Params, 75.69 MMACs = 0.02% MACs, 68.9 us = 0.01% latency, 2.2 TFLOPS, in_features=768, out_features=1280, bias=False)
+                (to_out): ModuleList(
+                  (0): Linear(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 262.26 us = 0.04% latency, 799.64 GFLOPS, in_features=1280, out_features=1280, bias=True)
+                  (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.1 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                )
+              )
+              (norm3): LayerNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 75.1 us = 0.01% latency, 5.45 GFLOPS, (1280,), eps=1e-05, elementwise_affine=True)
+              (ff): FeedForward(
+                19.67 M = 2.29% Params, 1.26 GMACs = 0.27% MACs, 489.71 us = 0.08% latency, 5.14 TFLOPS
+                (net): ModuleList(
+                  (0): GEGLU(
+                    13.12 M = 1.53% Params, 838.86 MMACs = 0.18% MACs, 255.58 us = 0.04% latency, 6.57 TFLOPS
+                    (proj): Linear(13.12 M = 1.53% Params, 838.86 MMACs = 0.18% MACs, 102.76 us = 0.02% latency, 16.33 TFLOPS, in_features=1280, out_features=10240, bias=True)
+                  )
+                  (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.76 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+                  (2): Linear(6.55 M = 0.76% Params, 419.43 MMACs = 0.09% MACs, 103.24 us = 0.02% latency, 8.13 TFLOPS, in_features=5120, out_features=1280, bias=True)
+                )
+              )
+            )
+          )
+          (proj_out): Conv2d(1.64 M = 0.19% Params, 104.86 MMACs = 0.02% MACs, 153.78 us = 0.02% latency, 1.36 TFLOPS, 1280, 1280, kernel_size=(1, 1), stride=(1, 1))
+        )
+      )
+      (resnets): ModuleList(
+        (0): ResnetBlock2D(
+          31.14 M = 3.62% Params, 1.89 GMACs = 0.41% MACs, 1.35 ms = 0.22% latency, 2.8 TFLOPS
+          (norm1): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 110.39 us = 0.02% latency, 3.71 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+          (conv1): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 236.03 us = 0.04% latency, 8 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 108.24 us = 0.02% latency, 30.27 GFLOPS, in_features=1280, out_features=1280, bias=True)
+          (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 108.96 us = 0.02% latency, 3.76 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+          (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+          (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 239.37 us = 0.04% latency, 7.89 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 150.68 us = 0.02% latency, 1.1 GFLOPS)
+        )
+        (1): ResnetBlock2D(
+          31.14 M = 3.62% Params, 1.89 GMACs = 0.41% MACs, 1.56 ms = 0.25% latency, 2.42 TFLOPS
+          (norm1): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 116.83 us = 0.02% latency, 3.51 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+          (conv1): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 250.58 us = 0.04% latency, 7.53 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          (time_emb_proj): Linear(1.64 M = 0.19% Params, 1.64 MMACs = 0% MACs, 248.19 us = 0.04% latency, 13.2 GFLOPS, in_features=1280, out_features=1280, bias=True)
+          (norm2): GroupNorm(2.56 K = 0% Params, 0 MACs = 0% MACs, 118.02 us = 0.02% latency, 3.47 GFLOPS, 32, 1280, eps=1e-05, affine=True)
+          (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.57 us = 0.01% latency, 0 FLOPS, p=0.0, inplace=False)
+          (conv2): Conv2d(14.75 M = 1.72% Params, 943.72 MMACs = 0.2% MACs, 246.52 us = 0.04% latency, 7.66 TFLOPS, 1280, 1280, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+          (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 158.07 us = 0.03% latency, 1.04 GFLOPS)
+        )
+      )
+    )
+    (conv_norm_out): GroupNorm(640 = 0% Params, 0 MACs = 0% MACs, 117.3 us = 0.02% latency, 55.87 GFLOPS, 32, 320, eps=1e-05, affine=True)
+    (conv_act): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 51.98 us = 0.01% latency, 25.22 GFLOPS)
+    (conv_out): Conv2d(11.52 K = 0% Params, 47.19 MMACs = 0.01% MACs, 182.39 us = 0.03% latency, 517.51 GFLOPS, 320, 4, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+  )
+)
+------------------------------------------------------------------------------
+
+================ VAE Decoder Profiling =================
+
+-------------------------- DeepSpeed Flops Profiler --------------------------
+Profile Summary at step 1:
+Notations:
+data parallel size (dp_size), model parallel size(mp_size),
+number of parameters (params), number of multiply-accumulate operations(MACs),
+number of floating-point operations (flops), floating-point operations per second (FLOPS),
+fwd latency (forward propagation latency), bwd latency (backward propagation latency),
+step (weights update latency), iter latency (sum of fwd, bwd and step latency)
+
+params per GPU:                                                         83.65 M 
+params of model = params per GPU * mp_size:                             0       
+fwd MACs per GPU:                                                       1.29 TMACs
+fwd flops per GPU:                                                      2.59 T  
+fwd flops of model = fwd flops per GPU * mp_size:                       2.59 T  
+fwd latency:                                                            55.46 ms
+fwd FLOPS per GPU = fwd flops per GPU / fwd latency:                    46.64 TFLOPS
+
+----------------------------- Aggregated Profile per GPU -----------------------------
+Top 1 modules in terms of params, MACs or fwd latency at different model depths:
+depth 0:
+    params      - {'VAEDecoderWrapper': '83.65 M'}
+    MACs        - {'VAEDecoderWrapper': '1.29 TMACs'}
+    fwd latency - {'VAEDecoderWrapper': '55.46 ms'}
+depth 1:
+    params      - {'AutoencoderKL': '83.65 M'}
+    MACs        - {'AutoencoderKL': '1.29 TMACs'}
+    fwd latency - {'AutoencoderKL': '55.32 ms'}
+depth 2:
+    params      - {'Decoder': '49.49 M'}
+    MACs        - {'Decoder': '1.29 TMACs'}
+    fwd latency - {'Decoder': '55.13 ms'}
+depth 3:
+    params      - {'ModuleList': '62.6 M'}
+    MACs        - {'ModuleList': '1.2 TMACs'}
+    fwd latency - {'ModuleList': '48.47 ms'}
+depth 4:
+    params      - {'UpDecoderBlock2D': '38.97 M'}
+    MACs        - {'UpDecoderBlock2D': '1.2 TMACs'}
+    fwd latency - {'UpDecoderBlock2D': '48.47 ms'}
+depth 5:
+    params      - {'ModuleList': '62.6 M'}
+    MACs        - {'ModuleList': '1.2 TMACs'}
+    fwd latency - {'ModuleList': '47.9 ms'}
+depth 6:
+    params      - {'ResnetBlock2D': '54.19 M'}
+    MACs        - {'ResnetBlock2D': '848.26 GMACs'}
+    fwd latency - {'ResnetBlock2D': '41.71 ms'}
+
+------------------------------ Detailed Profile per GPU ------------------------------
+Each module profile is listed after its name in the following order: 
+params, percentage of total params, MACs, percentage of total MACs, fwd latency, percentage of total fwd latency, fwd FLOPS
+
+Note: 1. A module can have torch.nn.module or torch.nn.functional to compute logits (e.g. CrossEntropyLoss). They are not counted as submodules, thus not to be printed out. However they make up the difference between a parent's MACs (or latency) and the sum of its submodules'.
+2. Number of floating-point operations is a theoretical estimation, thus FLOPS computed using that could be larger than the maximum system throughput.
+3. The fwd latency listed in the top module's profile is directly captured at the module forward function in PyTorch, thus it's less than the fwd latency shown above which is captured in DeepSpeed.
+
+VAEDecoderWrapper(
+  83.65 M = 100% Params, 1.29 TMACs = 100% MACs, 55.46 ms = 100% latency, 46.64 TFLOPS
+  (vae): AutoencoderKL(
+    83.65 M = 100% Params, 1.29 TMACs = 100% MACs, 55.32 ms = 99.75% latency, 46.75 TFLOPS
+    (encoder): Encoder(
+      34.16 M = 40.84% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+      (conv_in): Conv2d(3.58 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 3, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+      (down_blocks): ModuleList(
+        (0): DownEncoderBlock2D(
+          738.94 K = 0.88% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+          (resnets): ModuleList(
+            (0-1): 2 x ResnetBlock2D(
+              295.68 K = 0.35% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (norm1): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 128, eps=1e-06, affine=True)
+              (conv1): Conv2d(147.58 K = 0.18% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 128, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(147.58 K = 0.18% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+            )
+          )
+          (downsamplers): ModuleList(
+            (0): Downsample2D(
+              147.58 K = 0.18% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (conv): Conv2d(147.58 K = 0.18% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 128, 128, kernel_size=(3, 3), stride=(2, 2))
+            )
+          )
+        )
+        (1): DownEncoderBlock2D(
+          2.69 M = 3.22% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+          (resnets): ModuleList(
+            (0): ResnetBlock2D(
+              919.04 K = 1.1% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (norm1): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 128, eps=1e-06, affine=True)
+              (conv1): Conv2d(295.17 K = 0.35% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 128, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 256, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(590.08 K = 0.71% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+              (conv_shortcut): Conv2d(33.02 K = 0.04% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 128, 256, kernel_size=(1, 1), stride=(1, 1))
+            )
+            (1): ResnetBlock2D(
+              1.18 M = 1.41% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (norm1): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 256, eps=1e-06, affine=True)
+              (conv1): Conv2d(590.08 K = 0.71% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 256, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(590.08 K = 0.71% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+            )
+          )
+          (downsamplers): ModuleList(
+            (0): Downsample2D(
+              590.08 K = 0.71% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (conv): Conv2d(590.08 K = 0.71% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 256, 256, kernel_size=(3, 3), stride=(2, 2))
+            )
+          )
+        )
+        (2): DownEncoderBlock2D(
+          10.75 M = 12.86% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+          (resnets): ModuleList(
+            (0): ResnetBlock2D(
+              3.67 M = 4.39% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (norm1): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 256, eps=1e-06, affine=True)
+              (conv1): Conv2d(1.18 M = 1.41% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 256, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+              (conv_shortcut): Conv2d(131.58 K = 0.16% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 256, 512, kernel_size=(1, 1), stride=(1, 1))
+            )
+            (1): ResnetBlock2D(
+              4.72 M = 5.64% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+            )
+          )
+          (downsamplers): ModuleList(
+            (0): Downsample2D(
+              2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (conv): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(2, 2))
+            )
+          )
+        )
+        (3): DownEncoderBlock2D(
+          9.44 M = 11.29% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+          (resnets): ModuleList(
+            (0-1): 2 x ResnetBlock2D(
+              4.72 M = 5.64% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+            )
+          )
+        )
+      )
+      (mid_block): UNetMidBlock2D(
+        10.49 M = 12.55% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+        (attentions): ModuleList(
+          (0): Attention(
+            1.05 M = 1.26% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+            (group_norm): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+            (to_q): Linear(262.66 K = 0.31% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, in_features=512, out_features=512, bias=True)
+            (to_k): Linear(262.66 K = 0.31% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, in_features=512, out_features=512, bias=True)
+            (to_v): Linear(262.66 K = 0.31% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, in_features=512, out_features=512, bias=True)
+            (to_out): ModuleList(
+              (0): Linear(262.66 K = 0.31% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, in_features=512, out_features=512, bias=True)
+              (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+            )
+          )
+        )
+        (resnets): ModuleList(
+          (0-1): 2 x ResnetBlock2D(
+            4.72 M = 5.64% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS
+            (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+            (conv1): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(2.36 M = 2.82% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+          )
+        )
+      )
+      (conv_norm_out): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 32, 512, eps=1e-06, affine=True)
+      (conv_act): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS)
+      (conv_out): Conv2d(36.87 K = 0.04% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 512, 8, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+    )
+    (decoder): Decoder(
+      49.49 M = 59.16% Params, 1.29 TMACs = 100% MACs, 55.13 ms = 99.4% latency, 46.92 TFLOPS
+      (conv_in): Conv2d(18.94 K = 0.02% Params, 75.5 MMACs = 0.01% MACs, 125.65 us = 0.23% latency, 1.22 TFLOPS, 4, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+      (up_blocks): ModuleList(
+        (0): UpDecoderBlock2D(
+          16.52 M = 19.75% Params, 96.64 GMACs = 7.48% MACs, 4.42 ms = 7.98% latency, 43.71 TFLOPS
+          (resnets): ModuleList(
+            (0): ResnetBlock2D(
+              4.72 M = 5.64% Params, 19.33 GMACs = 1.5% MACs, 1.07 ms = 1.93% latency, 36.05 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 138.52 us = 0.25% latency, 75.7 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 222.68 us = 0.4% latency, 86.8 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 111.34 us = 0.2% latency, 94.18 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.76 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 218.63 us = 0.39% latency, 88.41 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 98.94 us = 0.18% latency, 42.39 GFLOPS)
+            )
+            (1): ResnetBlock2D(
+              4.72 M = 5.64% Params, 19.33 GMACs = 1.5% MACs, 1.07 ms = 1.92% latency, 36.31 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 135.18 us = 0.24% latency, 77.57 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 217.68 us = 0.39% latency, 88.8 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 109.43 us = 0.2% latency, 95.82 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 33.62 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 216.72 us = 0.39% latency, 89.19 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 99.18 us = 0.18% latency, 42.29 GFLOPS)
+            )
+            (2): ResnetBlock2D(
+              4.72 M = 5.64% Params, 19.33 GMACs = 1.5% MACs, 1.22 ms = 2.2% latency, 31.68 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 136.14 us = 0.25% latency, 77.02 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 222.21 us = 0.4% latency, 86.99 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 109.43 us = 0.2% latency, 95.82 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 362.87 us = 0.65% latency, 53.27 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 98.71 us = 0.18% latency, 42.49 GFLOPS)
+            )
+          )
+          (upsamplers): ModuleList(
+            (0): Upsample2D(
+              2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 914.81 us = 1.65% latency, 84.53 TFLOPS
+              (conv): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 755.31 us = 1.36% latency, 102.37 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            )
+          )
+        )
+        (1): UpDecoderBlock2D(
+          16.52 M = 19.75% Params, 386.55 GMACs = 29.93% MACs, 9.77 ms = 17.62% latency, 79.15 TFLOPS
+          (resnets): ModuleList(
+            (0): ResnetBlock2D(
+              4.72 M = 5.64% Params, 77.31 GMACs = 5.99% MACs, 2.34 ms = 4.21% latency, 66.25 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 262.74 us = 0.47% latency, 159.64 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 659.47 us = 1.19% latency, 117.24 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 262.26 us = 0.47% latency, 159.93 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.29 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 743.15 us = 1.34% latency, 104.04 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 105.86 us = 0.19% latency, 158.49 GFLOPS)
+            )
+            (1): ResnetBlock2D(
+              4.72 M = 5.64% Params, 77.31 GMACs = 5.99% MACs, 2.46 ms = 4.44% latency, 62.81 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 329.73 us = 0.59% latency, 127.2 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 739.81 us = 1.33% latency, 104.51 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 260.59 us = 0.47% latency, 160.95 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.81 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 732.18 us = 1.32% latency, 105.6 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 103.71 us = 0.19% latency, 161.77 GFLOPS)
+            )
+            (2): ResnetBlock2D(
+              4.72 M = 5.64% Params, 77.31 GMACs = 5.99% MACs, 2.48 ms = 4.47% latency, 62.42 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 328.3 us = 0.59% latency, 127.76 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 729.56 us = 1.32% latency, 105.98 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 259.4 us = 0.47% latency, 161.69 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 33.62 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(2.36 M = 2.82% Params, 38.65 GMACs = 2.99% MACs, 760.79 us = 1.37% latency, 101.63 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 103.24 us = 0.19% latency, 162.51 GFLOPS)
+            )
+          )
+          (upsamplers): ModuleList(
+            (0): Upsample2D(
+              2.36 M = 2.82% Params, 154.62 GMACs = 11.97% MACs, 2.35 ms = 4.23% latency, 131.87 TFLOPS
+              (conv): Conv2d(2.36 M = 2.82% Params, 154.62 GMACs = 11.97% MACs, 2 ms = 3.6% latency, 154.89 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            )
+          )
+        )
+        (2): UpDecoderBlock2D(
+          4.86 M = 5.8% Params, 433.79 GMACs = 33.59% MACs, 15.24 ms = 27.48% latency, 56.98 TFLOPS
+          (resnets): ModuleList(
+            (0): ResnetBlock2D(
+              1.9 M = 2.27% Params, 124.55 GMACs = 9.64% MACs, 4.94 ms = 8.91% latency, 50.47 TFLOPS
+              (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 1.36 ms = 2.45% latency, 123.37 GFLOPS, 32, 512, eps=1e-06, affine=True)
+              (conv1): Conv2d(1.18 M = 1.41% Params, 77.31 GMACs = 5.99% MACs, 1.14 ms = 2.06% latency, 135.63 TFLOPS, 512, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 685.21 us = 1.24% latency, 122.42 GFLOPS, 32, 256, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 33.62 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(590.08 K = 0.71% Params, 38.65 GMACs = 2.99% MACs, 787.02 us = 1.42% latency, 98.25 TFLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 210.29 us = 0.38% latency, 239.35 GFLOPS)
+              (conv_shortcut): Conv2d(131.33 K = 0.16% Params, 8.59 GMACs = 0.67% MACs, 272.51 us = 0.49% latency, 63.1 TFLOPS, 512, 256, kernel_size=(1, 1), stride=(1, 1))
+            )
+            (1): ResnetBlock2D(
+              1.18 M = 1.41% Params, 77.31 GMACs = 5.99% MACs, 3.55 ms = 6.4% latency, 43.61 TFLOPS
+              (norm1): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 710.25 us = 1.28% latency, 118.11 GFLOPS, 32, 256, eps=1e-06, affine=True)
+              (conv1): Conv2d(590.08 K = 0.71% Params, 38.65 GMACs = 2.99% MACs, 757.69 us = 1.37% latency, 102.05 TFLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 687.84 us = 1.24% latency, 121.96 GFLOPS, 32, 256, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.09 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(590.08 K = 0.71% Params, 38.65 GMACs = 2.99% MACs, 865.46 us = 1.56% latency, 89.35 TFLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 161.17 us = 0.29% latency, 208.19 GFLOPS)
+            )
+            (2): ResnetBlock2D(
+              1.18 M = 1.41% Params, 77.31 GMACs = 5.99% MACs, 3.67 ms = 6.61% latency, 42.25 TFLOPS
+              (norm1): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 702.14 us = 1.27% latency, 119.47 GFLOPS, 32, 256, eps=1e-06, affine=True)
+              (conv1): Conv2d(590.08 K = 0.71% Params, 38.65 GMACs = 2.99% MACs, 865.22 us = 1.56% latency, 89.37 TFLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 688.08 us = 1.24% latency, 121.91 GFLOPS, 32, 256, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 36 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(590.08 K = 0.71% Params, 38.65 GMACs = 2.99% MACs, 879.05 us = 1.58% latency, 87.97 TFLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 159.03 us = 0.29% latency, 211 GFLOPS)
+            )
+          )
+          (upsamplers): ModuleList(
+            (0): Upsample2D(
+              590.08 K = 0.71% Params, 154.62 GMACs = 11.97% MACs, 2.93 ms = 5.29% latency, 105.53 TFLOPS
+              (conv): Conv2d(590.08 K = 0.71% Params, 154.62 GMACs = 11.97% MACs, 2.44 ms = 4.4% latency, 126.74 TFLOPS, 256, 256, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            )
+          )
+        )
+        (3): UpDecoderBlock2D(
+          1.07 M = 1.28% Params, 279.17 GMACs = 21.61% MACs, 19.03 ms = 34.31% latency, 29.43 TFLOPS
+          (resnets): ModuleList(
+            (0): ResnetBlock2D(
+              476.29 K = 0.57% Params, 124.55 GMACs = 9.64% MACs, 7.72 ms = 13.92% latency, 32.35 TFLOPS
+              (norm1): GroupNorm(512 = 0% Params, 0 MACs = 0% MACs, 2.64 ms = 4.77% latency, 126.9 GFLOPS, 32, 256, eps=1e-06, affine=True)
+              (conv1): Conv2d(295.04 K = 0.35% Params, 77.31 GMACs = 5.99% MACs, 1.43 ms = 2.57% latency, 108.47 TFLOPS, 256, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 1.36 ms = 2.45% latency, 123.5 GFLOPS, 32, 128, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 35.05 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(147.58 K = 0.18% Params, 38.65 GMACs = 2.99% MACs, 976.8 us = 1.76% latency, 79.18 TFLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 354.29 us = 0.64% latency, 284.13 GFLOPS)
+              (conv_shortcut): Conv2d(32.9 K = 0.04% Params, 8.59 GMACs = 0.67% MACs, 422 us = 0.76% latency, 40.79 TFLOPS, 256, 128, kernel_size=(1, 1), stride=(1, 1))
+            )
+            (1): ResnetBlock2D(
+              295.68 K = 0.35% Params, 77.31 GMACs = 5.99% MACs, 5.54 ms = 9.99% latency, 27.99 TFLOPS
+              (norm1): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 1.36 ms = 2.46% latency, 123 GFLOPS, 32, 128, eps=1e-06, affine=True)
+              (conv1): Conv2d(147.58 K = 0.18% Params, 38.65 GMACs = 2.99% MACs, 995.87 us = 1.8% latency, 77.66 TFLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 1.36 ms = 2.45% latency, 123.5 GFLOPS, 32, 128, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(147.58 K = 0.18% Params, 38.65 GMACs = 2.99% MACs, 1.07 ms = 1.93% latency, 72.43 TFLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 256.78 us = 0.46% latency, 261.35 GFLOPS)
+            )
+            (2): ResnetBlock2D(
+              295.68 K = 0.35% Params, 77.31 GMACs = 5.99% MACs, 5.65 ms = 10.19% latency, 27.45 TFLOPS
+              (norm1): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 1.36 ms = 2.46% latency, 123.02 GFLOPS, 32, 128, eps=1e-06, affine=True)
+              (conv1): Conv2d(147.58 K = 0.18% Params, 38.65 GMACs = 2.99% MACs, 1.09 ms = 1.96% latency, 70.98 TFLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (norm2): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 1.36 ms = 2.45% latency, 123.35 GFLOPS, 32, 128, eps=1e-06, affine=True)
+              (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.81 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+              (conv2): Conv2d(147.58 K = 0.18% Params, 38.65 GMACs = 2.99% MACs, 1.08 ms = 1.95% latency, 71.36 TFLOPS, 128, 128, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+              (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 255.35 us = 0.46% latency, 262.82 GFLOPS)
+            )
+          )
+        )
+      )
+      (mid_block): UNetMidBlock2D(
+        10.49 M = 12.55% Params, 94.49 GMACs = 7.32% MACs, 4.23 ms = 7.63% latency, 44.66 TFLOPS
+        (attentions): ModuleList(
+          (0): Attention(
+            1.05 M = 1.26% Params, 55.83 GMACs = 4.32% MACs, 1.88 ms = 3.39% latency, 59.33 TFLOPS
+            (group_norm): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 126.6 us = 0.23% latency, 82.83 GFLOPS, 32, 512, eps=1e-06, affine=True)
+            (to_q): Linear(262.66 K = 0.31% Params, 1.07 GMACs = 0.08% MACs, 160.22 us = 0.29% latency, 13.4 TFLOPS, in_features=512, out_features=512, bias=True)
+            (to_k): Linear(262.66 K = 0.31% Params, 1.07 GMACs = 0.08% MACs, 106.57 us = 0.19% latency, 20.15 TFLOPS, in_features=512, out_features=512, bias=True)
+            (to_v): Linear(262.66 K = 0.31% Params, 1.07 GMACs = 0.08% MACs, 95.61 us = 0.17% latency, 22.46 TFLOPS, in_features=512, out_features=512, bias=True)
+            (to_out): ModuleList(
+              (0): Linear(262.66 K = 0.31% Params, 1.07 GMACs = 0.08% MACs, 138.28 us = 0.25% latency, 15.53 TFLOPS, in_features=512, out_features=512, bias=True)
+              (1): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 40.29 us = 0.07% latency, 0 FLOPS, p=0.0, inplace=False)
+            )
+          )
+        )
+        (resnets): ModuleList(
+          (0): ResnetBlock2D(
+            4.72 M = 5.64% Params, 19.33 GMACs = 1.5% MACs, 1.1 ms = 1.98% latency, 35.26 TFLOPS
+            (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 129.46 us = 0.23% latency, 81 GFLOPS, 32, 512, eps=1e-06, affine=True)
+            (conv1): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 226.97 us = 0.41% latency, 85.16 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 113.73 us = 0.21% latency, 92.2 GFLOPS, 32, 512, eps=1e-06, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 39.34 us = 0.07% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 221.73 us = 0.4% latency, 87.18 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 106.1 us = 0.19% latency, 39.53 GFLOPS)
+          )
+          (1): ResnetBlock2D(
+            4.72 M = 5.64% Params, 19.33 GMACs = 1.5% MACs, 1.09 ms = 1.97% latency, 35.47 TFLOPS
+            (norm1): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 145.67 us = 0.26% latency, 71.98 GFLOPS, 32, 512, eps=1e-06, affine=True)
+            (conv1): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 228.4 us = 0.41% latency, 84.63 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (norm2): GroupNorm(1.02 K = 0% Params, 0 MACs = 0% MACs, 112.06 us = 0.2% latency, 93.58 GFLOPS, 32, 512, eps=1e-06, affine=True)
+            (dropout): Dropout(0 = 0% Params, 0 MACs = 0% MACs, 34.33 us = 0.06% latency, 0 FLOPS, p=0.0, inplace=False)
+            (conv2): Conv2d(2.36 M = 2.82% Params, 9.66 GMACs = 0.75% MACs, 218.39 us = 0.39% latency, 88.51 TFLOPS, 512, 512, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+            (nonlinearity): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 102.04 us = 0.18% latency, 41.1 GFLOPS)
+          )
+        )
+      )
+      (conv_norm_out): GroupNorm(256 = 0% Params, 0 MACs = 0% MACs, 1.37 ms = 2.46% latency, 122.89 GFLOPS, 32, 128, eps=1e-06, affine=True)
+      (conv_act): SiLU(0 = 0% Params, 0 MACs = 0% MACs, 127.32 us = 0.23% latency, 263.55 GFLOPS)
+      (conv_out): Conv2d(3.46 K = 0% Params, 905.97 MMACs = 0.07% MACs, 539.54 us = 0.97% latency, 3.36 TFLOPS, 128, 3, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+    )
+    (quant_conv): Conv2d(72 = 0% Params, 0 MACs = 0% MACs, 0 s = 0% latency, 0 FLOPS, 8, 8, kernel_size=(1, 1), stride=(1, 1))
+    (post_quant_conv): Conv2d(20 = 0% Params, 65.54 KMACs = 0% MACs, 192.17 us = 0.35% latency, 767.34 MFLOPS, 4, 4, kernel_size=(1, 1), stride=(1, 1))
+  )
+)
+------------------------------------------------------------------------------
+
+================ Diffusion Summary =================
+Model: runwayml/stable-diffusion-v1-5
+Device: cuda, Dtype: torch.float16
+GPUs Used: 2 (single GPU mode)
+Note: All components (Text Encoder, UNet, VAE Decoder) are profiled
+--------------------------------------------------------------------------------
+[Text Encoder] batch_size=1 seq_len=77 | FLOPs=13.31 GFLOPs | MACs=6.65 GMACs | Peak Memory=2.02 GB | Model Memory=0.23 GB | Activation Memory=1.79 GB
+[UNet] latent_size=64x64 batch_size=1 seq_len=77 | FLOPs=929.87 GFLOPs | MACs=464.66 GMACs | Peak Memory=2.09 GB | Model Memory=1.60 GB | Activation Memory=0.49 GB
+
+--- Activation Memory Breakdown ---
+
+Total Accounted:   0.0000 GB
+Measured Activation Memory:   0.4913 GB
+Difference:   0.4913 GB
+--------------------------------------------------------------------------------
+[VAE Decoder] latent_size=64x64 batch_size=1 | FLOPs=2.59 TFLOPs | MACs=1.29 TMACs | Peak Memory=2.61 GB | Model Memory=0.16 GB | Activation Memory=2.46 GB
+
+================ Total Summary =================
+Total FLOPs: 0.00e+00 FLOPs
+Total MACs: 0.00e+00 MACs
+Total Peak Memory: 6.72 GB
+Total Model Memory: 1.99 GB
+Total Activation Memory: 4.74 GB
+--------------------------------------------------------------------------------

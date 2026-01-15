@@ -13,6 +13,7 @@ src/onnx/onnx_models/cv/*
 src/onnx/onnx_models/llm/*
 onnx_models/*
 
+src/onnx/onnx_models/diffusion/*
 # Python cache
 __pycache__/
 *.pyc
