@@ -15,7 +15,7 @@ from torchvision.models import (
     ViT_B_16_Weights,
 )
 from deepspeed.profiling.flops_profiler import get_model_profile
-from diffusers import DiffusionPipeline, UNet2DConditionModel
+from diffusers import DiffusionPipeline, StableDiffusionPipeline, UNet2DConditionModel
 
 
 def load_llm(model_name: str, device: str = "cpu", dtype=torch.float16):
@@ -66,9 +66,14 @@ def load_cv(model_name: str, device: str = "cpu", dtype=torch.float32):
 
 
 def load_diffusion(model_name: str, device: str = "cpu", dtype=torch.float16):
-    """Stable Diffusion XL 모델 로드 (Pipeline 사용, UNet만 반환)"""
-    if model_name == "stabilityai/stable-diffusion-xl-base-1.0":
-        # Pipeline을 사용하여 로드 (표준 방식)
+    """Diffusion(Stable Diffusion) 모델 로드 (Pipeline 사용, UNet만 반환)
+
+    지원:
+    - SDXL: stabilityai/stable-diffusion-xl-base-1.0
+    - SD1.5: runwayml/stable-diffusion-v1-5 (및 StableDiffusionPipeline으로 로드 가능한 SD 계열)
+    """
+    # SDXL (DiffusionPipeline)
+    if model_name == "stabilityai/stable-diffusion-xl-base-1.0" or "stable-diffusion-xl" in model_name:
         pipe = DiffusionPipeline.from_pretrained(
             model_name,
             torch_dtype=dtype,
@@ -76,16 +81,21 @@ def load_diffusion(model_name: str, device: str = "cpu", dtype=torch.float16):
             variant="fp16" if dtype == torch.float16 else None,
         )
         pipe.to(device)
-        
-        # UNet만 추출하여 프로파일링 (가장 계산 집약적)
         unet = pipe.unet
         unet.eval()
         return unet, pipe
-    else:
-        raise ValueError(
-            f"Unknown diffusion model: {model_name}. "
-            f"Supported models: 'stabilityai/stable-diffusion-xl-base-1.0'"
-        )
+
+    # SD 1.x/2.x (StableDiffusionPipeline)
+    pipe = StableDiffusionPipeline.from_pretrained(
+        model_name,
+        torch_dtype=dtype,
+        safety_checker=None,
+        requires_safety_checker=False,
+    )
+    pipe.to(device)
+    unet = pipe.unet
+    unet.eval()
+    return unet, pipe
 
 
 def profile_prefill(
@@ -373,6 +383,162 @@ def profile_decode(
     }
 
 
+def profile_text_encoder_forward(
+    model,
+    batch_size: int = 1,
+    seq_len: int = 77,
+    device: str = "cpu",
+):
+    """
+    Text Encoder (CLIP) forward:
+    - input_ids: (B, seq_len)
+    - output: (B, seq_len, hidden_size)
+    """
+    dtype = next(model.parameters()).dtype
+    vocab_size = model.config.vocab_size
+    
+    input_ids = torch.randint(
+        low=0,
+        high=vocab_size,
+        size=(batch_size, seq_len),
+        device=device,
+        dtype=torch.long
+    )
+    
+    # 모델 파라미터 메모리
+    model_params_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    model_buffers_bytes = sum(b.numel() * b.element_size() for b in model.buffers())
+    model_memory_bytes = model_params_bytes + model_buffers_bytes
+    model_memory_gb = model_memory_bytes / (1024 ** 3)
+    
+    # 메모리 측정 준비
+    peak_memory_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+    
+    # FLOPs/MACs 프로파일링
+    flops, macs, params = get_model_profile(
+        model=model,
+        args=(input_ids,),
+        print_profile=True,
+        detailed=True,
+    )
+    
+    # 실제 forward pass로 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+        
+        with torch.no_grad():
+            _ = model(input_ids)
+        
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_gb = peak_memory_bytes / (1024 ** 3)
+        activation_memory_gb = max(0, peak_memory_bytes - model_memory_bytes) / (1024 ** 3)
+    else:
+        activation_memory_gb = None
+    
+    return {
+        "stage": "text_encoder_forward",
+        "batch_size": batch_size,
+        "seq_len": seq_len,
+        "flops": flops,
+        "macs": macs,
+        "params": params,
+        "peak_memory_gb": peak_memory_gb,
+        "model_memory_gb": model_memory_gb,
+        "activation_memory_gb": activation_memory_gb,
+    }
+
+
+def profile_vae_decoder_forward(
+    model,
+    latent_height: int = 64,
+    latent_width: int = 64,
+    batch_size: int = 1,
+    device: str = "cpu",
+):
+    """
+    VAE Decoder forward:
+    - input: (B, 4, H, W) - latent
+    - output: (B, 3, H*8, W*8) - decoded image
+    """
+    dtype = next(model.parameters()).dtype
+    latent_channels = 4
+    
+    latent = torch.randn(
+        batch_size,
+        latent_channels,
+        latent_height,
+        latent_width,
+        device=device,
+        dtype=dtype
+    )
+    
+    # 모델 파라미터 메모리
+    model_params_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    model_buffers_bytes = sum(b.numel() * b.element_size() for b in model.buffers())
+    model_memory_bytes = model_params_bytes + model_buffers_bytes
+    model_memory_gb = model_memory_bytes / (1024 ** 3)
+    
+    # 메모리 측정 준비
+    peak_memory_gb = None
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+    
+    # VAE는 decode() 메서드를 사용하므로 wrapper 필요
+    class VAEDecoderWrapper(torch.nn.Module):
+        def __init__(self, vae):
+            super().__init__()
+            self.vae = vae
+        
+        def forward(self, latent):
+            return self.vae.decode(latent)
+    
+    wrapped_model = VAEDecoderWrapper(model)
+    
+    # FLOPs/MACs 프로파일링
+    flops, macs, params = get_model_profile(
+        model=wrapped_model,
+        args=(latent,),
+        print_profile=True,
+        detailed=True,
+    )
+    
+    # 실제 forward pass로 메모리 측정
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+        
+        with torch.no_grad():
+            _ = model.decode(latent)
+        
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+        peak_memory_gb = peak_memory_bytes / (1024 ** 3)
+        activation_memory_gb = max(0, peak_memory_bytes - model_memory_bytes) / (1024 ** 3)
+    else:
+        activation_memory_gb = None
+    
+    return {
+        "stage": "vae_decoder_forward",
+        "latent_height": latent_height,
+        "latent_width": latent_width,
+        "batch_size": batch_size,
+        "flops": flops,
+        "macs": macs,
+        "params": params,
+        "peak_memory_gb": peak_memory_gb,
+        "model_memory_gb": model_memory_gb,
+        "activation_memory_gb": activation_memory_gb,
+    }
+
+
 def profile_diffusion_forward(
     model,
     latent_height: int = 128,
@@ -383,14 +549,17 @@ def profile_diffusion_forward(
     hidden_size: int = 2048,
 ):
     """
-    Stable Diffusion XL UNet forward:
+    Stable Diffusion UNet forward (SDXL / SD1.5 모두 지원):
     - latent: (B, 4, H, W) - VAE latent space
     - timestep: (B,)
     - encoder_hidden_states: (B, seq_len, hidden_size) - text encoder output
-    - added_cond_kwargs: dict with text_embeds and time_ids (for SD XL)
+    - SDXL인 경우 added_cond_kwargs 필요 (text_embeds, time_ids)
     """
     latent_channels = 4
     dtype = next(model.parameters()).dtype
+
+    # 모델 config 기반으로 hidden size 자동 보정 (SD1.5=768, SDXL=2048)
+    effective_hidden_size = getattr(getattr(model, "config", None), "cross_attention_dim", hidden_size)
     
     # Latent 입력 (VAE latent space, 1024x1024 이미지 -> 128x128 latent)
     latent = torch.randn(
@@ -415,30 +584,23 @@ def profile_diffusion_forward(
     encoder_hidden_states = torch.randn(
         batch_size,
         seq_len,
-        hidden_size,
+        effective_hidden_size,
         device=device,
         dtype=dtype
     )
     
-    # SD XL 추가 조건 (added_cond_kwargs)
-    # text_embeds: pooled text embeddings (B, 1280 for SD XL)
-    # time_ids: time conditioning embeddings (B, 6)
-    text_embeds = torch.randn(
-        batch_size,
-        1280,
-        device=device,
-        dtype=dtype,
-    )
-    time_ids = torch.randn(
-        batch_size,
-        6,
-        device=device,
-        dtype=dtype,
-    )
-    added_cond_kwargs = {
-        "text_embeds": text_embeds,
-        "time_ids": time_ids,
-    }
+    # SDXL 여부 판별: UNet config에 addition_embed_type이 설정되어 있으면 SDXL 계열로 간주
+    addition_embed_type = getattr(getattr(model, "config", None), "addition_embed_type", None)
+    needs_added_cond = addition_embed_type is not None
+
+    added_cond_kwargs = None
+    if needs_added_cond:
+        # SDXL 추가 조건 (diffusers SDXL 파이프라인에서 UNet에 전달)
+        # - text_embeds: pooled text embeddings (B, 1280)
+        # - time_ids: (B, 6) (보통 float로 projection됨)
+        text_embeds = torch.randn(batch_size, 1280, device=device, dtype=dtype)
+        time_ids = torch.randn(batch_size, 6, device=device, dtype=dtype)
+        added_cond_kwargs = {"text_embeds": text_embeds, "time_ids": time_ids}
     
     # 모델 파라미터 및 버퍼 메모리 (모델 자체 크기)
     model_params_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
@@ -463,6 +625,7 @@ def profile_diffusion_forward(
     # FLOPs/MACs 프로파일링
     # get_model_profile은 kwargs를 지원하지 않으므로, 
     # wrapper 클래스를 만들어서 호출
+    if needs_added_cond:
     class UNetWrapper(torch.nn.Module):
         def __init__(self, unet, added_cond_kwargs):
             super().__init__()
@@ -478,6 +641,20 @@ def profile_diffusion_forward(
             )
     
     wrapped_model = UNetWrapper(model, added_cond_kwargs)
+    else:
+        class UNetWrapper(torch.nn.Module):
+            def __init__(self, unet):
+                super().__init__()
+                self.unet = unet
+
+            def forward(self, sample, timestep, encoder_hidden_states):
+                return self.unet(
+                    sample,
+                    timestep,
+                    encoder_hidden_states=encoder_hidden_states,
+                )
+
+        wrapped_model = UNetWrapper(model)
     
     flops, macs, params = get_model_profile(
         model=wrapped_model,
@@ -493,9 +670,10 @@ def profile_diffusion_forward(
         "latent": latent.numel() * latent.element_size(),
         "timestep": timestep.numel() * timestep.element_size(),
         "encoder_hidden_states": encoder_hidden_states.numel() * encoder_hidden_states.element_size(),
-        "text_embeds": text_embeds.numel() * text_embeds.element_size(),
-        "time_ids": time_ids.numel() * time_ids.element_size(),
     }
+    if needs_added_cond:
+        input_tensors_memory["text_embeds"] = text_embeds.numel() * text_embeds.element_size()
+        input_tensors_memory["time_ids"] = time_ids.numel() * time_ids.element_size()
     total_input_memory = sum(input_tensors_memory.values())
     
     # 메모리 이벤트 추적을 위한 hook 설정
@@ -508,9 +686,10 @@ def profile_diffusion_forward(
         id(latent),
         id(timestep),
         id(encoder_hidden_states),
-        id(text_embeds),
-        id(time_ids),
     }
+    if needs_added_cond:
+        input_tensor_ids.add(id(text_embeds))
+        input_tensor_ids.add(id(time_ids))
     
     def forward_hook(name):
         def hook(module, input, output):
@@ -560,18 +739,34 @@ def profile_diffusion_forward(
         baseline_memory_bytes = process.memory_info().rss
     
     with torch.no_grad():
+        if needs_added_cond:
         output = model(
             latent,
             timestep,
             encoder_hidden_states=encoder_hidden_states,
             added_cond_kwargs=added_cond_kwargs,
         )
+        else:
+            output = model(
+                latent,
+                timestep,
+                encoder_hidden_states=encoder_hidden_states,
+            )
     
     # 출력 텐서 메모리 및 정보 확인
+    output_tensor = None
     if isinstance(output, torch.Tensor):
-        output_memory = output.numel() * output.element_size()
-        output_shape = output.shape
-        output_tensor_id = id(output)
+        output_tensor = output
+    elif hasattr(output, "sample") and isinstance(output.sample, torch.Tensor):
+        # diffusers UNet2DConditionOutput
+        output_tensor = output.sample
+    elif isinstance(output, (tuple, list)) and len(output) > 0 and isinstance(output[0], torch.Tensor):
+        output_tensor = output[0]
+
+    if output_tensor is not None:
+        output_memory = output_tensor.numel() * output_tensor.element_size()
+        output_shape = output_tensor.shape
+        output_tensor_id = id(output_tensor)
     else:
         output_memory = 0
         output_shape = None
@@ -700,7 +895,7 @@ def profile_diffusion_forward(
 
 def main():
     # TASK 설정: "llm", "cv", 또는 "diffusion"
-    TASK = "llm"  # "cv" 로 바꾸면 CV 모델 프로파일링, "diffusion"으로 변경 시 Stable Diffusion 프로파일링
+    TASK = "diffusion"  # "cv" 로 바꾸면 CV 모델 프로파일링, "diffusion"으로 변경 시 Stable Diffusion 프로파일링
 
     if TASK == "llm":
         # model_name = "Qwen/Qwen3-0.6B"
@@ -799,23 +994,50 @@ def main():
     
     elif TASK == "diffusion":
         # Stable Diffusion XL 모델용
-        model_name = "stabilityai/stable-diffusion-xl-base-1.0"
+        # model_name = "stabilityai/stable-diffusion-xl-base-1.0"
+        model_name = "runwayml/stable-diffusion-v1-5"
         
-        device = "cpu"  # or "cpu" (memory measurement only works with "cuda")
-        dtype = torch.float16  # SD XL은 일반적으로 float16 사용
+        device = "cuda" if torch.cuda.is_available() else "cpu"  # memory measurement only works with CUDA
+        dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        
+        # GPU 개수 확인
+        num_gpus = torch.cuda.device_count() if device.startswith("cuda") else 0
+        print(f"\n================ GPU Information =================")
+        print(f"Available GPUs: {num_gpus}")
+        if num_gpus > 0:
+            for i in range(num_gpus):
+                print(f"  GPU {i}: {torch.cuda.get_device_name(i)}")
+        print(f"Using: {device} (single GPU mode)")
+        print("-" * 80)
         
         # Pipeline 방식으로 로드 (사용자 제시 방식)
         unet, pipe = load_diffusion(model_name, device=device, dtype=dtype)
         
         # 다양한 latent 크기와 배치 사이즈 테스트
-        # latent 128x128은 원본 이미지 1024x1024에 해당
+        # SD1.5: 512x512 이미지 -> latent 64x64
+        # SDXL : 1024x1024 이미지 -> latent 128x128
+        default_latent = 128 if ("stable-diffusion-xl" in model_name or model_name == "stabilityai/stable-diffusion-xl-base-1.0") else 64
         test_configs = [
-            {"latent_height": 128, "latent_width": 128, "batch_size": 1, "seq_len": 77},
+            {"latent_height": default_latent, "latent_width": default_latent, "batch_size": 1, "seq_len": 77},
         ]
         
         results = []
+        
+        # 1. Text Encoder 프로파일링
+        print("\n================ Text Encoder Profiling =================")
+        text_encoder = pipe.text_encoder
+        text_encoder.eval()
+        text_encoder_result = profile_text_encoder_forward(
+            text_encoder,
+            batch_size=1,
+            seq_len=77,
+            device=device,
+        )
+        results.append(text_encoder_result)
+        
+        # 2. UNet 프로파일링
+        print("\n================ UNet Profiling =================")
         for i, config in enumerate(test_configs, 1):
-            # UNet만 프로파일링 (가장 계산 집약적)
             diffusion_result = profile_diffusion_forward(
                 unet,
                 latent_height=config["latent_height"],
@@ -826,13 +1048,28 @@ def main():
             )
             results.append(diffusion_result)
         
+        # 3. VAE Decoder 프로파일링
+        print("\n================ VAE Decoder Profiling =================")
+        vae = pipe.vae
+        vae.eval()
+        vae_result = profile_vae_decoder_forward(
+            vae,
+            latent_height=default_latent,
+            latent_width=default_latent,
+            batch_size=1,
+            device=device,
+        )
+        results.append(vae_result)
+        
         print("\n================ Diffusion Summary =================")
         print(f"Model: {model_name}")
         print(f"Device: {device}, Dtype: {dtype}")
-        print("Note: Only UNet is profiled (most compute-intensive component)")
+        print(f"GPUs Used: {num_gpus} (single GPU mode)")
+        print("Note: All components (Text Encoder, UNet, VAE Decoder) are profiled")
         if device.startswith("cpu"):
             print("Note: Memory measurement is only available for CUDA device.")
         print("-" * 80)
+        # 컴포넌트별로 구분해서 출력
         for r in results:
             # flops와 macs가 숫자인지 문자열인지 확인
             flops_str = f"{float(r['flops']):.2e}" if isinstance(r['flops'], (int, float)) else str(r['flops'])
@@ -840,8 +1077,33 @@ def main():
             peak_mem_str = f"{r['peak_memory_gb']:.2f} GB" if r['peak_memory_gb'] is not None else "N/A"
             model_mem_str = f"{r['model_memory_gb']:.2f} GB" if r.get('model_memory_gb') is not None else "N/A"
             act_mem_str = f"{r['activation_memory_gb']:.2f} GB" if r.get('activation_memory_gb') is not None else "N/A"
+            
+            # 컴포넌트별 출력 형식
+            if r['stage'] == "text_encoder_forward":
             print(
-                f"[{r['stage']}] "
+                    f"[Text Encoder] "
+                    f"batch_size={r['batch_size']} "
+                    f"seq_len={r['seq_len']} | "
+                    f"FLOPs={flops_str}FLOPs | "
+                    f"MACs={macs_str} | "
+                    f"Peak Memory={peak_mem_str} | "
+                    f"Model Memory={model_mem_str} | "
+                    f"Activation Memory={act_mem_str}"
+                )
+            elif r['stage'] == "vae_decoder_forward":
+                print(
+                    f"[VAE Decoder] "
+                    f"latent_size={r['latent_height']}x{r['latent_width']} "
+                    f"batch_size={r['batch_size']} | "
+                    f"FLOPs={flops_str}FLOPs | "
+                    f"MACs={macs_str} | "
+                    f"Peak Memory={peak_mem_str} | "
+                    f"Model Memory={model_mem_str} | "
+                    f"Activation Memory={act_mem_str}"
+                )
+            else:  # diffusion_forward (UNet)
+                print(
+                    f"[UNet] "
                 f"latent_size={r['latent_height']}x{r['latent_width']} "
                 f"batch_size={r['batch_size']} "
                 f"seq_len={r['seq_len']} | "
@@ -852,8 +1114,8 @@ def main():
                 f"Activation Memory={act_mem_str}"
             )
             
-            # Activation Memory 세부 내역 출력
-            if r.get('activation_breakdown') is not None:
+            # Activation Memory 세부 내역 출력 (UNet만)
+            if r.get('activation_breakdown') is not None and r['stage'] == "diffusion_forward":
                 breakdown = r['activation_breakdown']
                 print("\n--- Activation Memory Breakdown ---")
                 
@@ -918,6 +1180,21 @@ def main():
                 print(f"\nTotal Accounted: {total_accounted:8.4f} GB")
                 print(f"Measured Activation Memory: {r.get('activation_memory_gb', 0):8.4f} GB")
                 print(f"Difference: {abs(total_accounted - r.get('activation_memory_gb', 0)):8.4f} GB")
+                print("-" * 80)
+        
+        # 전체 요약
+        print("\n================ Total Summary =================")
+        total_flops = sum(float(r['flops']) if isinstance(r['flops'], (int, float)) else 0 for r in results)
+        total_macs = sum(float(r['macs']) if isinstance(r['macs'], (int, float)) else 0 for r in results)
+        total_peak_mem = sum(r['peak_memory_gb'] for r in results if r['peak_memory_gb'] is not None)
+        total_model_mem = sum(r.get('model_memory_gb', 0) for r in results if r.get('model_memory_gb') is not None)
+        total_act_mem = sum(r.get('activation_memory_gb', 0) for r in results if r.get('activation_memory_gb') is not None)
+        
+        print(f"Total FLOPs: {total_flops:.2e} FLOPs")
+        print(f"Total MACs: {total_macs:.2e} MACs")
+        print(f"Total Peak Memory: {total_peak_mem:.2f} GB")
+        print(f"Total Model Memory: {total_model_mem:.2f} GB")
+        print(f"Total Activation Memory: {total_act_mem:.2f} GB")
                 print("-" * 80)
 
 

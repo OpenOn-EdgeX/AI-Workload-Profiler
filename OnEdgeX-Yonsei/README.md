@@ -8,16 +8,20 @@ A tool for analyzing AI model resource usage (memory, FLOPs) and recommending op
 - **ResNet50** (`resnet50`)
 - **ResNet101** (`resnet101`)
 - **EfficientNet-B7** (`efficientnet_b7`)
+- **ViT-B/16** (`vit_b_16`)
 
 ### Large Language Models
 - **GPT-2** (`gpt2`)
 - **Qwen3-0.6B** (`Qwen/Qwen3-0.6B`)
 - **Llama-2-7B** (`meta-llama/Llama-2-7b-hf`)
 
+### Diffusion Models
+- **Stable Diffusion 1.x / SDXL / SD3/SD3.5** (HF repo id, e.g. `stabilityai/stable-diffusion-3.5-large`)
+
 ## Installation
 
 ```bash
-pip install torch transformers onnx torchvision pandas
+pip install torch transformers onnx torchvision pandas diffusers safetensors
 ```
 
 ## Usage
@@ -25,7 +29,7 @@ pip install torch transformers onnx torchvision pandas
 ### Basic Command
 
 ```bash
-python src/onnx/main.py -model_type <cv|llm> -model_name <model_name> [options]
+python src/onnx/main.py -model_type <cv|llm|diffusion> -model_name <model_name> [options]
 ```
 
 ### Examples
@@ -42,6 +46,12 @@ python src/onnx/main.py -model_type llm -model_name gpt2 -seq_len 512
 python src/onnx/main.py -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 1024
 ```
 
+**Diffusion Models:**
+```bash
+python src/onnx/main.py -model_type diffusion -model_name stabilityai/stable-diffusion-3.5-large --sd_components \
+  -seq_len 77 -latent_height 64 -latent_width 64 -hidden_size 4096 --num_inference_steps 50
+```
+
 ### Options
 
 | Option | Description | Default |
@@ -51,7 +61,13 @@ python src/onnx/main.py -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 102
 | `-batch_size` | Batch size | `1` |
 | `-img_height` | Image height (CV only) | `224` |
 | `-img_width` | Image width (CV only) | `224` |
-| `-seq_len` | Sequence length (LLM only) | `1024` |
+| `-seq_len` | Sequence length (LLM or diffusion text encoders) | `1024` |
+| `-latent_height` | Latent height (diffusion only) | `128` |
+| `-latent_width` | Latent width (diffusion only) | `128` |
+| `-hidden_size` | Text encoder hidden size (diffusion only) | `2048` |
+| `--num_inference_steps` | Denoiser step multiplier (diffusion only) | `1` |
+| `--sd_components` | Analyze diffusion components and aggregate | `False` |
+| `--export_device` | Device for ONNX export | `cuda` if available |
 | `--skip_flops` | Skip FLOPs calculation | `False` |
 
 ## How It Works
