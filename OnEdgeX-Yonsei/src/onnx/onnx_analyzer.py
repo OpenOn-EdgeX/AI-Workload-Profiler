@@ -8,6 +8,8 @@ Supports both CV and LLM models
 import struct
 import hashlib
 import json
+import os
+import shutil
 import onnx
 import numpy as np
 import re
@@ -31,8 +33,131 @@ DTYPE_SIZE_MAP: Dict[str, int] = {
 }
 
 
+def _project_root_dir() -> Path:
+    # .../OnEdgeX-Yonsei/src/onnx/onnx_analyzer.py -> .../OnEdgeX-Yonsei
+    return Path(__file__).resolve().parents[2]
+
+
+def _onnx_models_root() -> Path:
+    """
+    Shared ONNX output directory for both Python and C entrypoints.
+    Default: <project_root>/onnx_models
+    Override with ONEDGEX_ONNX_MODELS_DIR if needed.
+    """
+    root = Path(os.environ.get("ONEDGEX_ONNX_MODELS_DIR", _project_root_dir() / "onnx_models"))
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _runtime_cache_root() -> Path:
+    """
+    Runtime cache root for this analyzer.
+    Override with ONEDGEX_CACHE_DIR if needed.
+    """
+    cache_root = Path(os.environ.get("ONEDGEX_CACHE_DIR", Path.home() / ".cache" / "onedgex_onnx"))
+    cache_root.mkdir(parents=True, exist_ok=True)
+    return cache_root
+
+
+def _temp_export_dir(model_kind: str, model_basename: str) -> Path:
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", model_basename.lower())
+    path = _runtime_cache_root() / "tmp_exports" / model_kind / safe_name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _find_exported_onnx(export_dir: Path) -> Optional[Path]:
+    preferred = [
+        export_dir / "model.onnx",
+        export_dir / "decoder_model.onnx",
+    ]
+    for path in preferred:
+        if path.exists():
+            return path
+    for path in sorted(export_dir.rglob("*.onnx")):
+        if path.exists():
+            return path
+    return None
+
+
+def _is_loadable_onnx(onnx_path: Path) -> bool:
+    """
+    Check whether ONNX file and its external data are accessible.
+    """
+    if not onnx_path.exists():
+        return False
+    try:
+        # Avoid loading huge external tensor blobs into RAM during validation.
+        model = onnx.load(str(onnx_path), load_external_data=False)
+        for rel_loc in _get_external_data_locations_from_model(model):
+            rel = Path(rel_loc)
+            if rel.is_absolute():
+                continue
+            if not (onnx_path.parent / rel).exists():
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _get_external_data_locations_from_model(model: onnx.ModelProto) -> Set[str]:
+    locations: Set[str] = set()
+    for tensor in model.graph.initializer:
+        if tensor.data_location != onnx.TensorProto.EXTERNAL:
+            continue
+        for kv in tensor.external_data:
+            if kv.key == "location" and kv.value:
+                locations.add(kv.value)
+    return locations
+
+
+def _get_external_data_locations(onnx_path: Path) -> Set[str]:
+    """
+    Read external tensor file locations referenced by the ONNX graph.
+    """
+    locations: Set[str] = set()
+    try:
+        model = onnx.load(str(onnx_path), load_external_data=False)
+    except Exception:
+        return locations
+
+    return _get_external_data_locations_from_model(model)
+
+
+def _copy_onnx_artifacts(src_onnx: Path, dst_dir: Path) -> Path:
+    """
+    Copy ONNX file and sibling external-data sidecars (e.g., model.onnx_data).
+    """
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_onnx = dst_dir / src_onnx.name
+    shutil.copy2(src_onnx, dst_onnx)
+
+    external_locations = _get_external_data_locations(src_onnx)
+    for location in sorted(external_locations):
+        rel = Path(location)
+        if rel.is_absolute():
+            continue
+        src_external = src_onnx.parent / rel
+        dst_external = dst_dir / rel
+        if not src_external.exists():
+            continue
+        dst_external.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_external, dst_external)
+
+    # Fallback for exporters that place sidecars by filename convention.
+    for sibling in src_onnx.parent.iterdir():
+        if not sibling.is_file():
+            continue
+        if sibling.name.startswith(f"{src_onnx.name}_") or sibling.name.startswith(f"{src_onnx.stem}.onnx_"):
+            shutil.copy2(sibling, dst_dir / sibling.name)
+
+    if not _is_loadable_onnx(dst_onnx):
+        raise FileNotFoundError(f"Copied ONNX is incomplete: {dst_onnx}")
+    return dst_onnx
+
+
 def _analysis_cache_dir() -> Path:
-    cache_dir = Path("./onnx_models/.analysis_cache")
+    cache_dir = _runtime_cache_root() / "analysis_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
 
@@ -2510,6 +2635,7 @@ def analyze_diffusion_model(
 
 def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
     """Find ONNX model file path"""
+    onnx_root = _onnx_models_root()
     if model_type == "cv":
         # For CV models, don't look for cached models here
         # Let export_cv_to_onnx handle caching with image dimensions in filename
@@ -2519,24 +2645,24 @@ def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
     elif model_type == "llm":
         model_basename = model_name.split("/")[-1].lower()
         possible_paths = [
-            Path("./onnx_models/llm") / model_basename / "model.onnx",
-            Path("./onnx_models/llm") / model_basename / "decoder_model.onnx",
-            Path("./onnx_models/llm") / model_basename / f"{model_basename}.onnx",
+            onnx_root / "llm" / model_basename / "model.onnx",
+            onnx_root / "llm" / model_basename / "decoder_model.onnx",
+            onnx_root / "llm" / model_basename / f"{model_basename}.onnx",
         ]
         for path in possible_paths:
-            if path.exists():
+            if path.exists() and _is_loadable_onnx(path):
                 return path
         if Path(model_name).exists():
             return Path(model_name)
     elif model_type == "diffusion":
         model_basename = model_name.split("/")[-1].lower().replace("/", "_").replace(".onnx", "")
         possible_paths = [
-            Path("./onnx_models/diffusion") / model_basename / "unet" / "model.onnx",
-            Path("./onnx_models/diffusion") / model_basename / "unet.onnx",
-            Path("./onnx_models/diffusion") / model_basename / "model.onnx",
+            onnx_root / "diffusion" / model_basename / "unet" / "model.onnx",
+            onnx_root / "diffusion" / model_basename / "unet.onnx",
+            onnx_root / "diffusion" / model_basename / "model.onnx",
         ]
         for path in possible_paths:
-            if path.exists():
+            if path.exists() and _is_loadable_onnx(path):
                 return path
         if Path(model_name).exists():
             return Path(model_name)
@@ -2555,31 +2681,37 @@ def export_llm_to_onnx(model_name: str) -> Path:
     # Extract base name from model name (e.g., meta-llama/Llama-2-7b-hf -> llama-2-7b-hf)
     model_basename = model_name.split("/")[-1].lower()
 
-    # Save to ./onnx_models/llm/{model_name}/ directory
-    output_dir = Path("./onnx_models/llm") / model_basename
+    # Save only ONNX artifacts to <project_root>/onnx_models/llm/{model_name}/
+    output_dir = _onnx_models_root() / "llm" / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    onnx_path = output_dir / "model.onnx"
-    if onnx_path.exists():
-        return onnx_path
+    existing_onnx_candidates = [
+        output_dir / "model.onnx",
+        output_dir / "decoder_model.onnx",
+        output_dir / f"{model_basename}.onnx",
+    ]
+    for onnx_path in existing_onnx_candidates:
+        if onnx_path.exists() and _is_loadable_onnx(onnx_path):
+            return onnx_path
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    tmp_export_dir = _temp_export_dir("llm", model_basename)
 
     print(f"ONNX model not found. Downloading from Hugging Face and converting to ONNX: {model_name}")
     print(f"Starting ONNX conversion (using optimum, device={device})...")
 
-    # Use optimum main_export
+    # Run export in cache area, then copy ONNX-only artifacts to onnx_models.
     main_export(
         model_name_or_path=model_name,
-        output=str(output_dir),
+        output=str(tmp_export_dir),
         task="text-generation",
         device=device,
     )
 
-    if not onnx_path.exists():
-        raise FileNotFoundError(f"Exported ONNX model not found at: {onnx_path}")
-
-    return onnx_path
+    exported_onnx = _find_exported_onnx(tmp_export_dir)
+    if exported_onnx is None:
+        raise FileNotFoundError(f"Exported ONNX model not found under: {tmp_export_dir}")
+    return _copy_onnx_artifacts(exported_onnx, output_dir)
 
 def export_text_to_audio_to_onnx(model_name: str, seq_len: int = 1024, batch_size: int = 1) -> Path:
     """
@@ -2592,8 +2724,8 @@ def export_text_to_audio_to_onnx(model_name: str, seq_len: int = 1024, batch_siz
     # Extract base name from model name (e.g., facebook/musicgen-large -> musicgen-large)
     model_basename = model_name.split("/")[-1].lower()
 
-    # Save to ./onnx_models/text_to_audio/{model_name}/ directory
-    output_dir = Path("./onnx_models/text_to_audio") / model_basename
+    # Save to <project_root>/onnx_models/text_to_audio/{model_name}/ directory
+    output_dir = _onnx_models_root() / "text_to_audio" / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
     onnx_path = output_dir / "model.onnx"
@@ -2690,8 +2822,8 @@ def export_rnn_to_onnx(model_name: str, seq_len: int = 1024, batch_size: int = 1
     # Extract base name from model name (e.g., RWKV/rwkv-4-169m-pile -> rwkv-4-169m-pile)
     model_basename = model_name.split("/")[-1].lower()
 
-    # Save to ./onnx_models/rnn/{model_name}/ directory
-    output_dir = Path("./onnx_models/rnn") / model_basename
+    # Save to <project_root>/onnx_models/rnn/{model_name}/ directory
+    output_dir = _onnx_models_root() / "rnn" / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
     onnx_path = output_dir / "model.onnx"
@@ -2766,7 +2898,7 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
     """
     Export CV model to ONNX using torchvision.models.
     
-    Supported models: resnet50, resnet101, efficientnet_b7, vit_b_16
+    Supported models: resnet50, resnet101, efficientnet_b7, vit_b_16, mobilenet_v3_large
     """
     import torch
     from torchvision.models import (
@@ -2778,12 +2910,22 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
         EfficientNet_B7_Weights,
         vit_b_16,
         ViT_B_16_Weights,
+        mobilenet_v3_large,
+        MobileNet_V3_Large_Weights,
     )
 
-    model_basename = model_name.lower().replace("/", "_")
+    model_name_norm = model_name.lower().replace("-", "_")
+    if model_name_norm == "efficientnetb7":
+        model_name_norm = "efficientnet_b7"
+    elif model_name_norm == "vit_b16":
+        model_name_norm = "vit_b_16"
+    elif model_name_norm == "mobilenetv3_large":
+        model_name_norm = "mobilenet_v3_large"
 
-    # Save to ./onnx_models/cv/{model_name}/ directory
-    output_dir = Path("./onnx_models/cv") / model_basename
+    model_basename = model_name_norm.replace("/", "_")
+
+    # Save to <project_root>/onnx_models/cv/{model_name}/ directory
+    output_dir = _onnx_models_root() / "cv" / model_basename
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Include image dimensions in the filename to cache different sizes separately
@@ -2794,26 +2936,35 @@ def export_cv_to_onnx(model_name: str, img_height: int = 224, img_width: int = 2
     device = "cuda" if torch.cuda.is_available() else "cpu"
     
     # Load torchvision model
-    print(f"[export_cv_to_onnx] Converting torchvision model to ONNX: {model_name}")
+    print(f"[export_cv_to_onnx] Converting torchvision model to ONNX: {model_name_norm}")
     print(f"  device={device}, img_size=({img_height}, {img_width})")
     
-    if model_name == "resnet50":
-        weights = ResNet50_Weights.DEFAULT
-        model = resnet50(weights=weights)
-    elif model_name == "resnet101":
-        weights = ResNet101_Weights.DEFAULT
-        model = resnet101(weights=weights)
-    elif model_name == "efficientnet_b7":
-        weights = EfficientNet_B7_Weights.DEFAULT
-        model = efficientnet_b7(weights=weights)
-    elif model_name == "vit_b_16":
-        weights = ViT_B_16_Weights.DEFAULT
-        model = vit_b_16(weights=weights)
+    if model_name_norm == "resnet50":
+        ctor = resnet50
+        default_weights = ResNet50_Weights.DEFAULT
+    elif model_name_norm == "resnet101":
+        ctor = resnet101
+        default_weights = ResNet101_Weights.DEFAULT
+    elif model_name_norm == "efficientnet_b7":
+        ctor = efficientnet_b7
+        default_weights = EfficientNet_B7_Weights.DEFAULT
+    elif model_name_norm == "vit_b_16":
+        ctor = vit_b_16
+        default_weights = ViT_B_16_Weights.DEFAULT
+    elif model_name_norm == "mobilenet_v3_large":
+        ctor = mobilenet_v3_large
+        default_weights = MobileNet_V3_Large_Weights.DEFAULT
     else:
         raise ValueError(
             f"Unknown model: {model_name}. "
-            f"Supported models: 'resnet50', 'resnet101', 'efficientnet_b7', 'vit_b_16'"
+            f"Supported models: 'resnet50', 'resnet101', 'efficientnet_b7', 'vit_b_16', 'mobilenet_v3_large'"
         )
+
+    try:
+        model = ctor(weights=default_weights)
+    except Exception as e:
+        print(f"[export_cv_to_onnx] Warning: pretrained weights load failed ({e}). Falling back to random weights.")
+        model = ctor(weights=None)
     
     model.eval()
     model = model.to(device)
@@ -2871,8 +3022,9 @@ def export_diffusion_to_onnx(
     model_basename = model_name.split("/")[-1].lower().replace("/", "_")
 
     # 빠른 캐시 체크 (unet/transformer 둘 다 고려)
-    unet_path = Path("./onnx_models/diffusion") / model_basename / "unet" / "model.onnx"
-    transformer_path = Path("./onnx_models/diffusion") / model_basename / "transformer" / "model.onnx"
+    onnx_diffusion_root = _onnx_models_root() / "diffusion" / model_basename
+    unet_path = onnx_diffusion_root / "unet" / "model.onnx"
+    transformer_path = onnx_diffusion_root / "transformer" / "model.onnx"
     if transformer_path.exists():
         return transformer_path
     if unet_path.exists():
@@ -2897,11 +3049,11 @@ def export_diffusion_to_onnx(
     if hasattr(pipe, "unet") and getattr(pipe, "unet") is not None:
         denoiser = pipe.unet
         denoiser_type = "unet"
-        output_dir = Path("./onnx_models/diffusion") / model_basename / "unet"
+        output_dir = onnx_diffusion_root / "unet"
     elif hasattr(pipe, "transformer") and getattr(pipe, "transformer") is not None:
         denoiser = pipe.transformer
         denoiser_type = "transformer"
-        output_dir = Path("./onnx_models/diffusion") / model_basename / "transformer"
+        output_dir = onnx_diffusion_root / "transformer"
     else:
         raise AttributeError(
             f"Diffusion pipeline has no denoiser module. Expected `unet` or `transformer`. "
@@ -3092,7 +3244,7 @@ def export_diffusion_text_encoder_to_onnx(
     import torch
 
     model_basename = model_name.split("/")[-1].lower().replace("/", "_")
-    output_dir = Path("./onnx_models/diffusion") / model_basename / output_subdir
+    output_dir = _onnx_models_root() / "diffusion" / model_basename / output_subdir
     output_dir.mkdir(parents=True, exist_ok=True)
 
     onnx_path = output_dir / "model.onnx"
@@ -3177,7 +3329,7 @@ def export_diffusion_text_encoders_to_onnx(
     model_basename = model_name.split("/")[-1].lower().replace("/", "_")
     missing_pairs = []
     for enc_attr, tok_attr, subdir in pairs:
-        onnx_path = Path("./onnx_models/diffusion") / model_basename / subdir / "model.onnx"
+        onnx_path = _onnx_models_root() / "diffusion" / model_basename / subdir / "model.onnx"
         if onnx_path.exists():
             results.append((enc_attr, onnx_path))
         else:
@@ -3202,7 +3354,7 @@ def export_diffusion_text_encoders_to_onnx(
     for enc_attr, tok_attr, subdir, onnx_path in missing_pairs:
         if getattr(pipe, enc_attr, None) is None or getattr(pipe, tok_attr, None) is None:
             continue
-        output_dir = Path("./onnx_models/diffusion") / model_basename / subdir
+        output_dir = _onnx_models_root() / "diffusion" / model_basename / subdir
         output_dir.mkdir(parents=True, exist_ok=True)
 
         text_encoder = getattr(pipe, enc_attr)
@@ -3269,7 +3421,7 @@ def export_diffusion_vae_decoder_to_onnx(
     import torch
 
     model_basename = model_name.split("/")[-1].lower().replace("/", "_")
-    output_dir = Path("./onnx_models/diffusion") / model_basename / "vae_decoder"
+    output_dir = _onnx_models_root() / "diffusion" / model_basename / "vae_decoder"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     onnx_path = output_dir / "model.onnx"
@@ -3444,7 +3596,8 @@ def analyze_onnx_model(
     if cached is not None:
         return cached
 
-    model = onnx.load(str(onnx_path_absolute))
+    # Large LLM ONNX files often use external data; avoid loading all weights in RAM.
+    model = onnx.load(str(onnx_path_absolute), load_external_data=False)
     
     result = {
         'model_path': str(onnx_path_absolute),
@@ -3670,7 +3823,7 @@ def analyze_stable_diffusion_components(
     # (이미 export_diffusion_text_encoder_to_onnx()에서 ONNX를 생성했으므로 추가 export 불필요)
     text_encoder_results = []
     for enc_attr, text_onnx in text_onnx_list:
-        text_model = onnx.load(str(text_onnx))
+        text_model = onnx.load(str(text_onnx), load_external_data=False)
         text_res = analyze_llm_model(
             model=text_model,
             onnx_path=str(text_onnx),
