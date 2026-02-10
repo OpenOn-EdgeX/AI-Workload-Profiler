@@ -11,7 +11,7 @@ A tool for analyzing AI model resource usage (memory, FLOPs) and recommending op
 - **ViT-B/16** (`vit_b_16`)
 
 ### Large Language Models
-- **GPT-2** (`gpt2`)
+- **GPT-2** (`openai-community/gpt2`)
 - **Qwen3-0.6B** (`Qwen/Qwen3-0.6B`)
 - **Llama-2-7B** (`meta-llama/Llama-2-7b-hf`)
 
