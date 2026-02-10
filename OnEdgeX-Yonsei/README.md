@@ -9,17 +9,21 @@ A tool for analyzing AI model resource usage (memory, FLOPs) and recommending op
 - **ResNet101** (`resnet101`)
 - **EfficientNet-B7** (`efficientnet_b7`)
 - **ViT-B/16** (`vit_b_16`)
+- **MobileNetV3-Large** (`mobilenet_v3_large`)
 
 ### Large Language Models
 - **GPT-2** (`openai-community/gpt2`)
 - **Qwen3-0.6B** (`Qwen/Qwen3-0.6B`)
 - **Llama-2-7B** (`meta-llama/Llama-2-7b-hf`)
+- **TinyLlama-1.1B-Chat** (`TinyLlama/TinyLlama-1.1B-Chat-v1.0`)
+- **Phi-2** (`microsoft/phi-2`)
 
 ### Diffusion Models
 - **Stable Diffusion 1.x / SDXL / SD3/SD3.5** (HF repo id, e.g. `stabilityai/stable-diffusion-3.5-large`)
 
 ### Text-to-Audio (Voice) Models
 - **MusicGen Large** (`facebook/musicgen-large`)
+- **MusicGen Medium** (`facebook/musicgen-medium`)
 
 ## Installation
 
@@ -32,7 +36,7 @@ pip install torch transformers onnx torchvision pandas diffusers safetensors
 ### Basic Command
 
 ```bash
-python src/onnx/main.py -model_type <cv|llm|diffusion> -model_name <model_name> [options]
+python src/onnx/main.py -model_type <cv|llm|diffusion|rnn|lstm|text-to-audio> -model_name <model_name> [options]
 ```
 
 ### Examples
@@ -40,6 +44,7 @@ python src/onnx/main.py -model_type <cv|llm|diffusion> -model_name <model_name> 
 **CV Models:**
 ```bash
 python src/onnx/main.py -model_type cv -model_name resnet50
+python src/onnx/main.py -model_type cv -model_name mobilenet_v3_large -img_height 224 -img_width 224
 python src/onnx/main.py -model_type cv -model_name resnet101 -img_height 320 -img_width 320
 ```
 
@@ -47,6 +52,8 @@ python src/onnx/main.py -model_type cv -model_name resnet101 -img_height 320 -im
 ```bash
 python src/onnx/main.py -model_type llm -model_name gpt2 -seq_len 512
 python src/onnx/main.py -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 1024
+python src/onnx/main.py -model_type llm -model_name TinyLlama/TinyLlama-1.1B-Chat-v1.0 -seq_len 512
+python src/onnx/main.py -model_type llm -model_name microsoft/phi-2 -seq_len 512
 ```
 
 **Diffusion Models:**
@@ -58,13 +65,14 @@ python src/onnx/main.py -model_type diffusion -model_name stabilityai/stable-dif
 **Text-to-Audio (Voice) Models:**
 ```bash
 python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-large -seq_len 512
+python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-medium -seq_len 512
 ```
 
 ### Options
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-model_type` | Model type: `cv` or `llm` | Required |
+| `-model_type` | Model type: `cv`, `llm`, `diffusion`, `rnn`, `lstm`, or `text-to-audio` | Required |
 | `-model_name` | Model name | Required |
 | `-batch_size` | Batch size | `1` |
 | `-img_height` | Image height (CV only) | `224` |
