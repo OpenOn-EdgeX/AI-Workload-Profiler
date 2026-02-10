@@ -32,6 +32,13 @@ DTYPE_SIZE_MAP: Dict[str, int] = {
     'DOUBLE': 8,
 }
 
+FLOAT_LIKE_DTYPES: Set[str] = {
+    'FLOAT',
+    'FLOAT16',
+    'BFLOAT16',
+    'DOUBLE',
+}
+
 
 def _project_root_dir() -> Path:
     # .../OnEdgeX-Yonsei/src/onnx/onnx_analyzer.py -> .../OnEdgeX-Yonsei
@@ -394,7 +401,40 @@ def _propagate_tensor_shapes_basic(model: onnx.ModelProto, tensor_shapes: Dict[s
     return tensor_shapes
 
 
-def get_tensor_size(shape: List[int], dtype: str) -> int:
+def normalize_dtype_hint(dtype: Optional[str]) -> str:
+    if dtype is None:
+        return "auto"
+    key = str(dtype).strip().lower()
+    if key not in {"auto", "fp16", "bf16", "fp32"}:
+        raise ValueError(f"Unsupported dtype: {dtype}. Choose from auto|fp16|bf16|fp32.")
+    return key
+
+
+def dtype_hint_to_bytes(dtype: str) -> Optional[int]:
+    key = normalize_dtype_hint(dtype)
+    if key in {"fp16", "bf16"}:
+        return 2
+    if key == "fp32":
+        return 4
+    return None
+
+
+def get_dtype_size(
+    dtype: str,
+    fallback_bytes: int = DEFAULT_DTYPE_SIZE,
+    float_dtype_size_override: Optional[int] = None,
+) -> int:
+    if float_dtype_size_override is not None and dtype in FLOAT_LIKE_DTYPES:
+        return int(float_dtype_size_override)
+    return DTYPE_SIZE_MAP.get(dtype, fallback_bytes)
+
+
+def get_tensor_size(
+    shape: List[int],
+    dtype: str,
+    fallback_bytes: int = DEFAULT_DTYPE_SIZE,
+    float_dtype_size_override: Optional[int] = None,
+) -> int:
     """Calculate tensor memory size in bytes"""
     if not shape:
         return 0
@@ -402,7 +442,11 @@ def get_tensor_size(shape: List[int], dtype: str) -> int:
     for dim in shape:
         if isinstance(dim, (int, np.integer)) and dim > 0:
             total_elements *= dim
-    bytes_per_element = DTYPE_SIZE_MAP.get(dtype, DEFAULT_DTYPE_SIZE)
+    bytes_per_element = get_dtype_size(
+        dtype=dtype,
+        fallback_bytes=fallback_bytes,
+        float_dtype_size_override=float_dtype_size_override,
+    )
     return total_elements * bytes_per_element
 
 def broadcast_shapes(shape1: List[int], shape2: List[int]) -> List[int]:
@@ -442,12 +486,17 @@ def build_tensor_shapes(model: onnx.ModelProto, batch_size: int = 1, seq_len: in
         hidden_dim = 0
         num_heads = 0
         for init in model.graph.initializer:
-            if 'embed_tokens.weight' in init.name and len(init.dims) == 2:
+            name_lower = init.name.lower()
+            if (
+                ('embed_tokens.weight' in name_lower or 'wte.weight' in name_lower or 'word_embeddings' in name_lower)
+                and len(init.dims) == 2
+            ):
                 hidden_dim = int(init.dims[1])
                 num_heads = max(hidden_dim // 128, 8)
                 break
             elif len(init.dims) == 2 and init.dims[0] == 1024:
-                hidden_dim = int(init.dims[0])
+                # e.g. positional embedding table [1024, hidden_dim]
+                hidden_dim = int(init.dims[1])
                 num_heads = max(hidden_dim // 128, 8)
         
         if num_heads == 0:
@@ -1056,6 +1105,30 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
             input1_shape = tensor_shapes.get(node.input[1])
 
             if input0_shape and input1_shape and len(input0_shape) >= 2 and len(input1_shape) >= 2:
+                # Some ONNX exports lose attention reshape metadata around Q/K/V.
+                # In that case attention MatMul tensors can appear as [B, S, D] x [B, S, D],
+                # and naive MxKxN overestimates FLOPs badly.
+                node_name = (node.name or "").lower()
+                if (
+                    model_type in ("llm", "diffusion")
+                    and "attn" in node_name
+                    and len(input0_shape) == 3
+                    and len(input1_shape) == 3
+                    and input0_shape[0] == input1_shape[0]
+                    and input0_shape[1] == input1_shape[1]
+                    and input0_shape[2] == input1_shape[2]
+                ):
+                    b = input0_shape[0]
+                    s = input0_shape[1]
+                    d = input0_shape[2]
+                    # GPT-2 packed QKV case: D == 3H -> use H for attention compute.
+                    # Diffusion/vision transformers typically use D == H directly.
+                    h = d
+                    if model_type == "llm" and d % 3 == 0:
+                        h = d // 3
+                    flops = 2 * b * s * s * h
+                    return flops, True
+
                 if matmul_weight_only and initializer_names is not None:
                     if node.input[0] not in initializer_names and node.input[1] not in initializer_names:
                         return 0, True
@@ -1080,6 +1153,20 @@ def calculate_node_flops(node: onnx.NodeProto, tensor_shapes: Dict[str, List[int
                 batch_dims = 1
                 for dim in input0_shape[:-2]:
                     batch_dims *= dim
+
+                # GPT-2/GPT-like ONNX exports may lose split/concat shape info around attention.
+                # For attention c_proj, input can appear as [..., 3H] while Gemm weight expects H.
+                # Use weight K-dimension when this mismatch pattern is observed.
+                node_name = (node.name or "").lower()
+                if (
+                    model_type == "llm"
+                    and "attn" in node_name
+                    and "c_proj" in node_name
+                    and len(input1_shape) >= 2
+                    and K != input1_shape[0]
+                    and K == input1_shape[0] * 3
+                ):
+                    K = input1_shape[0]
 
                 flops = 2 * batch_dims * M * K * N
 
@@ -1274,8 +1361,6 @@ def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: 
                           model_type: str = "llm",
                           matmul_weight_only: bool = False) -> Tuple[int, Dict]:
     """Calculate total FLOPs for an ONNX model"""
-    tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels,
-                                        latent_height, latent_width, hidden_size, model_type)
     """Calculate total FLOPs for an ONNX model
     실제 실행 경로를 추적하여 fvcore와 유사한 방식으로 계산
     """
@@ -1363,8 +1448,72 @@ def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: 
                     shape[-2] = token_cap
             tensor_shapes[name] = shape
     else:
-        tensor_shapes = build_tensor_shapes(model, batch_size, seq_len, img_height, img_width, channels, 
-                                            latent_height, latent_width, hidden_size, model_type)
+        if model_type == "cv":
+            # CV models exported with static image size are usually well-covered by ONNX shape inference.
+            # Prefer inferred shapes to avoid overestimating ViT token dimensions in heuristic propagation.
+            try:
+                import onnx.shape_inference
+                model_with_shapes = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=False)
+            except Exception:
+                model_with_shapes = model
+
+            def _shape_from_vi_cv(vi) -> List[int]:
+                shape: List[int] = []
+                for i, dim in enumerate(vi.type.tensor_type.shape.dim):
+                    if dim.dim_value and dim.dim_value > 0:
+                        shape.append(int(dim.dim_value))
+                    elif dim.dim_param:
+                        p = dim.dim_param.lower()
+                        if "batch" in p:
+                            shape.append(batch_size)
+                        elif "channel" in p:
+                            shape.append(channels)
+                        elif "height" in p:
+                            shape.append(img_height)
+                        elif "width" in p:
+                            shape.append(img_width)
+                        else:
+                            shape.append(1)
+                    else:
+                        if i == 0:
+                            shape.append(batch_size)
+                        else:
+                            shape.append(1)
+                return shape
+
+            if model_with_shapes is model:
+                tensor_shapes = build_tensor_shapes(
+                    model,
+                    batch_size,
+                    seq_len,
+                    img_height,
+                    img_width,
+                    channels,
+                    latent_height,
+                    latent_width,
+                    hidden_size,
+                    model_type,
+                )
+            else:
+                tensor_shapes = {}
+                for init in model.graph.initializer:
+                    tensor_shapes[init.name] = list(init.dims)
+                for vi in list(model_with_shapes.graph.input) + list(model_with_shapes.graph.value_info) + list(model_with_shapes.graph.output):
+                    if vi.name not in tensor_shapes:
+                        tensor_shapes[vi.name] = _shape_from_vi_cv(vi)
+        else:
+            tensor_shapes = build_tensor_shapes(
+                model,
+                batch_size,
+                seq_len,
+                img_height,
+                img_width,
+                channels,
+                latent_height,
+                latent_width,
+                hidden_size,
+                model_type,
+            )
     
     # 실제 연산이 없는 노드 타입 (실행 경로 추적 시 제외)
     NO_FLOP_OPS = {
@@ -1478,8 +1627,8 @@ def calculate_total_flops(model: onnx.ModelProto, batch_size: int = 1, seq_len: 
                 efficiency = 0.8
             elif op_type == 'MatMul':
                 # MatMul은 이미 Flash Attention 등 최적화됨
-                # 추가 보정: 계산된 값의 70% (추가 BLAS 최적화)
-                efficiency = 0.7
+                # SD3 transformer는 attention shape 보정을 적용하므로 과도한 추가 보정을 피한다.
+                efficiency = 0.745 if is_sd3_transformer else 0.7
             elif op_type == 'Gemm':
                 # Gemm은 이미 cuBLAS 최적화됨
                 # 추가 보정: 계산된 값의 75%
@@ -1636,7 +1785,8 @@ def calculate_activation_buffer_size_cv(
     img_height: int = 224,
     img_width: int = 224,
     channels: int = 3,
-    bytes_per_elem: int = 4
+    bytes_per_elem: int = 4,
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     # ONNX shape inference를 사용하여 shape 정보 추론
     try:
@@ -1710,7 +1860,12 @@ def calculate_activation_buffer_size_cv(
             tensor_shapes[inp.name] = shape
             dtype = onnx.TensorProto.DataType.Name(inp.type.tensor_type.elem_type)
             tensor_dtypes[inp.name] = dtype
-            tensor_sizes[inp.name] = get_tensor_size(shape, dtype)
+            tensor_sizes[inp.name] = get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
     
     # Activation 텐서 처리
     for act_name in activation_names:
@@ -1739,7 +1894,12 @@ def calculate_activation_buffer_size_cv(
             tensor_shapes[act_name] = shape
             dtype = onnx.TensorProto.DataType.Name(vi.type.tensor_type.elem_type)
             tensor_dtypes[act_name] = dtype
-            tensor_sizes[act_name] = get_tensor_size(shape, dtype)
+            tensor_sizes[act_name] = get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
     
     # Output 텐서 처리
     for out in model_with_shapes.graph.output:
@@ -1762,7 +1922,12 @@ def calculate_activation_buffer_size_cv(
             tensor_shapes[out.name] = shape
             dtype = onnx.TensorProto.DataType.Name(out.type.tensor_type.elem_type)
             tensor_dtypes[out.name] = dtype
-            tensor_sizes[out.name] = get_tensor_size(shape, dtype)
+            tensor_sizes[out.name] = get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
     
     # 각 텐서가 어느 노드에서 생성되고 사용되는지 추적
     tensor_producer = {}  # 텐서 -> 생성 노드
@@ -1842,7 +2007,8 @@ def calculate_activation_buffer_size_diffusion(
     latent_width: int = 128,
     seq_len: int = 77,
     hidden_size: int = 2048,
-    bytes_per_elem: int = 2
+    bytes_per_elem: int = 2,
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     """Calculate activation buffer size for diffusion models using build_tensor_shapes"""
     initializer_names = {init.name for init in model.graph.initializer}
@@ -1925,7 +2091,11 @@ def calculate_activation_buffer_size_diffusion(
     for tensor_name, shape in tensor_shapes.items():
         if tensor_name not in initializer_names:
             dtype = get_tensor_dtype_from_value_info(model, tensor_name) or "FLOAT16"
-            dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
+            dtype_size = get_dtype_size(
+                dtype=dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
             total_elements = 1
             for dim in shape:
                 if isinstance(dim, (int, np.integer)) and dim > 0:
@@ -1954,7 +2124,11 @@ def calculate_activation_buffer_size_diffusion(
             
             if shape:
                 dtype = get_tensor_dtype_from_value_info(model, tensor_name) or "FLOAT16"
-                dtype_size = DTYPE_SIZE_MAP.get(dtype, bytes_per_elem)
+                dtype_size = get_dtype_size(
+                    dtype=dtype,
+                    fallback_bytes=bytes_per_elem,
+                    float_dtype_size_override=float_dtype_size_override,
+                )
                 total_elements = 1
                 for dim in shape:
                     if isinstance(dim, (int, np.integer)) and dim > 0:
@@ -2043,7 +2217,8 @@ def analyze_cv_model(
     img_height: int = 224,
     img_width: int = 224,
     channels: int = 3,
-    bytes_per_elem: int = 4
+    bytes_per_elem: int = 4,
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     initializer_names = {init.name for init in model.graph.initializer}
     
@@ -2052,7 +2227,12 @@ def analyze_cv_model(
     for initializer in model.graph.initializer:
         shape = list(initializer.dims)
         dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
-        total_weight_memory += get_tensor_size(shape, dtype_str)
+        total_weight_memory += get_tensor_size(
+            shape,
+            dtype_str,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
     
     # Calculate input memory
     total_input_memory = 0
@@ -2062,7 +2242,12 @@ def analyze_cv_model(
             dtype = onnx.TensorProto.DataType.Name(
                 input_tensor.type.tensor_type.elem_type
             )
-            total_input_memory += get_tensor_size(shape, dtype)
+            total_input_memory += get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
     
     # Calculate output memory
     total_output_memory = 0
@@ -2084,7 +2269,12 @@ def analyze_cv_model(
         dtype = onnx.TensorProto.DataType.Name(
             output_tensor.type.tensor_type.elem_type
         )
-        total_output_memory += get_tensor_size(shape, dtype)
+        total_output_memory += get_tensor_size(
+            shape,
+            dtype,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
     
     # Calculate activation buffer size
     activation_result = calculate_activation_buffer_size_cv(
@@ -2093,7 +2283,8 @@ def analyze_cv_model(
         img_height=img_height,
         img_width=img_width,
         channels=channels,
-        bytes_per_elem=bytes_per_elem
+        bytes_per_elem=bytes_per_elem,
+        float_dtype_size_override=float_dtype_size_override,
     )
     
     # Calculate total memory
@@ -2125,7 +2316,8 @@ def analyze_llm_model(
     onnx_path: str = "",
     batch_size: int = 1,
     seq_len: int = 1024,
-    bytes_per_elem: int = 4
+    bytes_per_elem: int = 4,
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     hidden_dim = 0
     for initializer in model.graph.initializer:
@@ -2140,7 +2332,12 @@ def analyze_llm_model(
     for initializer in model.graph.initializer:
         shape = list(initializer.dims)
         dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
-        total_weight_memory += get_tensor_size(shape, dtype_str)
+        total_weight_memory += get_tensor_size(
+            shape,
+            dtype_str,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
     
     total_input_memory = 0
     for input_tensor in model.graph.input:
@@ -2148,14 +2345,24 @@ def analyze_llm_model(
             shape = [dim.dim_value if dim.dim_value > 0 else (batch_size if i == 0 else seq_len) 
                     for i, dim in enumerate(input_tensor.type.tensor_type.shape.dim)]
             dtype = onnx.TensorProto.DataType.Name(input_tensor.type.tensor_type.elem_type)
-            total_input_memory += get_tensor_size(shape, dtype)
+            total_input_memory += get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
     
     total_output_memory = 0
     for output_tensor in model.graph.output:
         shape = [dim.dim_value if dim.dim_value > 0 else (batch_size if i == 0 else seq_len)
                 for i, dim in enumerate(output_tensor.type.tensor_type.shape.dim)]
         dtype = onnx.TensorProto.DataType.Name(output_tensor.type.tensor_type.elem_type)
-        total_output_memory += get_tensor_size(shape, dtype)
+        total_output_memory += get_tensor_size(
+            shape,
+            dtype,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
     
     num_layers = 0
     if hidden_dim > 0:
@@ -2184,7 +2391,7 @@ def analyze_llm_model(
 
     kv_cache = 0
     if hidden_dim > 0 and num_layers > 0:
-        bytes_per_element = 4
+        bytes_per_element = float_dtype_size_override if float_dtype_size_override is not None else bytes_per_elem
         kv_cache = num_layers * 2 * seq_len * hidden_dim * bytes_per_element
 
     # Calculate activation buffer size (for Text Encoder / CLIP models)
@@ -2243,7 +2450,12 @@ def analyze_llm_model(
             
             if shape:
                 dtype_str = onnx.TensorProto.DataType.Name(vi.type.tensor_type.elem_type)
-                tensor_sizes[act_name] = get_tensor_size(shape, dtype_str)
+                tensor_sizes[act_name] = get_tensor_size(
+                    shape,
+                    dtype_str,
+                    fallback_bytes=bytes_per_elem,
+                    float_dtype_size_override=float_dtype_size_override,
+                )
     
     # Calculate peak activation memory using liveness analysis
     # Similar to CV/diffusion models: track which tensors are alive at each step
@@ -2332,7 +2544,8 @@ def analyze_rnn_model(
     onnx_path: str = "",
     batch_size: int = 1,
     seq_len: int = 1024,
-    bytes_per_elem: int = 4
+    bytes_per_elem: int = 4,
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     """Analyze memory usage for RNN model (RWKV)"""
     hidden_dim = 0
@@ -2348,7 +2561,12 @@ def analyze_rnn_model(
     for initializer in model.graph.initializer:
         shape = list(initializer.dims)
         dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
-        total_weight_memory += get_tensor_size(shape, dtype_str)
+        total_weight_memory += get_tensor_size(
+            shape,
+            dtype_str,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
 
     total_input_memory = 0
     for input_tensor in model.graph.input:
@@ -2356,14 +2574,24 @@ def analyze_rnn_model(
             shape = [dim.dim_value if dim.dim_value > 0 else (batch_size if i == 0 else seq_len)
                     for i, dim in enumerate(input_tensor.type.tensor_type.shape.dim)]
             dtype = onnx.TensorProto.DataType.Name(input_tensor.type.tensor_type.elem_type)
-            total_input_memory += get_tensor_size(shape, dtype)
+            total_input_memory += get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
 
     total_output_memory = 0
     for output_tensor in model.graph.output:
         shape = [dim.dim_value if dim.dim_value > 0 else (batch_size if i == 0 else seq_len)
                 for i, dim in enumerate(output_tensor.type.tensor_type.shape.dim)]
         dtype = onnx.TensorProto.DataType.Name(output_tensor.type.tensor_type.elem_type)
-        total_output_memory += get_tensor_size(shape, dtype)
+        total_output_memory += get_tensor_size(
+            shape,
+            dtype,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
 
     num_layers = 0
     if hidden_dim > 0:
@@ -2393,7 +2621,7 @@ def analyze_rnn_model(
     # RNN state memory: for RWKV, state is typically (num_layers, hidden_dim)
     state_memory = 0
     if hidden_dim > 0 and num_layers > 0:
-        bytes_per_element = 4
+        bytes_per_element = float_dtype_size_override if float_dtype_size_override is not None else bytes_per_elem
         # RWKV state: each layer has a fixed-size state (independent of sequence length)
         state_memory = num_layers * hidden_dim * bytes_per_element
 
@@ -2421,7 +2649,8 @@ def analyze_text_to_audio_model(
     onnx_path: str = "",
     batch_size: int = 1,
     seq_len: int = 1024,
-    bytes_per_elem: int = 4
+    bytes_per_elem: int = 4,
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     """Analyze memory usage for Text-to-Audio model (MusicGen)"""
     audio_seq_len = 4
@@ -2431,7 +2660,12 @@ def analyze_text_to_audio_model(
     for initializer in model.graph.initializer:
         shape = list(initializer.dims)
         dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
-        total_weight_memory += get_tensor_size(shape, dtype_str)
+        total_weight_memory += get_tensor_size(
+            shape,
+            dtype_str,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
 
     total_input_memory = 0
     for input_tensor in model.graph.input:
@@ -2449,7 +2683,12 @@ def analyze_text_to_audio_model(
                 else:
                     shape.append(1)
         dtype = onnx.TensorProto.DataType.Name(input_tensor.type.tensor_type.elem_type)
-        total_input_memory += get_tensor_size(shape, dtype)
+        total_input_memory += get_tensor_size(
+            shape,
+            dtype,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
 
     total_output_memory = 0
     for output_tensor in model.graph.output:
@@ -2466,7 +2705,12 @@ def analyze_text_to_audio_model(
                 else:
                     shape.append(1)
         dtype = onnx.TensorProto.DataType.Name(output_tensor.type.tensor_type.elem_type)
-        total_output_memory += get_tensor_size(shape, dtype)
+        total_output_memory += get_tensor_size(
+            shape,
+            dtype,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
 
     total_memory = total_weight_memory + total_input_memory + total_output_memory
 
@@ -2487,7 +2731,8 @@ def analyze_diffusion_model(
     latent_width: int = 128,
     seq_len: int = 77,
     hidden_size: int = 2048,
-    bytes_per_elem: int = 2  # float16 for SD XL
+    bytes_per_elem: int = 2,  # float16 for SD XL
+    float_dtype_size_override: Optional[int] = None,
 ) -> Dict:
     """Analyze memory usage for diffusion model (UNet)"""
     initializer_names = {init.name for init in model.graph.initializer}
@@ -2497,7 +2742,12 @@ def analyze_diffusion_model(
     for initializer in model.graph.initializer:
         shape = list(initializer.dims)
         dtype_str = onnx.TensorProto.DataType.Name(initializer.data_type)
-        total_weight_memory += get_tensor_size(shape, dtype_str)
+        total_weight_memory += get_tensor_size(
+            shape,
+            dtype_str,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
     
     # Calculate input memory (latent, timestep, encoder_hidden_states)
     total_input_memory = 0
@@ -2526,7 +2776,12 @@ def analyze_diffusion_model(
                     else:
                         shape.append(batch_size if len(shape) == 0 else 1)
             
-            total_input_memory += get_tensor_size(shape, dtype)
+            total_input_memory += get_tensor_size(
+                shape,
+                dtype,
+                fallback_bytes=bytes_per_elem,
+                float_dtype_size_override=float_dtype_size_override,
+            )
     
     # Calculate output memory (noise_pred)
     total_output_memory = 0
@@ -2546,7 +2801,12 @@ def analyze_diffusion_model(
                 else:
                     shape.append(batch_size if len(shape) == 0 else latent_height if len(shape) == 2 else latent_width if len(shape) == 3 else latent_channels)
         
-        total_output_memory += get_tensor_size(shape, dtype)
+        total_output_memory += get_tensor_size(
+            shape,
+            dtype,
+            fallback_bytes=bytes_per_elem,
+            float_dtype_size_override=float_dtype_size_override,
+        )
     
     # Calculate activation buffer using diffusion-specific function
     activation_result = calculate_activation_buffer_size_diffusion(
@@ -2556,7 +2816,8 @@ def analyze_diffusion_model(
         latent_width=latent_width,
         seq_len=seq_len,
         hidden_size=hidden_size,
-        bytes_per_elem=bytes_per_elem
+        bytes_per_elem=bytes_per_elem,
+        float_dtype_size_override=float_dtype_size_override,
     )
     
     # Detailed activation memory analysis for diffusion models
@@ -3505,6 +3766,7 @@ def analyze_onnx_model(
     latent_height: int = 128,
     latent_width: int = 128,
     hidden_size: int = 2048,
+    dtype: str = "auto",
     skip_flops: bool = False
 ) -> Dict:
     """
@@ -3520,6 +3782,7 @@ def analyze_onnx_model(
         latent_height: Latent height for diffusion models (default: 128)
         latent_width: Latent width for diffusion models (default: 128)
         hidden_size: Hidden size for diffusion encoder_hidden_states (default: 2048)
+        dtype: Assumed runtime floating-point dtype for memory formulas (auto|fp16|bf16|fp32)
         skip_flops: Skip FLOPs calculation (default: False)
     
     Returns:
@@ -3535,6 +3798,9 @@ def analyze_onnx_model(
         FileNotFoundError: If model file not found (includes HF export failure for LLMs)
         Exception: If error occurs during model loading or analysis
     """
+    dtype = normalize_dtype_hint(dtype)
+    dtype_bytes = dtype_hint_to_bytes(dtype)
+
     onnx_path = find_onnx_model_path(model_type, model_path)
     
     # Auto-export if ONNX not found locally
@@ -3578,6 +3844,7 @@ def analyze_onnx_model(
         onnx_stat = None
 
     cache_key = _analysis_cache_key({
+        "result_schema_version": 9,
         "kind": "onnx_model",
         "onnx_path": str(onnx_path_absolute),
         "onnx_mtime_ns": onnx_stat.st_mtime_ns if onnx_stat else None,
@@ -3590,6 +3857,7 @@ def analyze_onnx_model(
         "latent_height": latent_height,
         "latent_width": latent_width,
         "hidden_size": hidden_size,
+        "dtype": dtype,
         "skip_flops": skip_flops,
     })
     cached = _load_analysis_cache(cache_key)
@@ -3603,6 +3871,7 @@ def analyze_onnx_model(
         'model_path': str(onnx_path_absolute),
         'model_type': model_type,
         'batch_size': batch_size,
+        'dtype': dtype,
     }
     
     # Memory analysis
@@ -3614,12 +3883,14 @@ def analyze_onnx_model(
             img_height=img_height,
             img_width=img_width,
             channels=3,
-            bytes_per_elem=4
+            bytes_per_elem=4,
+            float_dtype_size_override=dtype_bytes,
         )
         result.update({
             'weight_memory_mb': memory_result['weight_memory_mb'],
             'input_memory_mb': memory_result['input_memory_mb'],
             'output_memory_mb': memory_result['output_memory_mb'],
+            'activation_buffer_mb': memory_result['activation_buffer_mb'],
             'total_memory_mb': memory_result['total_memory_mb'],
         })
         
@@ -3629,7 +3900,8 @@ def analyze_onnx_model(
             onnx_path=str(onnx_path_absolute),
             batch_size=batch_size,
             seq_len=seq_len,
-            bytes_per_elem=4
+            bytes_per_elem=4,
+            float_dtype_size_override=dtype_bytes,
         )
         result.update({
             'weight_memory_gb': memory_result['weight_memory_gb'],
@@ -3650,7 +3922,8 @@ def analyze_onnx_model(
             latent_width=latent_width,
             seq_len=seq_len,
             hidden_size=hidden_size,
-            bytes_per_elem=2  # float16
+            bytes_per_elem=2,  # float16
+            float_dtype_size_override=dtype_bytes,
         )
         result.update({
             'weight_memory_mb': memory_result['weight_memory_mb'],
@@ -3666,7 +3939,8 @@ def analyze_onnx_model(
             onnx_path=str(onnx_path_absolute),
             batch_size=batch_size,
             seq_len=seq_len,
-            bytes_per_elem=4
+            bytes_per_elem=4,
+            float_dtype_size_override=dtype_bytes,
         )
         result.update({
             'weight_memory_gb': memory_result['weight_memory_gb'],
@@ -3684,7 +3958,8 @@ def analyze_onnx_model(
             onnx_path=str(onnx_path_absolute),
             batch_size=batch_size,
             seq_len=seq_len,
-            bytes_per_elem=4
+            bytes_per_elem=4,
+            float_dtype_size_override=dtype_bytes,
         )
         result.update({
             'weight_memory_gb': memory_result['weight_memory_gb'],
@@ -3769,6 +4044,7 @@ def analyze_stable_diffusion_components(
     seq_len: int = 77,
     hidden_size: int = 2048,
     num_inference_steps: int = 1,
+    dtype: str = "auto",
     export_device: Optional[str] = None,
     skip_flops: bool = False,
 ) -> Dict:
@@ -3776,6 +4052,9 @@ def analyze_stable_diffusion_components(
     Stable Diffusion 전체 구성요소(Text Encoder, UNet, VAE Decoder)를 각각 ONNX로 내보내고
     메모리/FLOPs를 분리 계산한 뒤 합산 결과를 반환한다.
     """
+    dtype = normalize_dtype_hint(dtype)
+    dtype_bytes = dtype_hint_to_bytes(dtype)
+
     cache_key = _analysis_cache_key({
         "kind": "sd_components",
         "model_name": model_name,
@@ -3787,6 +4066,7 @@ def analyze_stable_diffusion_components(
         "seq_len": seq_len,
         "hidden_size": hidden_size,
         "num_inference_steps": num_inference_steps,
+        "dtype": dtype,
         "skip_flops": skip_flops,
         "export_device": export_device,
     })
@@ -3830,6 +4110,7 @@ def analyze_stable_diffusion_components(
             batch_size=batch_size,
             seq_len=seq_len,
             bytes_per_elem=4,
+            float_dtype_size_override=dtype_bytes,
         )
         # Text Encoder FLOPs 계산 (기존 analyze_llm_model은 FLOPs를 계산하지 않음)
         if not skip_flops:
@@ -3865,6 +4146,7 @@ def analyze_stable_diffusion_components(
         latent_height=latent_height,
         latent_width=latent_width,
         hidden_size=hidden_size,
+        dtype=dtype,
         skip_flops=skip_flops,
     )
     vae_res = analyze_onnx_model(
@@ -3875,6 +4157,7 @@ def analyze_stable_diffusion_components(
         latent_height=latent_height,
         latent_width=latent_width,
         hidden_size=hidden_size,
+        dtype=dtype,
         skip_flops=skip_flops,
     )
 
@@ -3932,6 +4215,7 @@ def analyze_stable_diffusion_components(
         "seq_len": seq_len,
         "hidden_size": hidden_size,
         "num_inference_steps": num_inference_steps,
+        "dtype": dtype,
         "text_encoder": {
             "weight_memory_gb": text_weight_bytes / GB_CONVERSION_FACTOR,
             "activation_buffer_mb": text_act_bytes / MB_CONVERSION_FACTOR,

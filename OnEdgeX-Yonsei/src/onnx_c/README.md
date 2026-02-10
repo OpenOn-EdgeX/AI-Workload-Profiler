@@ -27,6 +27,7 @@ make
 ./onnx_main_c -model_type cv -model_name resnet50
 ./onnx_main_c -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 512
 ./onnx_main_c -model_type diffusion -model_name ./path/to/unet.onnx -latent_height 128 -latent_width 128 -seq_len 77
+./onnx_main_c -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 512 --dtype fp16
 ```
 
 `analysis_bridge.py` 경로를 바꾸려면:

@@ -28,6 +28,7 @@ def main() -> int:
     parser.add_argument("--latent_width", type=int, default=128)
     parser.add_argument("--hidden_size", type=int, default=2048)
     parser.add_argument("--num_inference_steps", type=int, default=1)
+    parser.add_argument("--dtype", type=str, default="auto", choices=["auto", "fp16", "bf16", "fp32"])
     parser.add_argument("--export_device", type=str, default=None)
     parser.add_argument("--skip_flops", action="store_true")
     parser.add_argument("--sd_components", action="store_true")
@@ -55,6 +56,7 @@ def main() -> int:
                 seq_len=args.seq_len,
                 hidden_size=args.hidden_size,
                 num_inference_steps=args.num_inference_steps,
+                dtype=args.dtype,
                 export_device=args.export_device,
                 skip_flops=args.skip_flops,
             )
@@ -79,6 +81,7 @@ def main() -> int:
             latent_height=args.latent_height,
             latent_width=args.latent_width,
             hidden_size=args.hidden_size,
+            dtype=args.dtype,
             skip_flops=args.skip_flops,
         )
 
@@ -87,9 +90,19 @@ def main() -> int:
         emit("MODEL_TYPE", args.model_type)
 
         if args.model_type == "cv":
+            activation_mb = result.get("activation_buffer_mb", None)
+            if activation_mb is None:
+                activation_mb = max(
+                    0.0,
+                    float(result.get("total_memory_mb", 0.0))
+                    - float(result.get("weight_memory_mb", 0.0))
+                    - float(result.get("input_memory_mb", 0.0))
+                    - float(result.get("output_memory_mb", 0.0)),
+                )
             emit("WEIGHT_MEMORY_MB", result.get("weight_memory_mb", 0.0))
             emit("INPUT_MEMORY_MB", result.get("input_memory_mb", 0.0))
             emit("OUTPUT_MEMORY_MB", result.get("output_memory_mb", 0.0))
+            emit("ACTIVATION_BUFFER_MB", activation_mb)
             emit("TOTAL_MEMORY_MB", result.get("total_memory_mb", 0.0))
         elif args.model_type == "diffusion":
             emit("WEIGHT_MEMORY_MB", result.get("weight_memory_mb", 0.0))

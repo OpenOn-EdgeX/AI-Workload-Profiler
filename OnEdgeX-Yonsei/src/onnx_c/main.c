@@ -24,6 +24,7 @@ typedef struct {
     int num_inference_steps;
     char export_device[128];
     int has_export_device;
+    char dtype[16];
 
     int skip_flops;
     int sd_components;
@@ -72,6 +73,7 @@ static void print_usage(const char *prog) {
     printf("  -latent_width <int>         (default: 128; diffusion default: img_width/8)\n");
     printf("  -hidden_size <int>          (default: 2048)\n");
     printf("  --num_inference_steps <int> (default: 1)\n");
+    printf("  --dtype <auto|fp16|bf16|fp32> (default: auto)\n");
     printf("  --export_device <device>\n");
     printf("  --skip_flops\n");
     printf("  --sd_components\n");
@@ -99,6 +101,17 @@ static int is_valid_model_type(const char *model_type) {
     return 0;
 }
 
+static int is_valid_dtype(const char *dtype) {
+    static const char *kAllowed[] = {"auto", "fp16", "bf16", "fp32"};
+    size_t i;
+    for (i = 0; i < sizeof(kAllowed) / sizeof(kAllowed[0]); i++) {
+        if (strcmp(dtype, kAllowed[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void init_args(Args *args) {
     memset(args, 0, sizeof(*args));
     args->batch_size = 1;
@@ -109,6 +122,7 @@ static void init_args(Args *args) {
     args->latent_width = 128;
     args->hidden_size = 2048;
     args->num_inference_steps = 1;
+    strncpy(args->dtype, "auto", sizeof(args->dtype) - 1);
 }
 
 static int parse_args(int argc, char **argv, Args *args) {
@@ -188,6 +202,16 @@ static int parse_args(int argc, char **argv, Args *args) {
         } else if (strcmp(opt, "--num_inference_steps") == 0) {
             if (i + 1 >= argc || parse_int_arg(argv[++i], &args->num_inference_steps) != 0) {
                 fprintf(stderr, "Error: invalid --num_inference_steps value.\n");
+                return -1;
+            }
+        } else if (strcmp(opt, "--dtype") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: --dtype requires a value.\n");
+                return -1;
+            }
+            strncpy(args->dtype, argv[++i], sizeof(args->dtype) - 1);
+            if (!is_valid_dtype(args->dtype)) {
+                fprintf(stderr, "Error: invalid --dtype value: %s\n", args->dtype);
                 return -1;
             }
         } else if (strcmp(opt, "--export_device") == 0) {
@@ -295,6 +319,7 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
     char *q_script = shell_quote(script);
     char *q_model_type = shell_quote(args->model_type);
     char *q_model_name = shell_quote(args->model_name);
+    char *q_dtype = shell_quote(args->dtype);
     char *q_export_device = NULL;
     char command[8192];
     FILE *fp;
@@ -304,12 +329,13 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
     memset(result, 0, sizeof(*result));
     result->ok = 0;
 
-    if (!q_python_bin || !q_script || !q_model_type || !q_model_name) {
+    if (!q_python_bin || !q_script || !q_model_type || !q_model_name || !q_dtype) {
         snprintf(result->error, sizeof(result->error), "Failed to allocate memory for command arguments.");
         free(q_python_bin);
         free(q_script);
         free(q_model_type);
         free(q_model_name);
+        free(q_dtype);
         return -1;
     }
     if (args->has_export_device) {
@@ -320,6 +346,7 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
             free(q_script);
             free(q_model_type);
             free(q_model_name);
+            free(q_dtype);
             return -1;
         }
     }
@@ -327,7 +354,7 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
     snprintf(
         command,
         sizeof(command),
-        "%s %s --model_type %s --model_name %s --batch_size %d --seq_len %d --img_height %d --img_width %d --latent_height %d --latent_width %d --hidden_size %d --num_inference_steps %d%s%s%s%s%s%s",
+        "%s %s --model_type %s --model_name %s --batch_size %d --seq_len %d --img_height %d --img_width %d --latent_height %d --latent_width %d --hidden_size %d --num_inference_steps %d --dtype %s%s%s%s%s",
         q_python_bin,
         q_script,
         q_model_type,
@@ -340,18 +367,18 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
         args->latent_width,
         args->hidden_size,
         args->num_inference_steps,
+        q_dtype,
         args->has_export_device ? " --export_device " : "",
         args->has_export_device ? q_export_device : "",
         args->skip_flops ? " --skip_flops" : "",
-        args->sd_components ? " --sd_components" : "",
-        "",
-        ""
+        args->sd_components ? " --sd_components" : ""
     );
 
     free(q_python_bin);
     free(q_script);
     free(q_model_type);
     free(q_model_name);
+    free(q_dtype);
     free(q_export_device);
 
     fp = popen(command, "r");
@@ -472,6 +499,7 @@ static int print_and_recommend_single(const Args *args, const AnalysisResult *re
         printf("  weight: %.2f MB\n", result->weight_memory_mb);
         printf("  input: %.2f MB\n", result->input_memory_mb);
         printf("  output: %.2f MB\n", result->output_memory_mb);
+        printf("  activation: %.2f MB\n", result->activation_buffer_mb);
         printf("  total: %.2f MB\n", result->total_memory_mb);
     } else if (strcmp(args->model_type, "diffusion") == 0) {
         printf("  weight: %.2f MB\n", result->weight_memory_mb);
@@ -507,11 +535,11 @@ static int print_and_recommend_single(const Args *args, const AnalysisResult *re
 
     if (strcmp(args->model_type, "cv") == 0) {
         weight_bytes = result->weight_memory_mb * 1024.0 * 1024.0;
-        activation_bytes = result->output_memory_mb * 1024.0 * 1024.0;
+        activation_bytes = (result->activation_buffer_mb > 0.0 ? result->activation_buffer_mb : result->output_memory_mb) * 1024.0 * 1024.0;
         kv_cache_bytes = 0.0;
     } else if (strcmp(args->model_type, "diffusion") == 0) {
         weight_bytes = result->weight_memory_mb * 1024.0 * 1024.0;
-        activation_bytes = result->output_memory_mb * 1024.0 * 1024.0;
+        activation_bytes = (result->activation_buffer_mb > 0.0 ? result->activation_buffer_mb : result->output_memory_mb) * 1024.0 * 1024.0;
         kv_cache_bytes = 0.0;
     } else if (strcmp(args->model_type, "rnn") == 0) {
         weight_bytes = result->weight_memory_gb * 1024.0 * 1024.0 * 1024.0;

@@ -3,3 +3,5 @@ torch
 transformers
 pandas
 diffusers
+fastapi
+uvicorn

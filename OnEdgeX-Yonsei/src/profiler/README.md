@@ -65,6 +65,7 @@ python src/profiler/main.py -model_type llm -model_name openai-community/gpt2 -s
 - `-model_name`: 모델 id/이름
 - `-batch_size`: 배치 크기
 - `-seq_len`: llm/diffusion/text-to-audio 시퀀스 길이
+- `-img_size`: cv에서 이미지 한 변(높이/너비 동시 설정)
 - `-img_height`, `-img_width`: cv 입력 크기
 - `-latent_height`, `-latent_width`: diffusion latent 크기
 - `--num_inference_steps`: diffusion denoiser 반복 횟수

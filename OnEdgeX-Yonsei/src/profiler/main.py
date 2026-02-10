@@ -31,14 +31,17 @@ CV_MODEL_ALIASES = {
     "vit_b16": "vit_b_16",
     "mobilenet_v3_large": "mobilenet_v3_large",
     "mobilenetv3_large": "mobilenet_v3_large",
+    "mobilenet-v3-large": "mobilenet_v3_large",
 }
 
 LLM_MODEL_ALIASES = {
     "gpt2": "openai-community/gpt2",
+    "openai/gpt2": "openai-community/gpt2",
     "openai-community/gpt2": "openai-community/gpt2",
     "qwen3-0.6b": "Qwen/Qwen3-0.6B",
     "qwen/qwen3-0.6b": "Qwen/Qwen3-0.6B",
     "llama-2-7b": "meta-llama/Llama-2-7b-hf",
+    "llama2-7b": "meta-llama/Llama-2-7b-hf",
     "meta-llama/llama-2-7b-hf": "meta-llama/Llama-2-7b-hf",
     "tinyllama": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
     "tinyllama-1.1b": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
@@ -52,6 +55,7 @@ VOICE_MODEL_ALIASES = {
     "musicgen-large": "facebook/musicgen-large",
     "facebook/musicgen-medium": "facebook/musicgen-medium",
     "musicgen-medium": "facebook/musicgen-medium",
+    "musicgen": "facebook/musicgen-large",
 }
 
 
@@ -103,7 +107,7 @@ def parse_args() -> argparse.Namespace:
         "-seq_len",
         type=int,
         default=1024,
-        help="Sequence length for llm/diffusion/text-to-audio (default: 1024)",
+        help="Sequence length for llm/diffusion/text-to-audio/voice (default: 1024)",
     )
     parser.add_argument(
         "-batch_size",
@@ -117,6 +121,13 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=224,
         help="Image height for cv models (default: 224)",
+    )
+    parser.add_argument(
+        "-img_size", "--image_size",
+        dest="img_size",
+        type=int,
+        default=None,
+        help="Image size for cv models; sets both img_height and img_width",
     )
     parser.add_argument(
         "-img_width", "--image_width",
@@ -180,6 +191,9 @@ def parse_args() -> argparse.Namespace:
         help="For cv models, do not load torchvision pretrained weights.",
     )
     args = parser.parse_args()
+    if args.img_size is not None:
+        args.img_height = args.img_size
+        args.img_width = args.img_size
     if args.model_name is None:
         if args.model_type == "cv":
             args.model_name = "resnet50"
