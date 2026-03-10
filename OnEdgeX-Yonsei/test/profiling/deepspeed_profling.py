@@ -1,7 +1,9 @@
 import torch
 import psutil
 import os
+import inspect
 from transformers import (
+    AutoModel,
     AutoModelForCausalLM,
     AutoTokenizer,
     RwkvForCausalLM,
@@ -10,10 +12,18 @@ from transformers import (
     AutoModelForTextToWaveform,
 )
 from torchvision.models import (
+    convnext_base,
+    ConvNeXt_Base_Weights,
+    densenet121,
+    DenseNet121_Weights,
+    inception_v3,
+    Inception_V3_Weights,
     resnet50,
     ResNet50_Weights,
     resnet101,
     ResNet101_Weights,
+    vgg16,
+    VGG16_Weights,
     efficientnet_b7,
     EfficientNet_B7_Weights,
     vit_b_16,
@@ -21,6 +31,37 @@ from torchvision.models import (
 )
 from deepspeed.profiling.flops_profiler import get_model_profile
 from diffusers import DiffusionPipeline, StableDiffusionPipeline, UNet2DConditionModel
+
+LLM_MODEL_ALIASES = {
+    "gpt2-medium": "gpt2-medium",
+    "llama3.2-3b": "meta-llama/Llama-3.2-3B",
+    "llama-3.2-3b": "meta-llama/Llama-3.2-3B",
+    "llama3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "llama-3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "meta-llama/llama3.2-3b": "meta-llama/Llama-3.2-3B",
+    "meta-llama/llama3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "meta-llama/llama-3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "bert-base": "bert-base-uncased",
+    "bert-base-uncased": "bert-base-uncased",
+}
+
+
+def resolve_llm_model_name(model_name: str) -> str:
+    return LLM_MODEL_ALIASES.get(model_name.strip().lower(), model_name)
+
+
+def _forward_with_optional_use_cache(model, input_ids):
+    actual_model = model.module if isinstance(model, torch.nn.DataParallel) else model
+    supports_use_cache = False
+    try:
+        supports_use_cache = "use_cache" in inspect.signature(actual_model.forward).parameters
+    except (TypeError, ValueError):
+        supports_use_cache = False
+
+    if supports_use_cache:
+        return model(input_ids, use_cache=True)
+    return model(input_ids)
+
 
 def load_lstm(model_name: str, device: str = "cuda", dtype=torch.float32):
     """LSTM 모델 로드 (Tacotron2 + WaveGlow)"""
@@ -59,20 +100,30 @@ def load_text_to_audio(model_name: str, device: str = "cuda", dtype=torch.float1
     return model, processor
 
 def load_llm(model_name: str, device: str = "cpu", dtype=torch.float16):
-    """LLM (CausalLM) 로드"""
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name,
-        torch_dtype=dtype,
-    )
+    """LLM/Encoder 모델 로드"""
+    resolved_model_name = resolve_llm_model_name(model_name)
+    if resolved_model_name != model_name:
+        print(f"[info] Resolved model alias: {model_name} -> {resolved_model_name}")
+
+    try:
+        model = AutoModelForCausalLM.from_pretrained(
+            resolved_model_name,
+            torch_dtype=dtype,
+        )
+    except Exception:
+        model = AutoModel.from_pretrained(
+            resolved_model_name,
+            torch_dtype=dtype,
+        )
     model.eval()
     
     # Qwen/Qwen1.5-MoE-A2.7B-Chat 모델일 때만 GPU 2개 사용
-    if model_name == "Qwen/Qwen1.5-MoE-A2.7B-Chat" and device.startswith("cuda"):
+    if resolved_model_name == "Qwen/Qwen1.5-MoE-A2.7B-Chat" and device.startswith("cuda"):
         if torch.cuda.device_count() >= 2:
             model = torch.nn.DataParallel(model, device_ids=[0, 1])
-            print(f"Using {torch.cuda.device_count()} GPUs for {model_name}")
+            print(f"Using {torch.cuda.device_count()} GPUs for {resolved_model_name}")
         else:
-            print(f"Warning: {model_name} requires 2 GPUs but only {torch.cuda.device_count()} available. Using single GPU.")
+            print(f"Warning: {resolved_model_name} requires 2 GPUs but only {torch.cuda.device_count()} available. Using single GPU.")
             model.to(device)
     else:
         model.to(device)
@@ -81,22 +132,45 @@ def load_llm(model_name: str, device: str = "cpu", dtype=torch.float16):
 
 def load_cv(model_name: str, device: str = "cpu", dtype=torch.float32):
     """CV 분류 모델 로드 (torchvision.models 사용)"""
-    if model_name == "resnet50":
+    model_name_norm = model_name.strip().lower().replace("-", "_")
+    if model_name_norm in ("vit", "vit_base", "vit_b16"):
+        model_name_norm = "vit_b_16"
+    elif model_name_norm == "inceptionv3":
+        model_name_norm = "inception_v3"
+    elif model_name_norm == "convnextbase":
+        model_name_norm = "convnext_base"
+    elif model_name_norm == "densenet_121":
+        model_name_norm = "densenet121"
+
+    if model_name_norm == "resnet50":
         weights = ResNet50_Weights.DEFAULT
         model = resnet50(weights=weights)
-    elif model_name == "resnet101":
+    elif model_name_norm == "resnet101":
         weights = ResNet101_Weights.DEFAULT
         model = resnet101(weights=weights)
-    elif model_name == "efficientnet_b7":
+    elif model_name_norm == "vgg16":
+        weights = VGG16_Weights.DEFAULT
+        model = vgg16(weights=weights)
+    elif model_name_norm == "densenet121":
+        weights = DenseNet121_Weights.DEFAULT
+        model = densenet121(weights=weights)
+    elif model_name_norm == "inception_v3":
+        weights = Inception_V3_Weights.DEFAULT
+        model = inception_v3(weights=weights)
+    elif model_name_norm == "convnext_base":
+        weights = ConvNeXt_Base_Weights.DEFAULT
+        model = convnext_base(weights=weights)
+    elif model_name_norm == "efficientnet_b7":
         weights = EfficientNet_B7_Weights.DEFAULT
         model = efficientnet_b7(weights=weights)
-    elif model_name == "vit_b_16":
+    elif model_name_norm == "vit_b_16":
         weights = ViT_B_16_Weights.DEFAULT
         model = vit_b_16(weights=weights)
     else:
         raise ValueError(
             f"Unknown model: {model_name}. "
-            f"Supported models: 'resnet50', 'resnet101', 'efficientnet_b7', 'vit_b_16'"
+            f"Supported models: 'vgg16', 'resnet50', 'resnet101', 'densenet121', "
+            f"'inception_v3', 'convnext_base', 'efficientnet_b7', 'vit' (or 'vit_b_16')"
         )
     
     model.eval()
@@ -203,7 +277,7 @@ def profile_prefill(
         torch.cuda.synchronize()
         
         with torch.no_grad():
-            _ = model(input_ids, use_cache=True)
+            _ = _forward_with_optional_use_cache(model, input_ids)
         
         torch.cuda.synchronize()
         if isinstance(model, torch.nn.DataParallel):
@@ -219,7 +293,7 @@ def profile_prefill(
         baseline_memory_bytes = process.memory_info().rss
         
         with torch.no_grad():
-            _ = model(input_ids, use_cache=True)
+            _ = _forward_with_optional_use_cache(model, input_ids)
         
         gc.collect()
         peak_memory_bytes = process.memory_info().rss
@@ -1275,9 +1349,102 @@ def profile_diffusion_forward(
     }
 
 
+def _to_float(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        s = value.strip().upper().replace(",", "")
+        if not s:
+            return None
+
+        try:
+            return float(s)
+        except ValueError:
+            pass
+
+        if s.endswith("FLOPS"):
+            s = s[:-5].strip()
+        elif s.endswith("FLOP"):
+            s = s[:-4].strip()
+
+        parts = s.split()
+        if len(parts) == 2:
+            num_part, unit_part = parts[0], parts[1]
+        else:
+            idx = len(s) - 1
+            while idx >= 0 and s[idx].isalpha():
+                idx -= 1
+            num_part = s[: idx + 1].strip()
+            unit_part = s[idx + 1 :].strip()
+
+        try:
+            base_value = float(num_part)
+        except ValueError:
+            return None
+
+        if unit_part.endswith("F"):
+            unit_part = unit_part[:-1]
+
+        unit_scale = {
+            "": 1.0,
+            "K": 1e3,
+            "M": 1e6,
+            "G": 1e9,
+            "T": 1e12,
+            "P": 1e15,
+        }
+        scale = unit_scale.get(unit_part)
+        if scale is not None:
+            return base_value * scale
+        return None
+    return None
+
+
+def _format_memory_auto_from_gb(memory_gb: float) -> str:
+    memory_mb = memory_gb * 1024.0
+    if memory_mb >= 1000.0:
+        return f"{memory_gb:.2f} GB"
+    return f"{memory_mb:.2f} MB"
+
+
+def _format_flops_auto(flops_value: float) -> str:
+    gflops = flops_value / 1e9
+    if gflops >= 1000.0:
+        tflops = gflops / 1000.0
+        if tflops >= 1000.0:
+            return f"{tflops / 1000.0:.2f} PFLOPs"
+        return f"{tflops:.2f} TFLOPs"
+    return f"{gflops:.2f} GFLOPs"
+
+
+def print_compact_result(
+    model_type: str,
+    model_name: str,
+    input_desc: str,
+    batch_size: int,
+    peak_memory_gb,
+    flops,
+):
+    print(f"Model: type={model_type}, name={model_name}, input={input_desc}, batch={batch_size}")
+
+    flops_value = _to_float(flops)
+    if flops_value is not None:
+        flops_text = _format_flops_auto(flops_value)
+    else:
+        flops_text = str(flops)
+
+    if peak_memory_gb is None:
+        print(f"FLOPs: {flops_text}")
+        return
+
+    memory_text = _format_memory_auto_from_gb(peak_memory_gb)
+
+    print(f"Memory: {memory_text}, FLOPs: {flops_text}")
+
+
 def main():
     # TASK 설정: "llm", "cv", 또는 "diffusion"
-    TASK = "text-to-audio"  # "cv" 로 바꾸면 CV 모델 프로파일링, "diffusion"으로 변경 시 Stable Diffusion 프로파일링
+    TASK = "llm"  # "cv" 로 바꾸면 CV 모델 프로파일링, "diffusion"으로 변경 시 Stable Diffusion 프로파일링
 
     if TASK == "llm":
         # model_name = "Qwen/Qwen3-0.6B"
@@ -1301,15 +1468,15 @@ def main():
 
 
         print("\n================ Summary =================")
+        print("deepspeed profiler")
         for r in [prefill_result]:
-            # flops와 macs가 숫자인지 문자열인지 확인
-            flops_str = f"{float(r['flops']):.2e}" if isinstance(r['flops'], (int, float)) else str(r['flops'])
-            macs_str = f"{float(r['macs']):.2e}" if isinstance(r['macs'], (int, float)) else str(r['macs'])
-            memory_str = f" | Peak Memory={r['peak_memory_gb']:.2f} GB" if r['peak_memory_gb'] is not None else ""
-            print(
-                f"FLOPs={flops_str}FLOPs | "
-                f"MACs={macs_str}"
-                f"{memory_str}"
+            print_compact_result(
+                model_type="llm",
+                model_name=model_name,
+                input_desc=f"seq_len={r['seq_len']}",
+                batch_size=r["batch_size"],
+                peak_memory_gb=r.get("peak_memory_gb"),
+                flops=r.get("flops"),
             )
 
     elif TASK == "cv":
@@ -1347,23 +1514,15 @@ def main():
             results.append(cv_result)
 
         print("\n================ CV Summary =================")
-        print(f"Model: {model_name}")
-        print(f"Device: {device}, Dtype: {dtype}")
-        if device.startswith("cpu"):
-            print("Note: Memory measurement is only available for CUDA device.")
-        print("-" * 80)
+        print("deepspeed profiler")
         for r in results:
-            # flops와 macs가 숫자인지 문자열인지 확인
-            flops_str = f"{float(r['flops']):.2e}" if isinstance(r['flops'], (int, float)) else str(r['flops'])
-            macs_str = f"{float(r['macs']):.2e}" if isinstance(r['macs'], (int, float)) else str(r['macs'])
-            memory_str = f" | Peak Memory={r['peak_memory_gb']:.2f} GB" if r['peak_memory_gb'] is not None else ""
-            print(
-                f"[{r['stage']}] "
-                f"img_size={r['img_size']} "
-                f"batch_size={r['batch_size']} | "
-                f"FLOPs={flops_str}FLOPs | "
-                f"MACs={macs_str}"
-                f"{memory_str}"
+            print_compact_result(
+                model_type="cv",
+                model_name=model_name,
+                input_desc=f"{r['img_size']}x{r['img_size']}",
+                batch_size=r["batch_size"],
+                peak_memory_gb=r.get("peak_memory_gb"),
+                flops=r.get("flops"),
             )
     
     elif TASK == "diffusion":
@@ -1436,6 +1595,7 @@ def main():
         results.append(vae_result)
         
         print("\n================ Diffusion Summary =================")
+        print("deepspeed profiler")
         print(f"Model: {model_name}")
         print(f"Device: {device}, Dtype: {dtype}")
         print(f"GPUs Used: {num_gpus} (single GPU mode)")
@@ -1558,6 +1718,7 @@ def main():
         
         # 전체 요약
         print("\n================ Total Summary =================")
+        print("deepspeed profiler")
         total_flops = sum(float(r['flops']) if isinstance(r['flops'], (int, float)) else 0 for r in results)
         total_macs = sum(float(r['macs']) if isinstance(r['macs'], (int, float)) else 0 for r in results)
         total_peak_mem = sum(r['peak_memory_gb'] for r in results if r['peak_memory_gb'] is not None)
@@ -1588,23 +1749,14 @@ def main():
         )
 
         print("\n================ Text-to-Audio Summary =================")
-        print(f"Model: {model_name}")
-        print(f"Device: {device}, Dtype: {dtype}")
-        print("Note: MusicGen uses Transformer encoder-decoder architecture for text-to-audio generation")
-        if device.startswith("cpu"):
-            print("Note: Memory measurement is only available for CUDA device.")
-        print("-" * 80)
-        # flops와 macs가 숫자인지 문자열인지 확인
-        flops_str = f"{float(result['flops']):.2e}" if isinstance(result['flops'], (int, float)) else str(result['flops'])
-        macs_str = f"{float(result['macs']):.2e}" if isinstance(result['macs'], (int, float)) else str(result['macs'])
-        memory_str = f" | Peak Memory={result['peak_memory_gb']:.2f} GB" if result['peak_memory_gb'] is not None else ""
-        print(
-            f"[{result['stage']}] "
-            f"text_seq_len={result['text_seq_len']} "
-            f"batch_size={result['batch_size']} | "
-            f"FLOPs={flops_str}FLOPs | "
-            f"MACs={macs_str}"
-            f"{memory_str}"
+        print("deepspeed profiler")
+        print_compact_result(
+            model_type="text-to-audio",
+            model_name=model_name,
+            input_desc=f"text_seq_len={result['text_seq_len']}",
+            batch_size=result["batch_size"],
+            peak_memory_gb=result.get("peak_memory_gb"),
+            flops=result.get("flops"),
         )
 
     # 미완성
@@ -1632,35 +1784,25 @@ def main():
         )
 
         print("\n================ RNN Summary =================")
-        print(f"Model: {model_name}")
-        print(f"Device: {device}, Dtype: {dtype}")
-        print("Note: RNN uses linear complexity O(L) with state-based processing")
-        if device.startswith("cpu"):
-            print("Note: Memory measurement is only available for CUDA device.")
-        print("-" * 80)
+        print("deepspeed profiler")
         for r in [rnn_forward_result, rnn_single_step_result]:
-            # flops와 macs가 숫자인지 문자열인지 확인
-            flops_str = f"{float(r['flops']):.2e}" if isinstance(r['flops'], (int, float)) else str(r['flops'])
-            macs_str = f"{float(r['macs']):.2e}" if isinstance(r['macs'], (int, float)) else str(r['macs'])
-            memory_str = f" | Peak Memory={r['peak_memory_gb']:.2f} GB" if r['peak_memory_gb'] is not None else ""
-
             if r['stage'] == "rnn_forward":
-                print(
-                    f"[{r['stage']}] "
-                    f"seq_len={r['seq_len']} "
-                    f"batch_size={r['batch_size']} | "
-                    f"FLOPs={flops_str}FLOPs | "
-                    f"MACs={macs_str}"
-                    f"{memory_str}"
+                print_compact_result(
+                    model_type="rnn",
+                    model_name=model_name,
+                    input_desc=f"seq_len={r['seq_len']}",
+                    batch_size=r["batch_size"],
+                    peak_memory_gb=r.get("peak_memory_gb"),
+                    flops=r.get("flops"),
                 )
             elif r['stage'] == "rnn_single_step":
-                print(
-                    f"[{r['stage']}] "
-                    f"past_seq_len={r['past_seq_len']} "
-                    f"batch_size={r['batch_size']} | "
-                    f"FLOPs={flops_str}FLOPs | "
-                    f"MACs={macs_str}"
-                    f"{memory_str}"
+                print_compact_result(
+                    model_type="rnn",
+                    model_name=model_name,
+                    input_desc=f"past_seq_len={r['past_seq_len']}",
+                    batch_size=r["batch_size"],
+                    peak_memory_gb=r.get("peak_memory_gb"),
+                    flops=r.get("flops"),
                 )
 
     # 미완성
@@ -1681,6 +1823,7 @@ def main():
         )
 
         print("\n================ LSTM Summary =================")
+        print("deepspeed profiler")
         print(f"Model: {model_name}")
         print(f"Device: {device}, Dtype: {dtype}")
         print("Note: LSTM-based seq2seq model (Tacotron2) + Flow-based vocoder (WaveGlow)")

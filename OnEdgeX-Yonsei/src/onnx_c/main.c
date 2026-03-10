@@ -52,6 +52,9 @@ typedef struct {
     double kv_cache_gb;
     double state_memory_mb;
     double total_memory_gb;
+    double estimated_total_memory_gb;
+    double runtime_peak_memory_gb;
+    int has_runtime_peak_memory;
 
     int has_flops;
     double flops_gflops;
@@ -430,6 +433,11 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
             result->state_memory_mb = atof(value);
         } else if (strcmp(key, "TOTAL_MEMORY_GB") == 0) {
             result->total_memory_gb = atof(value);
+        } else if (strcmp(key, "ESTIMATED_TOTAL_MEMORY_GB") == 0) {
+            result->estimated_total_memory_gb = atof(value);
+        } else if (strcmp(key, "RUNTIME_PEAK_MEMORY_GB") == 0) {
+            result->runtime_peak_memory_gb = atof(value);
+            result->has_runtime_peak_memory = 1;
         } else if (strcmp(key, "FLOPS_GFLOPS") == 0) {
             result->has_flops = 1;
             result->flops_gflops = atof(value);
@@ -456,18 +464,65 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
     return 0;
 }
 
+static void print_model_header(const Args *args) {
+    printf("Model: type=%s, name=%s", args->model_type, args->model_name);
+
+    if (strcmp(args->model_type, "cv") == 0) {
+        printf(", input=%dx%d, batch=%d", args->img_height, args->img_width, args->batch_size);
+    } else if (strcmp(args->model_type, "diffusion") == 0) {
+        printf(", image=%dx%d, latent=%dx%d, text_seq_len=%d, steps=%d, batch=%d",
+               args->img_height,
+               args->img_width,
+               args->latent_height,
+               args->latent_width,
+               args->seq_len,
+               args->num_inference_steps,
+               args->batch_size);
+        if (args->sd_components) {
+            printf(", mode=sd_components");
+        }
+    } else if (strcmp(args->model_type, "rnn") == 0 || strcmp(args->model_type, "lstm") == 0) {
+        printf(", seq_len=%d, hidden_size=%d, batch=%d", args->seq_len, args->hidden_size, args->batch_size);
+    } else {
+        printf(", seq_len=%d, batch=%d", args->seq_len, args->batch_size);
+    }
+
+    printf("\n");
+}
+
+static void format_memory_auto_from_mb(double memory_mb, char *out, size_t out_sz) {
+    if (memory_mb >= 1000.0) {
+        snprintf(out, out_sz, "%.2f GB", memory_mb / 1024.0);
+    } else {
+        snprintf(out, out_sz, "%.2f MB", memory_mb);
+    }
+}
+
+static void format_flops_auto_from_gflops(double flops_gflops, char *out, size_t out_sz) {
+    if (flops_gflops >= 1000.0) {
+        double tflops = flops_gflops / 1000.0;
+        if (tflops >= 1000.0) {
+            snprintf(out, out_sz, "%.2f PFLOPs", tflops / 1000.0);
+        } else {
+            snprintf(out, out_sz, "%.2f TFLOPs", tflops);
+        }
+    } else {
+        snprintf(out, out_sz, "%.2f GFLOPs", flops_gflops);
+    }
+}
+
 static int print_and_recommend_sd_components(const Args *args, const AnalysisResult *result) {
     HwRequest req;
     HwRecommendation rec;
+    char memory_text[64];
+    char flops_text[64];
 
-    printf("Memory:\n");
-    printf("  weight: %.2f MB\n", result->weight_memory_mb);
-    printf("  activation: %.2f MB\n", result->activation_memory_mb);
-    printf("  total: %.2f MB\n", result->total_memory_mb);
-
+    format_memory_auto_from_mb(result->total_memory_mb, memory_text, sizeof(memory_text));
     if (!args->skip_flops && result->has_flops) {
-        printf("FLOPs:\n");
-        printf("  flops: %.2f GFLOPs\n", result->flops_gflops);
+        format_flops_auto_from_gflops(result->flops_gflops, flops_text, sizeof(flops_text));
+        printf("Memory: %s, FLOPs: %s\n", memory_text, flops_text);
+    } else {
+        printf("Memory: %s\n", memory_text);
     }
 
     if (!args->skip_flops && result->has_flops && result->flops_gflops > 0.0) {
@@ -493,45 +548,28 @@ static int print_and_recommend_single(const Args *args, const AnalysisResult *re
     double weight_bytes = 0.0;
     double activation_bytes = 0.0;
     double kv_cache_bytes = 0.0;
+    double total_memory_mb = 0.0;
+    char memory_text[64];
+    char flops_text[64];
+    int has_flops = !args->skip_flops && result->has_flops;
+    int use_mb_total = (strcmp(args->model_type, "cv") == 0 || strcmp(args->model_type, "diffusion") == 0);
 
-    printf("Memory:\n");
-    if (strcmp(args->model_type, "cv") == 0) {
-        printf("  weight: %.2f MB\n", result->weight_memory_mb);
-        printf("  input: %.2f MB\n", result->input_memory_mb);
-        printf("  output: %.2f MB\n", result->output_memory_mb);
-        printf("  activation: %.2f MB\n", result->activation_buffer_mb);
-        printf("  total: %.2f MB\n", result->total_memory_mb);
-    } else if (strcmp(args->model_type, "diffusion") == 0) {
-        printf("  weight: %.2f MB\n", result->weight_memory_mb);
-        printf("  input: %.2f MB\n", result->input_memory_mb);
-        printf("  output: %.2f MB\n", result->output_memory_mb);
-        printf("  activation: %.2f MB\n", result->activation_buffer_mb);
-        printf("  total: %.2f MB\n", result->total_memory_mb);
-    } else if (strcmp(args->model_type, "rnn") == 0) {
-        printf("  weight: %.2f GB\n", result->weight_memory_gb);
-        printf("  state: %.2f MB\n", result->state_memory_mb);
-        printf("  input: %.2f MB\n", result->input_memory_mb);
-        printf("  output: %.2f MB\n", result->output_memory_mb);
-        printf("  total: %.2f GB\n", result->total_memory_gb);
-    } else if (strcmp(args->model_type, "text-to-audio") == 0) {
-        printf("  weight: %.2f GB\n", result->weight_memory_gb);
-        printf("  input: %.2f MB\n", result->input_memory_mb);
-        printf("  output: %.2f MB\n", result->output_memory_mb);
-        printf("  total: %.2f GB\n", result->total_memory_gb);
+    if (use_mb_total) {
+        total_memory_mb = result->total_memory_mb;
+    } else if (strcmp(args->model_type, "llm") == 0 && result->has_runtime_peak_memory) {
+        total_memory_mb = result->runtime_peak_memory_gb * 1024.0;
     } else {
-        printf("  weight: %.2f GB\n", result->weight_memory_gb);
-        printf("  kv cache: %.2f GB\n", result->kv_cache_gb);
-        printf("  input: %.2f MB\n", result->input_memory_mb);
-        printf("  output: %.2f MB\n", result->output_memory_mb);
-        printf("  total: %.2f GB\n", result->total_memory_gb);
+        total_memory_mb = result->total_memory_gb * 1024.0;
     }
+    format_memory_auto_from_mb(total_memory_mb, memory_text, sizeof(memory_text));
 
-    if (args->skip_flops || !result->has_flops) {
+    if (has_flops) {
+        format_flops_auto_from_gflops(result->flops_gflops, flops_text, sizeof(flops_text));
+        printf("Memory: %s, FLOPs: %s\n", memory_text, flops_text);
+    } else {
+        printf("Memory: %s\n", memory_text);
         return 0;
     }
-
-    printf("FLOPs:\n");
-    printf("  flops: %.2f GFLOPs\n", result->flops_gflops);
 
     if (strcmp(args->model_type, "cv") == 0) {
         weight_bytes = result->weight_memory_mb * 1024.0 * 1024.0;
@@ -568,8 +606,8 @@ static int print_and_recommend_single(const Args *args, const AnalysisResult *re
                       : args->img_height;
 
     recommend_hardware_c(&req, &rec);
-    printf("HW Recommendation:\n");
-    printf("  %s\n", rec.message);
+    // printf("HW Recommendation:\n");
+    // printf("  %s\n", rec.message);
 
     return 0;
 }
@@ -589,6 +627,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Error: %s\n", result.error);
         return 1;
     }
+
+    printf("edge ai profiler\n");
+    print_model_header(&args);
 
     if (strcmp(args.model_type, "diffusion") == 0 && args.sd_components) {
         return print_and_recommend_sd_components(&args, &result);

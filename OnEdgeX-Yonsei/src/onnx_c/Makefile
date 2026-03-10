@@ -2,7 +2,7 @@ CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -std=c11
 LDFLAGS ?= -lm
 
-TARGET := onnx_main_c
+TARGET := profiler
 SRCS := main.c hw_recommend.c
 
 .PHONY: all clean

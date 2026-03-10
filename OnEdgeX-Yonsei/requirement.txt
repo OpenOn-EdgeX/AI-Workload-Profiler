@@ -5,3 +5,9 @@ pandas
 diffusers
 fastapi
 uvicorn
+onnx
+onnxruntime
+onnxscript
+deepspeed
+pip install optimum[onnx]
+accelerate

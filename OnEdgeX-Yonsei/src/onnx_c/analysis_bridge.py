@@ -8,12 +8,122 @@ Bridge script:
 from __future__ import annotations
 
 import argparse
+import gc
+import inspect
+import os
 import sys
 from pathlib import Path
+
+import psutil
+
+
+LLM_MODEL_ALIASES = {
+    "gpt2-medium": "gpt2-medium",
+    "llama3.2-3b": "meta-llama/Llama-3.2-3B",
+    "llama-3.2-3b": "meta-llama/Llama-3.2-3B",
+    "llama3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "llama-3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "meta-llama/llama3.2-3b": "meta-llama/Llama-3.2-3B",
+    "meta-llama/llama3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "meta-llama/llama-3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+    "bert-base": "bert-base-uncased",
+    "bert-base-uncased": "bert-base-uncased",
+}
 
 
 def emit(key: str, value) -> None:
     print(f"{key}={value}")
+
+
+def resolve_llm_model_name(model_name: str) -> str:
+    return LLM_MODEL_ALIASES.get(model_name.strip().lower(), model_name)
+
+
+def _dtype_to_torch(dtype_hint: str, device: str):
+    import torch
+
+    key = (dtype_hint or "auto").lower()
+    if key == "fp16":
+        return torch.float16
+    if key == "bf16":
+        return torch.bfloat16
+    if key == "fp32":
+        return torch.float32
+    if device.startswith("cuda"):
+        return torch.float16
+    return torch.float32
+
+
+def _forward_with_optional_use_cache(model, input_ids):
+    supports_use_cache = False
+    try:
+        supports_use_cache = "use_cache" in inspect.signature(model.forward).parameters
+    except (TypeError, ValueError):
+        supports_use_cache = False
+
+    if supports_use_cache:
+        return model(input_ids, use_cache=True)
+    return model(input_ids)
+
+
+def measure_llm_peak_memory_gb(model_name: str, seq_len: int, batch_size: int, dtype_hint: str):
+    import torch
+    from transformers import AutoModel, AutoModelForCausalLM
+
+    resolved_model_name = resolve_llm_model_name(model_name)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = _dtype_to_torch(dtype_hint=dtype_hint, device=device)
+
+    try:
+        model = AutoModelForCausalLM.from_pretrained(
+            resolved_model_name,
+            torch_dtype=dtype,
+        )
+    except Exception:
+        model = AutoModel.from_pretrained(
+            resolved_model_name,
+            torch_dtype=dtype,
+        )
+    model.eval()
+    model.to(device)
+
+    vocab_size = getattr(getattr(model, "config", None), "vocab_size", None)
+    if not isinstance(vocab_size, int) or vocab_size <= 0:
+        vocab_size = 50257
+
+    input_ids = torch.randint(
+        low=0,
+        high=vocab_size,
+        size=(batch_size, seq_len),
+        device=device,
+        dtype=torch.long,
+    )
+
+    process = psutil.Process(os.getpid())
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+        with torch.no_grad():
+            _forward_with_optional_use_cache(model, input_ids)
+        torch.cuda.synchronize()
+        peak_memory_bytes = torch.cuda.max_memory_allocated()
+    else:
+        gc.collect()
+        baseline_memory_bytes = process.memory_info().rss
+        with torch.no_grad():
+            _forward_with_optional_use_cache(model, input_ids)
+        gc.collect()
+        peak_memory_bytes = process.memory_info().rss - baseline_memory_bytes
+        if peak_memory_bytes < 0:
+            peak_memory_bytes = 0
+
+    del input_ids
+    del model
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+
+    return peak_memory_bytes / (1024 ** 3)
 
 
 def main() -> int:
@@ -122,11 +232,28 @@ def main() -> int:
             emit("OUTPUT_MEMORY_MB", result.get("output_memory_mb", 0.0))
             emit("TOTAL_MEMORY_GB", result.get("total_memory_gb", 0.0))
         else:
+            runtime_peak_gb = None
+            if args.model_type == "llm":
+                try:
+                    runtime_peak_gb = measure_llm_peak_memory_gb(
+                        model_name=args.model_name,
+                        seq_len=args.seq_len,
+                        batch_size=args.batch_size,
+                        dtype_hint=args.dtype,
+                    )
+                except Exception as exc:
+                    emit("WARNING", f"Runtime peak measurement failed: {str(exc).replace(chr(10), ' ')}")
+
             emit("WEIGHT_MEMORY_GB", result.get("weight_memory_gb", 0.0))
             emit("KV_CACHE_GB", result.get("kv_cache_gb", 0.0))
             emit("INPUT_MEMORY_MB", result.get("input_memory_mb", 0.0))
             emit("OUTPUT_MEMORY_MB", result.get("output_memory_mb", 0.0))
-            emit("TOTAL_MEMORY_GB", result.get("total_memory_gb", 0.0))
+            emit("ESTIMATED_TOTAL_MEMORY_GB", result.get("total_memory_gb", 0.0))
+            if runtime_peak_gb is not None:
+                emit("RUNTIME_PEAK_MEMORY_GB", runtime_peak_gb)
+                emit("TOTAL_MEMORY_GB", runtime_peak_gb)
+            else:
+                emit("TOTAL_MEMORY_GB", result.get("total_memory_gb", 0.0))
 
         if not args.skip_flops:
             emit("FLOPS_GFLOPS", result.get("flops", 0.0))
