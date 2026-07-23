@@ -1,0 +1,679 @@
+#!/usr/bin/env python3
+"""gpuperf — perf-style sampling profiler for the GPU timeline.
+
+Records every kernel/memcpy executed on the GPU together with the CPU callchain
+that launched it (via the libgpuperf.so LD_PRELOAD tracer), then projects the
+GPU timeline into periodic samples exactly like `perf record -c <period>` does
+for CPU time. Each sample's stack is:
+
+    main -> ... -> user_code() -> cudaLaunchKernel -> [GPU] my_kernel
+
+Usage:
+    gpuperf record [-o gperf.data] -- <cmd> [args...]
+    gpuperf report [-i gperf.data] [-c PERIOD_NS] [--min-pct P] [--idle]
+    gpuperf script [-i gperf.data] [-c PERIOD_NS] [--limit N]
+    gpuperf folded [-i gperf.data] [-o out.folded] [--idle]
+    gpuperf flamegraph [-i gperf.data] [-o gpu_flame.svg] [--idle]
+"""
+
+import argparse
+import glob
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from collections import defaultdict
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PRELOAD_LIB = os.path.join(REPO, "lib", "libgpuperf.so")
+DEFAULT_PERIOD = 1_000_000  # 1ms of GPU time per sample, like -c 1000000 w/ task-clock
+
+# modules whose frames are profiler/driver plumbing, not user callchain
+SKIP_MODULES = ("libgpuperf", "libcupti", "libcuda.so", "libcudart", "libnvperf")
+
+KIND_NAMES = {0: "kernel", 1: "memcpy", 2: "memset"}
+
+
+# ---------------------------------------------------------------- data loading
+
+class Profile:
+    def __init__(self):
+        self.records = []   # dicts: c,k,n,d,s,b,e,z + 'names'/'stacks' resolved refs
+        self.stacks = []    # stackId -> list of frame dicts (innermost first)
+        self.names = []     # nameId -> str
+        self.corr = {}      # (pid, corrId) -> (stackId, apiNameId)
+        self.metas = []
+
+
+def load(indir):
+    prof = Profile()
+    metas = sorted(glob.glob(os.path.join(indir, "*.meta.json")))
+    if not metas:
+        sys.exit(f"gpuperf: no *.meta.json in {indir!r} — did the traced program "
+                 f"run any CUDA work? (run `gpuperf record -- <cmd>` first)")
+    for metapath in metas:
+        pid = os.path.basename(metapath).split(".")[0]
+        prefix = os.path.join(indir, pid + ".")
+        if not all(os.path.exists(prefix + s)
+                   for s in ("names.jsonl", "stacks.jsonl", "corr2stack.txt",
+                             "records.jsonl")):
+            print(f"gpuperf: skipping incomplete data for pid {pid}", file=sys.stderr)
+            continue
+        with open(metapath) as f:
+            prof.metas.append(json.load(f))
+
+        name_off = len(prof.names)
+        with open(prefix + "names.jsonl") as f:
+            for line in f:
+                prof.names.append(json.loads(line)["name"])
+
+        stack_off = len(prof.stacks)
+        with open(prefix + "stacks.jsonl") as f:
+            for line in f:
+                prof.stacks.append(json.loads(line)["frames"])
+
+        with open(prefix + "corr2stack.txt") as f:
+            for line in f:
+                parts = line.split()
+                c, s, a = parts[0], parts[1], parts[2]
+                # launch timestamp column exists in traces from newer tracers
+                ts = int(parts[3]) if len(parts) > 3 else None
+                prof.corr[(pid, int(c))] = (int(s) + stack_off, int(a) + name_off, ts)
+
+        with open(prefix + "records.jsonl") as f:
+            for line in f:
+                r = json.loads(line)
+                r["pid"] = pid
+                r["n"] += name_off
+                prof.records.append(r)
+    prof.records.sort(key=lambda r: r["b"])
+    return prof
+
+
+# --------------------------------------------------------------- symbolization
+
+def elf_is_dyn(path, _cache={}):
+    if path not in _cache:
+        try:
+            with open(path, "rb") as f:
+                hdr = f.read(18)
+            _cache[path] = (len(hdr) == 18 and hdr[:4] == b"\x7fELF"
+                            and struct.unpack("<H", hdr[16:18])[0] == 3)  # ET_DYN
+        except OSError:
+            _cache[path] = True
+    return _cache[path]
+
+
+def symbolize(prof):
+    """Fill frame['sym'] (addr2line fallback) and frame['loc'] (file:line)."""
+    if not shutil.which("addr2line"):
+        return
+    want = defaultdict(set)  # mod -> set of lookup addrs
+    for frames in prof.stacks:
+        for fr in frames:
+            mod = fr.get("mod")
+            if not mod or not os.path.exists(mod):
+                continue
+            # frames hold return addresses; look up addr-1 to land in the call.
+            # Query even sym-resolved frames: dladdr gives no file:line.
+            addr = int(fr["off"] if elf_is_dyn(mod) else fr["ip"], 16) - 1
+            want[mod].add(addr)
+    resolved = {}
+    for mod, addrs in want.items():
+        addrs = sorted(addrs)
+        try:
+            out = subprocess.run(
+                ["addr2line", "-f", "-C", "-e", mod] + [hex(a) for a in addrs],
+                capture_output=True, text=True, timeout=120).stdout.splitlines()
+        except Exception:
+            continue
+        for a, i in zip(addrs, range(0, len(out), 2)):
+            func = out[i].strip()
+            loc = out[i + 1].strip() if i + 1 < len(out) else "??"
+            path, _, lineno = loc.rpartition(":")
+            if not path or path.startswith("??") or lineno in ("?", "0", ""):
+                loc = None
+            else:  # /path/to/file.cu:42 -> file.cu:42
+                loc = f"{os.path.basename(path)}:{lineno}"
+            resolved[(mod, a)] = (func if func and func != "??" else None, loc)
+    for frames in prof.stacks:
+        for fr in frames:
+            mod = fr.get("mod")
+            if not mod:
+                continue
+            addr = int(fr["off"] if elf_is_dyn(mod) else fr["ip"], 16) - 1
+            func, loc = resolved.get((mod, addr), (None, None))
+            if func and not fr.get("sym"):
+                fr["sym"] = func
+            if loc:
+                fr["loc"] = loc
+
+
+def frame_label(fr, show_loc=False):
+    if fr.get("sym"):
+        label = fr["sym"]
+    else:
+        mod = os.path.basename(fr.get("mod") or "") or "?"
+        label = f"{mod}+{fr.get('off', '?')}"
+    if show_loc and fr.get("loc"):
+        label += f"  ({fr['loc']})"
+    return label
+
+
+def build_stack(prof, rec, full_names=False, show_loc=False):
+    """Return root->leaf list of frame labels for one GPU record."""
+    key = (rec["pid"], rec["c"])
+    leaf = prof.names[rec["n"]]
+    if not full_names and len(leaf) > 120:
+        leaf = leaf[:117] + "..."
+    leaf = "[GPU] " + leaf
+    if key not in prof.corr:
+        return ["[unknown launch site]", leaf]
+    stack_id, api_id, _ = prof.corr[key]
+    frames = prof.stacks[stack_id]
+    py_frames = [fr for fr in frames if fr.get("python")]
+    native_frames = [fr for fr in frames if not fr.get("python") and
+                     not any(m in os.path.basename(fr.get("mod") or "")
+                             for m in SKIP_MODULES)]
+    labels = [frame_label(fr, show_loc) for fr in reversed(native_frames)]
+    py_labels = [frame_label(fr, show_loc) for fr in reversed(py_frames)]
+    if py_labels:
+        # The native unwind contains CPython's evaluator but cannot describe
+        # interpreted frames. Insert the Python chain at the transition from
+        # the evaluator to the native PyTorch operator implementation.
+        insert_at = 0
+        for i, label in enumerate(labels):
+            if ("PyEval_EvalFrame" in label or "_PyFunction_Vectorcall" in label or
+                    "PyEval_EvalCode" in label):
+                insert_at = i + 1
+        labels[insert_at:insert_at] = py_labels
+    return labels + [prof.names[api_id], leaf]
+
+
+# ------------------------------------------------------------------- timeline
+
+def device_windows(prof):
+    """dev -> (wall_window_ns, busy_union_ns) from merged record intervals."""
+    per_dev = defaultdict(list)
+    for r in prof.records:
+        per_dev[r["d"]].append((r["b"], r["e"]))
+    out = {}
+    for dev, iv in per_dev.items():
+        iv.sort()
+        busy, cur_b, cur_e = 0, iv[0][0], iv[0][1]
+        for b, e in iv[1:]:
+            if b <= cur_e:
+                cur_e = max(cur_e, e)
+            else:
+                busy += cur_e - cur_b
+                cur_b, cur_e = b, e
+        busy += cur_e - cur_b
+        out[dev] = (iv[-1][1] - iv[0][0], busy)
+    return out
+
+
+def weighted_samples(prof, period, idle=False, full_names=False, show_loc=False):
+    """Yield (stack_tuple, weight, dur_ns) per GPU record; weight = dur/period."""
+    for r in prof.records:
+        dur = r["e"] - r["b"]
+        if dur <= 0:
+            continue
+        yield tuple(build_stack(prof, r, full_names, show_loc)), dur / period, dur
+    if idle:
+        for dev, (wall, busy) in device_windows(prof).items():
+            gap = wall - busy
+            if gap > 0:
+                yield (f"[GPU {dev} idle]",), gap / period, gap
+
+
+# --------------------------------------------------------- what-if (COZ-style)
+
+def launch_ts_of(prof, rec):
+    ent = prof.corr.get((rec["pid"], rec["c"]))
+    return ent[2] if ent else None
+
+
+def replay(prof, scale_fn):
+    """Reschedule the recorded timeline with per-record duration scaling.
+
+    Constraint model per (pid, device, stream), records in FIFO order:
+      new_start = max(prev_new_end, launch_ts) + delta
+    where delta is the record's original unexplained delay
+      delta = orig_start - max(prev_orig_end, launch_ts)
+    i.e. queue-bound records follow the (possibly shortened) stream chain,
+    launch-bound records stay pinned to their CPU launch time, and residual
+    delays (launch latency, sync waits) are preserved as-is. With scale=1 this
+    reproduces the measured timeline exactly. Cross-stream event dependencies
+    are not modeled. Returns the replayed makespan in ns.
+    """
+    streams = defaultdict(list)
+    for r in prof.records:
+        streams[(r["pid"], r["d"], r["s"])].append(r)
+    orig_min = min(r["b"] for r in prof.records)
+    span_end = 0
+    for rs in streams.values():
+        rs.sort(key=lambda r: r["b"])
+        prev_orig = prev_new = None
+        for r in rs:
+            dur = (r["e"] - r["b"]) * scale_fn(r)
+            lts = launch_ts_of(prof, r)
+            bounds = [x for x in (prev_orig, lts) if x is not None]
+            ob = max(bounds) if bounds else r["b"]
+            delta = max(0, r["b"] - ob)
+            nbounds = [x for x in (prev_new, lts) if x is not None]
+            nb = max(nbounds) if nbounds else r["b"]
+            ns = nb + delta
+            ne = ns + dur
+            prev_orig, prev_new = r["e"], ne
+            span_end = max(span_end, ne)
+    return span_end - orig_min
+
+
+def whatif_targets(prof):
+    """Enumerate (label, match_fn, gpu_ns) for kernels, streams and GPUs."""
+    by_name, by_stream, by_gpu = (defaultdict(int) for _ in range(3))
+    for r in prof.records:
+        dur = r["e"] - r["b"]
+        by_name[r["n"]] += dur
+        by_stream[(r["d"], r["s"])] += dur
+        by_gpu[r["d"]] += dur
+    out = []
+    for nid, ns in by_name.items():
+        out.append(("kernel: " + prof.names[nid],
+                    lambda r, nid=nid: r["n"] == nid, ns, "kernel"))
+    for (d, s), ns in by_stream.items():
+        out.append((f"stream: dev{d} stream{s}",
+                    lambda r, d=d, s=s: r["d"] == d and r["s"] == s, ns, "stream"))
+    for d, ns in by_gpu.items():
+        out.append((f"gpu: dev{d}", lambda r, d=d: r["d"] == d, ns, "gpu"))
+    return out
+
+
+def parse_target(prof, spec):
+    kind, _, rest = spec.partition(":")
+    if kind == "kernel" and rest:
+        ids = {i for i, n in enumerate(prof.names) if rest in n}
+        used = ids & {r["n"] for r in prof.records}
+        if not used:
+            sys.exit(f"gpuperf: no GPU records match kernel substring {rest!r}")
+        return f"kernel: {rest!r} ({len(used)} name(s))", lambda r: r["n"] in ids
+    if kind == "stream" and rest:
+        d, s = (int(x) for x in rest.split(":"))
+        return f"stream: dev{d} stream{s}", lambda r: r["d"] == d and r["s"] == s
+    if kind == "gpu" and rest:
+        d = int(rest)
+        return f"gpu: dev{d}", lambda r: r["d"] == d
+    sys.exit("gpuperf: --target must be kernel:<substr> | stream:<dev>:<id> | gpu:<dev>")
+
+
+def cmd_whatif(args):
+    prof = load(args.input)
+    if not prof.records:
+        sys.exit("gpuperf: no GPU activity recorded")
+    if any(launch_ts_of(prof, r) is None for r in prof.records[:100]):
+        print("# note: trace has no launch timestamps (old tracer) — CPU-side "
+              "constraints approximated by preserving all gaps\n", file=sys.stderr)
+    baseline = replay(prof, lambda r: 1.0)
+    total_gpu = sum(r["e"] - r["b"] for r in prof.records)
+    measured = (max(r["e"] for r in prof.records)
+                - min(r["b"] for r in prof.records))
+
+    def experiment(match, pct):
+        scale = 1.0 - pct / 100.0
+        span = replay(prof, lambda r: scale if match(r) else 1.0)
+        return 100.0 * (baseline - span) / baseline
+
+    print(f"# gpuperf whatif — baseline replay span {baseline / 1e6:.2f} ms "
+          f"(measured {measured / 1e6:.2f} ms), GPU time {total_gpu / 1e6:.2f} ms")
+
+    if args.target:
+        label, match = parse_target(prof, args.target)
+        pcts = [float(x) for x in args.speedups.split(",")]
+        print(f"# target {label} — COZ-style virtual speedup curve\n")
+        print("# virtual speedup   program speedup")
+        for pct in pcts:
+            print(f"  {pct:14.0f}%   {experiment(match, pct):+14.2f}%")
+        return
+
+    # ranking mode: fixed virtual speedup applied to each target independently
+    pct = args.speedup
+    print(f"# virtual speedup {pct:.0f}% applied to each target independently\n")
+    targets = whatif_targets(prof)
+    kernels = sorted((t for t in targets if t[3] == "kernel"), key=lambda t: -t[2])
+    rest = sorted((t for t in targets if t[3] != "kernel"), key=lambda t: -t[2])
+    print(f"# {'program-speedup':>15}  {'gpu-time%':>9}  target")
+    for label, match, ns, kind in kernels[:args.top] + rest:
+        if len(label) > 110:
+            label = label[:107] + "..."
+        print(f"  {experiment(match, pct):+14.2f}%  {100.0 * ns / total_gpu:8.2f}%  {label}")
+
+
+# ------------------------------------------------------- online COZ reporting
+
+def cmd_coz(args):
+    rounds = []
+    for path in sorted(glob.glob(os.path.join(args.input, "*.coz.jsonl"))):
+        with open(path) as f:
+            for line in f:
+                r = json.loads(line)
+                r["prog"] = sum(r.get("progress", {}).values())
+                if r["prog"] > 0 and r["dur"] > 0:
+                    rounds.append(r)
+    if not rounds:
+        sys.exit(f"gpuperf: no experiment rounds with progress in {args.input!r} — "
+                 "run under GPUPERF_COZ with GPUPERF_PROGRESS() in the app")
+
+    target = rounds[0]["target"]
+    nbase = sum(1 for r in rounds if r["p"] == 0)
+    nexp = len(rounds) - nbase
+    if not nbase or not nexp:
+        sys.exit("gpuperf: need both baseline (p=0) and experiment rounds")
+
+    # COZ math per round: measured period minus the per-progress delay that was
+    # injected equals the period of the virtual (target-sped) world. Compare
+    # against ADJACENT baseline rounds so clock/thermal drift cancels out.
+    by_p = defaultdict(list)
+    for i, r in enumerate(rounds):
+        if r["p"] == 0:
+            continue
+        neighbors = []
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(rounds) and rounds[j]["p"] == 0:
+                neighbors.append(rounds[j]["dur"] / rounds[j]["prog"])
+        if not neighbors:
+            continue
+        base_period = sum(neighbors) / len(neighbors)
+        period = r["dur"] / r["prog"]
+        delay_pp = (r["p"] / 100.0) * r["tbusy"] / r["prog"]
+        speedup = 100.0 * (base_period - (period - delay_pp)) / base_period
+        by_p[r["p"]].append(speedup)
+
+    base_period = (sum(r["dur"] for r in rounds if r["p"] == 0)
+                   / sum(r["prog"] for r in rounds if r["p"] == 0))
+    n_iters = sum(r["prog"] for r in rounds)
+    print(f"# gpuperf coz — online causal profiling, target {target}")
+    print(f"# {nbase} baseline + {nexp} experiment rounds, "
+          f"{n_iters} progress hits, mean baseline period {base_period / 1e3:.1f} us")
+    print(f"\n# virtual speedup   program speedup (measured)")
+    for p in sorted(by_p):
+        v = by_p[p]
+        mean = sum(v) / len(v)
+        sd = (sum((x - mean) ** 2 for x in v) / len(v)) ** 0.5
+        print(f"  {p:14.0f}%   {mean:+13.2f}%  (±{sd:.2f}, n={len(v)})")
+
+
+# ------------------------------------------------------------------- commands
+
+def cmd_record(args):
+    outdir = os.path.abspath(args.output)
+    if not os.path.exists(PRELOAD_LIB):
+        sys.exit(f"gpuperf: {PRELOAD_LIB} not found — run `make` in {REPO} first")
+    if os.path.exists(outdir):
+        old = outdir + ".old"
+        if os.path.exists(old):
+            shutil.rmtree(old)
+        os.rename(outdir, old)
+    env = os.environ.copy()
+    env["LD_PRELOAD"] = PRELOAD_LIB + (
+        ":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
+    env["GPUPERF_OUT"] = outdir
+    ret = subprocess.run(args.cmdline, env=env).returncode
+    if os.path.exists(outdir):
+        print(f"\n[gpuperf] data in {outdir} — try: gpuperf report -i {args.output}",
+              file=sys.stderr)
+    else:
+        print("\n[gpuperf] no data written (program did no CUDA work or crashed "
+              "before exit handlers ran)", file=sys.stderr)
+    sys.exit(ret)
+
+
+def print_header(prof, period, total_ns, nsamples):
+    print("# ========")
+    print(f"# gpuperf report — {len(prof.records)} GPU records, "
+          f"{len(prof.stacks)} unique launch stacks, {len(prof.metas)} process(es)")
+    print(f"# sample period: {period} ns of GPU time  "
+          f"(~{nsamples:.0f} samples, {total_ns / 1e6:.2f} ms GPU time total)")
+    for dev, (wall, busy) in sorted(device_windows(prof).items()):
+        print(f"# GPU {dev}: busy {busy / 1e6:.2f} ms / window {wall / 1e6:.2f} ms "
+              f"({100.0 * busy / wall if wall else 0:.1f}% util)")
+    dropped = sum(m.get("dropped", 0) for m in prof.metas)
+    if dropped:
+        print(f"# WARNING: {dropped} activity records dropped (buffer overflow)")
+    print("# ========\n")
+
+
+def cmd_report(args):
+    prof = load(args.input)
+    symbolize(prof)
+    samples = list(weighted_samples(prof, args.period, args.idle, args.full_names,
+                                    show_loc=not args.no_lines))
+    if not samples:
+        sys.exit("gpuperf: no GPU activity recorded")
+    total_ns = sum(d for _, _, d in samples)
+    total_w = sum(w for _, w, _ in samples)
+    print_header(prof, args.period, total_ns, total_w)
+
+    # flat profile by GPU-side leaf (like perf report --sort symbol);
+    # the leaf is the kernel name, so per-frame locations don't affect grouping
+    flat = defaultdict(lambda: [0.0, 0])
+    for stack, w, dur in samples:
+        agg = flat[stack[-1]]
+        agg[0] += dur
+        agg[1] += 1
+    print(f"# {'Overhead':>8}  {'Time(ms)':>10}  {'Launches':>8}  GPU Symbol")
+    for leaf, (dur, cnt) in sorted(flat.items(), key=lambda kv: -kv[1][0]):
+        pct = 100.0 * dur / total_ns
+        if pct < args.min_pct:
+            continue
+        print(f"  {pct:7.2f}%  {dur / 1e6:10.3f}  {cnt:8d}  {leaf}")
+
+    # caller tree (top-down, like perf report -g)
+    print("\n# Callchain (top-down, GPU-time-weighted)\n")
+    tree = {}  # name -> [value_ns, children]
+    for stack, w, dur in samples:
+        level = tree
+        for name in stack:
+            node = level.setdefault(name, [0.0, {}])
+            node[0] += dur
+            level = node[1]
+
+    def walk(level, depth):
+        for name, (val, children) in sorted(level.items(), key=lambda kv: -kv[1][0]):
+            pct = 100.0 * val / total_ns
+            if pct < args.min_pct:
+                continue
+            if not args.full_names and len(name) > 160:
+                name = name[:157] + "..."
+            print(f"{'  ' * depth}{pct:6.2f}%  {name}")
+            walk(children, depth + 1)
+
+    walk(tree, 0)
+
+
+def cmd_script(args):
+    prof = load(args.input)
+    symbolize(prof)
+    period = args.period
+    emitted = 0
+    for r in prof.records:
+        # discrete samples on the global period grid, like a sampling profiler tick
+        t = ((r["b"] + period - 1) // period) * period
+        if t >= r["e"]:  # short kernel between ticks: skip (report weighs these)
+            continue
+        stack = build_stack(prof, r, args.full_names, show_loc=not args.no_lines)
+        while t < r["e"]:
+            print(f"gpu-sample  dev {r['d']} stream {r['s']} pid {r['pid']} "
+                  f"time {t / 1e9:.6f}s  {KIND_NAMES.get(r['k'], '?')}")
+            for name in reversed(stack):  # leaf first, like perf script
+                print(f"\t{name}")
+            print()
+            t += period
+            emitted += 1
+            if emitted >= args.limit:
+                print(f"# ... truncated at {args.limit} samples (--limit)",
+                      file=sys.stderr)
+                return
+
+
+def folded_lines(prof, args):
+    agg = defaultdict(int)
+    for stack, w, dur in weighted_samples(prof, args.period, args.idle,
+                                          getattr(args, "full_names", False)):
+        agg[";".join(stack)] += dur  # value = ns of GPU time
+    return sorted(agg.items(), key=lambda kv: -kv[1])
+
+
+def cmd_folded(args):
+    prof = load(args.input)
+    symbolize(prof)
+    out = open(args.output, "w") if args.output else sys.stdout
+    for stack, ns in folded_lines(prof, args):
+        print(f"{stack} {ns}", file=out)
+    if args.output:
+        out.close()
+        print(f"[gpuperf] folded stacks (values = ns) -> {args.output}\n"
+              f"  flamegraph.pl {args.output} > flame.svg   # or open in speedscope",
+              file=sys.stderr)
+
+
+def cmd_flamegraph(args):
+    prof = load(args.input)
+    symbolize(prof)
+    lines = folded_lines(prof, args)
+    if not lines:
+        sys.exit("gpuperf: no GPU activity recorded")
+    root = [0, {}]  # [value, children{name: node}]
+    for stack, ns in lines:
+        root[0] += ns
+        level = root
+        for name in stack.split(";"):
+            node = level[1].setdefault(name, [0, {}])
+            node[0] += ns
+            level = node
+
+    W, RH, PAD = 1400, 17, 10
+    total = root[0]
+
+    def depth_of(node):
+        return 1 + max((depth_of(c) for c in node[1].values()), default=0)
+
+    H = depth_of(root) * RH + 2 * PAD + 20
+    rects = []
+
+    def color(name):
+        h = sum(name.encode()) * 2654435761 % 2**32
+        if name.startswith("[GPU"):
+            return f"rgb({80 + h % 60},{170 + h % 60},{80 + h % 40})"
+        if "Launch" in name or "Memcpy" in name or "Memset" in name:
+            return f"rgb({220 + h % 30},{190 + h % 40},{60 + h % 50})"
+        return f"rgb({205 + h % 50},{90 + h % 60},{54 + h % 40})"
+
+    def layout(node, name, x, depth):
+        w = node[0] / total * (W - 2 * PAD)
+        if w >= 0.3:
+            y = H - PAD - (depth + 1) * RH
+            rects.append((x, y, w, name, node[0]))
+        cx = x
+        for cname, child in sorted(node[1].items(), key=lambda kv: -kv[1][0]):
+            layout(child, cname, cx, depth + 1)
+            cx += child[0] / total * (W - 2 * PAD)
+
+    layout(root, "all", PAD, 0)
+
+    def esc(s):
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
+           f'font-family="monospace" font-size="11">',
+           f'<rect width="{W}" height="{H}" fill="#f8f8f8"/>',
+           f'<text x="{W // 2}" y="{PAD + 8}" text-anchor="middle" font-size="14">'
+           f'gpuperf flamegraph — GPU time (total {total / 1e6:.1f} ms)</text>']
+    for x, y, w, name, val in rects:
+        label = esc(name[:max(1, int(w / 6.5))]) if w > 25 else ""
+        svg.append(
+            f'<g><title>{esc(name)} — {val / 1e6:.3f} ms '
+            f'({100.0 * val / total:.2f}%)</title>'
+            f'<rect x="{x:.2f}" y="{y}" width="{max(w, 0.3):.2f}" height="{RH - 1}" '
+            f'fill="{color(name)}" rx="1"/>'
+            f'<text x="{x + 2:.2f}" y="{y + 12}">{label}</text></g>')
+    svg.append("</svg>")
+    with open(args.output, "w") as f:
+        f.write("\n".join(svg))
+    print(f"[gpuperf] flamegraph -> {args.output}", file=sys.stderr)
+
+
+# ----------------------------------------------------------------------- main
+
+def main():
+    p = argparse.ArgumentParser(prog="gpuperf", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    pr = sub.add_parser("record", help="run a command under the GPU tracer")
+    pr.add_argument("-o", "--output", default="gperf.data")
+    pr.add_argument("cmdline", nargs=argparse.REMAINDER)
+    pr.set_defaults(func=cmd_record)
+
+    def common(sp, output=None):
+        sp.add_argument("-i", "--input", default="gperf.data")
+        sp.add_argument("-c", "--period", type=int, default=DEFAULT_PERIOD,
+                        help="ns of GPU time per sample (default 1000000 = 1ms)")
+        sp.add_argument("--idle", action="store_true",
+                        help="include [GPU idle] pseudo-samples")
+        sp.add_argument("--full-names", action="store_true",
+                        help="do not truncate long kernel names")
+        sp.add_argument("--no-lines", action="store_true",
+                        help="omit file:line annotations on CPU frames")
+        if output is not None:
+            sp.add_argument("-o", "--output", default=output)
+
+    pp = sub.add_parser("report", help="perf-report-style flat + callchain view")
+    common(pp)
+    pp.add_argument("--min-pct", type=float, default=0.5)
+    pp.set_defaults(func=cmd_report)
+
+    ps = sub.add_parser("script", help="perf-script-style per-sample dump")
+    common(ps)
+    ps.add_argument("--limit", type=int, default=10000)
+    ps.set_defaults(func=cmd_script)
+
+    pf = sub.add_parser("folded", help="folded stacks for flamegraph.pl/speedscope")
+    common(pf, output=None)
+    pf.add_argument("-o", "--output", default=None)
+    pf.set_defaults(func=cmd_folded)
+
+    pg = sub.add_parser("flamegraph", help="self-contained SVG flamegraph")
+    common(pg, output=None)
+    pg.add_argument("-o", "--output", default="gpu_flame.svg")
+    pg.set_defaults(func=cmd_flamegraph)
+
+    pw = sub.add_parser("whatif", help="COZ-style virtual-speedup what-if analysis")
+    pw.add_argument("-i", "--input", default="gperf.data")
+    pw.add_argument("--target", default=None,
+                    help="kernel:<substr> | stream:<dev>:<id> | gpu:<dev>; "
+                         "omit to rank all targets")
+    pw.add_argument("--speedup", type=float, default=20.0,
+                    help="virtual speedup %% for ranking mode (default 20)")
+    pw.add_argument("--speedups", default="10,20,30,40,50,60,70,80,90,100",
+                    help="comma-separated %% sweep for --target curve mode")
+    pw.add_argument("--top", type=int, default=12,
+                    help="kernels to rank (default 12)")
+    pw.set_defaults(func=cmd_whatif)
+
+    pc = sub.add_parser("coz", help="report online COZ experiment results")
+    pc.add_argument("-i", "--input", default="gperf.data")
+    pc.set_defaults(func=cmd_coz)
+
+    args = p.parse_args()
+    if args.func is cmd_record:
+        if args.cmdline and args.cmdline[0] == "--":
+            args.cmdline = args.cmdline[1:]
+        if not args.cmdline:
+            p.error("record: missing command (gpuperf record -- <cmd> [args...])")
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
