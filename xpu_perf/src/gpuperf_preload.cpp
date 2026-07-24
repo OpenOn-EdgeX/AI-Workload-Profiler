@@ -13,6 +13,7 @@
 #include <cxxabi.h>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -96,6 +97,20 @@ struct State {
 };
 State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
 CUpti_SubscriberHandle g_subscriber = nullptr;
+uint64_t g_clk0_cupti = 0, g_clk0_raw = 0;  // clock-sync pair captured at init
+
+// Paired (CUPTI clock, CLOCK_MONOTONIC_RAW) reading so external samplers
+// (perf record -k CLOCK_MONOTONIC_RAW) can be mapped onto the CUPTI timeline.
+// The CUPTI read is taken on both sides of the raw read to halve the skew.
+void clockPair(uint64_t* cupti, uint64_t* raw) {
+  uint64_t c0 = 0, c1 = 0;
+  struct timespec ts = {};
+  cuptiGetTimestamp(&c0);
+  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+  cuptiGetTimestamp(&c1);
+  *cupti = c0 / 2 + c1 / 2;
+  *raw = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
+}
 
 uint64_t hashFrames(void* const* f, int n) {
   uint64_t h = 1469598103934665603ULL;
@@ -363,8 +378,13 @@ void dump() {
       char exe[4096] = {0};
       ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
       if (n < 0) exe[0] = 0;
-      fprintf(f, "{\"pid\":%d,\"exe\":\"%s\",\"records\":%zu,\"stacks\":%zu,\"dropped\":%" PRIu64 "}\n",
-              getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped);
+      uint64_t c1 = 0, r1 = 0;
+      clockPair(&c1, &r1);
+      fprintf(f,
+              "{\"pid\":%d,\"exe\":\"%s\",\"records\":%zu,\"stacks\":%zu,\"dropped\":%" PRIu64
+              ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]}\n",
+              getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped,
+              g_clk0_cupti, g_clk0_raw, c1, r1);
       fclose(f);
     }
   }
@@ -483,6 +503,7 @@ __attribute__((constructor)) void gpuperfInit() {
             es ? es : "?");
     return;
   }
+  clockPair(&g_clk0_cupti, &g_clk0_raw);
   gpuperf_coz::init();
   if (gpuperf_coz::isEnabled()) {
     // COZ mode: subscribe only the hooks the experiment needs (launch sites for

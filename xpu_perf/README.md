@@ -47,13 +47,34 @@ PyTorch는 CUDA 연산 중 GIL을 해제하므로 frame 수집 시 callback이 �
 ```bash
 make                                   # lib/libgpuperf.so + test/vecadd 빌드
 
-gpuperf record -- ./my_app args...     # 실행 & 수집 → gperf.data/
-gpuperf record -o out.data -- python train.py
+gpuperf record -- ./my_app args...     # 실행 & 수집 → outputs/gperf.data/
+gpuperf record -o outputs/torch.data -- python train.py
+gpuperf record --with-perf -- python train.py  # + perf CPU 샘플링 동시 수집(병합 view)
 
 gpuperf report [-c 1000000] [--min-pct 0.5] [--idle]   # flat + 콜체인 트리
 gpuperf script [--limit N]             # perf script 스타일 샘플 덤프
 gpuperf folded -o out.folded [--idle]  # flamegraph.pl / speedscope 입력 (값 = ns)
 gpuperf flamegraph -o flame.svg        # 자체 SVG 플레임그래프
+gpuperf view [-p 8123] [-o view.html]  # 인터랙티브 HTML 뷰어 (localhost 서빙)
+```
+
+## CPU+GPU 통합 샘플링 (`record --with-perf`)
+
+`perf record`(CPU 주기 샘플링)와 CUPTI(GPU 타임라인)를 동시에 수집해 view에서 병합한다.
+
+- 클록 정렬: preload가 (CUPTI clock, CLOCK_MONOTONIC_RAW) 페어를 meta.json에 기록하고,
+  perf는 `-k CLOCK_MONOTONIC_RAW`로 녹화 → 변환 없이 한 타임라인
+- 샘플 의미 통일: `-e task-clock -c 1000000` = CPU 시간 1ms당 1샘플
+  (GPU 샘플과 동일 단위, `--perf-period`로 조정)
+- view의 Flat 탭에 GPU%/CPU% 컬럼이 나뉘어 표시되고 (각자 자기 이벤트 총량 기준),
+  Callchain/Flamegraph 탭은 우상단 토글로 GPU time ↔ CPU time 전환
+- **GPU-wait 귀속**: `cudaStreamSynchronize` 등 동기화 API 안에서 찍힌 CPU 샘플은
+  그 순간 GPU에서 돌던 커널로 귀속되어 `[G-w]` 태그로 표시 (bperf의 [B] 서브클래스와
+  같은 구조의 blocking 원인 분석)
+- 심볼 태그: `[.]` native / `[k]` OS 커널 / `[py]` Python / `[G-k]` GPU 커널 /
+  `[G-io]` memcpy·memset / `[G-w]` GPU-wait
+- callgraph 기본 fp — frame pointer 없는 바이너리(conda python 등)는 스택이 얕게
+  나올 수 있고, `--call-graph dwarf`로 개선 가능 (오버헤드·용량 증가)
 
 gpuperf whatif                         # COZ 스타일 causal what-if (전 타깃 랭킹)
 gpuperf whatif --target kernel:cutlass # 특정 타깃의 virtual speedup 곡선
@@ -90,7 +111,7 @@ gpuperf coz                                              # 곡선 출력
 | 방법 | attention ~50% 가속 시 프로그램 speedup |
 |---|---|
 | ground truth (커널을 실제로 48.8% 가속한 바이너리) | **+45.7%** |
-| online coz (p=50, 인접 baseline 비교) | **+40.7% ±1.2** |
+| online coz (p=50, 인접 baseline 비교) | **+43.7% ±0.7** |
 | offline whatif | +0.1% |
 | 음성 대조 (critical path 밖 aux 커널, p=75) | +0.2% ±0.7 ✓ |
 
@@ -112,22 +133,26 @@ COZ 모드에서는 콜스택 캡처를 꺼서 측정 대상의 교란을 최소
 
 | 시나리오 | 타깃 | truth | online coz |
 |---|---|---|---|
-| 직렬 2-kernel 1-stream (pipeline_coz) | attention (94%) | +45.7% | +37.0% ±2.9 |
+| 직렬 2-kernel 1-stream (pipeline_coz) | attention (94%) | +45.7% | **+43.7% ±0.7** |
 | &nbsp; (multi-kernel: 같은 stream 혼재) | layernorm (5%) | ~+2% | +0.9% ±2.1 ✓ |
 | &nbsp; (off-critical-path) | aux 커널 | 0% | +0.2% ±0.7 ✓ |
-| **multi-GPU** (multigpu_coz) | heavy@GPU0 | +42.9% | +28.4% ±1.5 |
-| | light@GPU1 | 0% | +4.8% ±3.4 |
+| **PyTorch** (torch_example.py, ctypes progress) | cutlass gemm (82%) | ~+38% (해석적) | **+40.4% ±2.4** |
+| **multi-GPU** (multigpu_coz) | heavy@GPU0 | +42.9% | **+37.1% ±0.5** |
+| | light@GPU1 | 0% | +7.6% ±1.4 |
 | **multi-event** (eventpipe_coz, EventRecord/StreamWaitEvent 체인) | produce | +32.0% | +26.1% ±1.7 |
 | | consume | +15.6% | +6.9% ±1.7 |
 | 동일 GPU 동시 2-stream (parallel_coz) | kernel_a | +26.7% | +7.7% (역전⚠) |
 | | kernel_b | +3.7% | +14.5% (역전⚠) |
 
 delay 주입 메커니즘에서 잡은 함정들 (src/gpuperf_coz.cpp 주석에도 기록):
-1. debt는 flush 주기(5ms) 덩어리로 도착하고 launch는 버스트 → 그대로 지불하면
+1. debt는 flush 주기 덩어리로 도착하고 launch는 버스트 → 그대로 지불하면
    multi-ms spin이 sync 경계 사이에 뭉쳐 타깃과 겹치지 못함 → EMA 토큰 버킷 페이싱
 2. stream이 idle일 때 흘린 spin은 공짜로 흡수됨 → launch 시점(일감 직전)에만 지불
 3. CUPTI 콜백/스택캡처/cuptiGetStreamIdEx 비용이 baseline을 부풀림 → COZ 모드
    최소 훅 + sid 캐시
+4. **강제 flush는 실행 중인 커널의 레코드를 타임스탬프 0으로 뱉는다** — 큐가 깊은
+   워크로드(PyTorch ~100ms)에서 target busy의 97%가 증발했다. 주기 flush는
+   비강제(0)로, 강제 flush는 GPU 큐가 빈 sync-exit 시점에만 + end≤start 가드
 
 **미해결(⚠)**: parallel_coz 역전 — 지불 executor의 idle에 흡수된 spin은 아무도
 밀어내지 않았는데 보정 공식은 이론 debt(p·tbusy) 전액을 빼서 과대보정된다.

@@ -8,18 +8,21 @@ for CPU time. Each sample's stack is:
 
     main -> ... -> user_code() -> cudaLaunchKernel -> [GPU] my_kernel
 
-Usage:
-    gpuperf record [-o gperf.data] -- <cmd> [args...]
-    gpuperf report [-i gperf.data] [-c PERIOD_NS] [--min-pct P] [--idle]
-    gpuperf script [-i gperf.data] [-c PERIOD_NS] [--limit N]
-    gpuperf folded [-i gperf.data] [-o out.folded] [--idle]
-    gpuperf flamegraph [-i gperf.data] [-o gpu_flame.svg] [--idle]
+Usage (data defaults to outputs/gperf.data):
+    gpuperf record [--with-perf] [-o outputs/gperf.data] -- <cmd> [args...]
+    gpuperf report [-i DATA] [-c PERIOD_NS] [--min-pct P] [--idle]
+    gpuperf script [-i DATA] [-c PERIOD_NS] [--limit N]
+    gpuperf folded [-i DATA] [-o out.folded] [--idle]
+    gpuperf flamegraph [-i DATA] [-o outputs/gpu_flame.svg] [--idle]
+    gpuperf view [-i DATA] [-p 8123] [-o view.html]
 """
 
 import argparse
+import bisect
 import glob
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -29,6 +32,12 @@ from collections import defaultdict
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRELOAD_LIB = os.path.join(REPO, "lib", "libgpuperf.so")
 DEFAULT_PERIOD = 1_000_000  # 1ms of GPU time per sample, like -c 1000000 w/ task-clock
+DEFAULT_DATA = os.path.join("outputs", "gperf.data")
+
+
+def ensure_parent(path):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
 
 # modules whose frames are profiler/driver plumbing, not user callchain
 SKIP_MODULES = ("libgpuperf", "libcupti", "libcuda.so", "libcudart", "libnvperf")
@@ -162,34 +171,50 @@ def frame_label(fr, show_loc=False):
     return label
 
 
-def build_stack(prof, rec, full_names=False, show_loc=False):
-    """Return root->leaf list of frame labels for one GPU record."""
+def build_frames(prof, rec, full_names=False, show_loc=False):
+    """Root->leaf frame dicts {l: label, m: module, t: tag}.
+
+    Tags follow perf's symbol-class convention, with GPU subclasses:
+      [.] native userspace   [py] Python frame
+      [G-k] GPU kernel       [G-io] GPU memcpy/memset   [G-idle] idle gap
+    """
     key = (rec["pid"], rec["c"])
-    leaf = prof.names[rec["n"]]
-    if not full_names and len(leaf) > 120:
-        leaf = leaf[:117] + "..."
-    leaf = "[GPU] " + leaf
+    leaf_name = prof.names[rec["n"]]
+    if not full_names and len(leaf_name) > 120:
+        leaf_name = leaf_name[:117] + "..."
+    leaf = {"l": "[GPU] " + leaf_name, "m": f"GPU{rec['d']}",
+            "t": "G-k" if rec["k"] == 0 else "G-io"}
     if key not in prof.corr:
-        return ["[unknown launch site]", leaf]
+        return [{"l": "[unknown launch site]", "m": "?", "t": "."}, leaf]
     stack_id, api_id, _ = prof.corr[key]
     frames = prof.stacks[stack_id]
     py_frames = [fr for fr in frames if fr.get("python")]
     native_frames = [fr for fr in frames if not fr.get("python") and
                      not any(m in os.path.basename(fr.get("mod") or "")
                              for m in SKIP_MODULES)]
-    labels = [frame_label(fr, show_loc) for fr in reversed(native_frames)]
-    py_labels = [frame_label(fr, show_loc) for fr in reversed(py_frames)]
-    if py_labels:
+    out = [{"l": frame_label(fr, show_loc),
+            "m": os.path.basename(fr.get("mod") or "") or "?", "t": "."}
+           for fr in reversed(native_frames)]
+    py_out = [{"l": frame_label(fr, show_loc), "m": "python", "t": "py"}
+              for fr in reversed(py_frames)]
+    if py_out:
         # The native unwind contains CPython's evaluator but cannot describe
         # interpreted frames. Insert the Python chain at the transition from
         # the evaluator to the native PyTorch operator implementation.
         insert_at = 0
-        for i, label in enumerate(labels):
-            if ("PyEval_EvalFrame" in label or "_PyFunction_Vectorcall" in label or
-                    "PyEval_EvalCode" in label):
+        for i, fr in enumerate(out):
+            if ("PyEval_EvalFrame" in fr["l"] or "_PyFunction_Vectorcall" in fr["l"]
+                    or "PyEval_EvalCode" in fr["l"]):
                 insert_at = i + 1
-        labels[insert_at:insert_at] = py_labels
-    return labels + [prof.names[api_id], leaf]
+        out[insert_at:insert_at] = py_out
+    out.append({"l": prof.names[api_id], "m": "cuda-api", "t": "."})
+    out.append(leaf)
+    return out
+
+
+def build_stack(prof, rec, full_names=False, show_loc=False):
+    """Return root->leaf list of frame labels for one GPU record."""
+    return [f["l"] for f in build_frames(prof, rec, full_names, show_loc)]
 
 
 # ------------------------------------------------------------------- timeline
@@ -406,22 +431,91 @@ def cmd_coz(args):
 
 # ------------------------------------------------------------------- commands
 
+def convert_perf_data(perf_data, outdir):
+    """perf script -> <outdir>/cpu_samples.jsonl ({t,p,tid,c,f:[{s,m}...] leaf-first})."""
+    try:
+        out = subprocess.run(
+            ["perf", "script", "-i", perf_data, "--ns",
+             "-F", "comm,pid,tid,time,ip,sym,dso"],
+            capture_output=True, text=True, timeout=600)
+    except Exception as e:
+        print(f"[gpuperf] perf script failed: {e}", file=sys.stderr)
+        return 0
+    if out.returncode != 0:
+        print(f"[gpuperf] perf script failed: {out.stderr.strip()}", file=sys.stderr)
+        return 0
+    head = re.compile(r"^(\S+)\s+(\d+)/(\d+)\s+(\d+)\.(\d+):")
+    frame = re.compile(r"^\s+([0-9a-f]+)\s+(.*?)(?:\s+\((.*)\))?$")
+    nsamples = 0
+    with open(os.path.join(outdir, "cpu_samples.jsonl"), "w") as f:
+        cur = None
+        for line in out.stdout.splitlines() + [""]:
+            m = head.match(line)
+            if m:
+                cur = {"c": m.group(1), "p": int(m.group(2)), "tid": int(m.group(3)),
+                       "t": int(m.group(4)) * 1_000_000_000 + int(m.group(5)), "f": []}
+                continue
+            if cur is None:
+                continue
+            if not line.strip():
+                if cur["f"]:
+                    f.write(json.dumps(cur) + "\n")
+                    nsamples += 1
+                cur = None
+                continue
+            fm = frame.match(line)
+            if fm:
+                sym, dso = fm.group(2).strip(), fm.group(3) or "?"
+                if sym == "[unknown]" or not sym:
+                    ip = fm.group(1).lstrip("0")
+                    sym = (os.path.basename(dso) + "+0x" + ip) if ip else "[unknown]"
+                cur["f"].append({"s": sym, "m": dso})
+    return nsamples
+
+
 def cmd_record(args):
     outdir = os.path.abspath(args.output)
     if not os.path.exists(PRELOAD_LIB):
         sys.exit(f"gpuperf: {PRELOAD_LIB} not found — run `make` in {REPO} first")
+    ensure_parent(outdir)
     if os.path.exists(outdir):
         old = outdir + ".old"
         if os.path.exists(old):
             shutil.rmtree(old)
         os.rename(outdir, old)
-    env = os.environ.copy()
-    env["LD_PRELOAD"] = PRELOAD_LIB + (
-        ":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
-    env["GPUPERF_OUT"] = outdir
-    ret = subprocess.run(args.cmdline, env=env).returncode
+    preload = PRELOAD_LIB + (":" + os.environ["LD_PRELOAD"]
+                             if os.environ.get("LD_PRELOAD") else "")
+    if args.with_perf:
+        if not shutil.which("perf"):
+            sys.exit("gpuperf: --with-perf needs `perf` in PATH")
+        perf_data = outdir + ".perf.data"
+        # -k CLOCK_MONOTONIC_RAW matches the clock pairs the preload stores in
+        # meta.json; task-clock -c <ns> = one sample per <ns> of CPU time, the
+        # same semantics as the GPU-time sample period. The traced command is
+        # wrapped in `env` so perf itself is not preloaded.
+        cmdline = (["perf", "record", "-q", "-k", "CLOCK_MONOTONIC_RAW",
+                    "-e", "task-clock", "-c", str(args.perf_period),
+                    "--call-graph", args.call_graph, "-o", perf_data, "--",
+                    "env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir]
+                   + args.cmdline)
+        ret = subprocess.run(cmdline).returncode
+        if os.path.exists(outdir) and os.path.exists(perf_data):
+            n = convert_perf_data(perf_data, outdir)
+            with open(os.path.join(outdir, "cpu_meta.json"), "w") as f:
+                json.dump({"period": args.perf_period, "event": "task-clock",
+                           "callgraph": args.call_graph, "samples": n}, f)
+            shutil.move(perf_data, os.path.join(outdir, "perf.data"))
+            print(f"[gpuperf] {n} CPU samples (perf, {args.perf_period} ns/sample)",
+                  file=sys.stderr)
+        elif os.path.exists(perf_data):
+            os.unlink(perf_data)
+    else:
+        env = os.environ.copy()
+        env["LD_PRELOAD"] = preload
+        env["GPUPERF_OUT"] = outdir
+        ret = subprocess.run(args.cmdline, env=env).returncode
     if os.path.exists(outdir):
-        print(f"\n[gpuperf] data in {outdir} — try: gpuperf report -i {args.output}",
+        print(f"\n[gpuperf] data in {outdir} — try: gpuperf view -i {args.output}",
               file=sys.stderr)
     else:
         print("\n[gpuperf] no data written (program did no CUDA work or crashed "
@@ -528,6 +622,8 @@ def folded_lines(prof, args):
 def cmd_folded(args):
     prof = load(args.input)
     symbolize(prof)
+    if args.output:
+        ensure_parent(args.output)
     out = open(args.output, "w") if args.output else sys.stdout
     for stack, ns in folded_lines(prof, args):
         print(f"{stack} {ns}", file=out)
@@ -599,9 +695,624 @@ def cmd_flamegraph(args):
             f'fill="{color(name)}" rx="1"/>'
             f'<text x="{x + 2:.2f}" y="{y + 12}">{label}</text></g>')
     svg.append("</svg>")
+    ensure_parent(args.output)
     with open(args.output, "w") as f:
         f.write("\n".join(svg))
     print(f"[gpuperf] flamegraph -> {args.output}", file=sys.stderr)
+
+
+# ------------------------------------------------------------ interactive view
+
+# CPU samples landing in these are "waiting for the GPU" — attribute them to the
+# kernel that was running at the sample instant (bperf-style blocking subclass)
+SYNC_RE = re.compile(r"cuda(Device|Stream|Event)Synchronize"
+                     r"|cu(Ctx|Stream|Event)Synchronize"
+                     r"|cudaMemcpy(?!Async)|cuMemcpy(?!Async)")
+
+
+def clock_map(prof):
+    """raw(CLOCK_MONOTONIC_RAW) ns -> CUPTI-timeline ns, from meta clk pairs."""
+    for m in prof.metas:
+        clk = m.get("clk")
+        if clk and clk[1][1] > clk[0][1]:
+            (c0, r0), (c1, r1) = clk
+            scale = (c1 - c0) / (r1 - r0)
+            return lambda r: int(c0 + (r - r0) * scale)
+    return None
+
+
+def load_cpu_samples(prof, indir, agg, fid, cmdmap):
+    """Merge perf samples from record --with-perf into agg; returns CPU ns total."""
+    path = os.path.join(indir, "cpu_samples.jsonl")
+    if not os.path.exists(path):
+        return 0
+    try:
+        with open(os.path.join(indir, "cpu_meta.json")) as f:
+            period = json.load(f).get("period", DEFAULT_PERIOD)
+    except OSError:
+        period = DEFAULT_PERIOD
+    raw2cupti = clock_map(prof)
+    recs = sorted(prof.records, key=lambda r: r["b"])
+    starts = [r["b"] for r in recs]
+    maxdur = max((r["e"] - r["b"] for r in recs), default=0)
+    total = 0
+    with open(path) as f:
+        for line in f:
+            smp = json.loads(line)
+            frames = []
+            for fr in reversed(smp["f"]):  # perf is leaf-first; we want root-first
+                mod = fr["m"]
+                tag = "k" if mod.startswith("[kernel") else "."
+                frames.append((fr["s"], os.path.basename(mod) or "?", tag))
+            if (raw2cupti and recs
+                    and any(SYNC_RE.search(fr["s"]) for fr in smp["f"])):
+                t = raw2cupti(smp["t"])
+                i = bisect.bisect_right(starts, t) - 1
+                for j in range(i, -1, -1):
+                    r = recs[j]
+                    if r["b"] <= t < r["e"]:
+                        frames.append(("[GPU-wait] " + prof.names[r["n"]],
+                                       f"GPU{r['d']}", "G-w"))
+                        break
+                    if t - r["b"] > maxdur:
+                        break
+            # normalize the command by pid so perf's comm ("python3.10", driver
+            # threads like "cuda-EvtHandlr") merges with the GPU side's exe name
+            cmd = cmdmap.get(str(smp["p"]), smp["c"])
+            key = (cmd, tuple(fid(*fr) for fr in frames), "c")
+            a = agg.setdefault(key, [0, 0])
+            a[0] += period
+            a[1] += 1
+            total += period
+    return total
+
+VIEW_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>gpuperf view</title>
+<style>
+  :root { --bg:#14181d; --fg:#d6d6d6; --dim:#7d8590; --bar:rgba(70,130,210,.28);
+          --hl:#1f2630; --acc:#58a6ff; --gpu:#7ec97e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.55 ui-monospace,Menlo,Consolas,monospace; }
+  input, button { font-size:inherit; font-family:inherit; }
+  header { padding:8px 14px; border-bottom:1px solid #2a3038; }
+  header b { color:var(--acc); }
+  header .meta { color:var(--dim); margin-top:2px; }
+  nav { display:flex; gap:2px; padding:6px 14px 0; border-bottom:1px solid #2a3038; }
+  .tab { padding:5px 14px; cursor:pointer; color:var(--dim);
+         border:1px solid transparent; border-bottom:none; border-radius:6px 6px 0 0; }
+  .tab.on { color:var(--fg); background:var(--hl); border-color:#2a3038; }
+  .bar-ctl { display:flex; gap:8px; align-items:center; padding:8px 14px; }
+  input[type=text] { background:#0d1117; color:var(--fg); border:1px solid #2a3038;
+         border-radius:6px; padding:4px 8px; width:320px; outline:none; }
+  input[type=text]:focus { border-color:var(--acc); }
+  button { background:var(--hl); color:var(--fg); border:1px solid #2a3038;
+         border-radius:6px; padding:4px 10px; cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  .pane { display:none; padding:4px 0 40px; }
+  .pane.on { display:block; }
+  .row { display:flex; align-items:baseline; white-space:nowrap; cursor:pointer;
+         padding-right:14px; }
+  .row:hover { filter:brightness(1.35); }
+  .tw  { width:18px; color:var(--dim); flex:none; text-align:center; }
+  .pct { width:64px; flex:none; text-align:right; color:var(--acc); }
+  .ms  { width:92px; flex:none; text-align:right; color:var(--dim); }
+  .nm  { margin-left:10px; overflow:hidden; text-overflow:ellipsis; }
+  .nm.gpu { color:var(--gpu); }
+  .nm .loc { color:var(--dim); }
+  .hit { background:#7d5a1e; border-radius:3px; }
+  .frow { display:flex; white-space:nowrap; cursor:pointer; align-items:baseline;
+          padding-right:14px; }
+  .frow:hover { background:var(--hl); }
+  .fh { color:var(--dim); border-bottom:1px solid #2a3038; position:sticky; top:0;
+        background:var(--bg); user-select:none; }
+  .fh:hover { background:var(--bg); }
+  .c-tw { width:24px; flex:none; text-align:center; color:var(--dim); }
+  .c-ch, .c-self { width:84px; flex:none; text-align:right; }
+  .more { color:var(--acc); cursor:pointer; padding:6px 0 6px 24px; }
+  .more:hover { text-decoration:underline; }
+  .c-cmd { width:110px; flex:none; padding-left:14px; overflow:hidden;
+           text-overflow:ellipsis; color:var(--dim); }
+  .c-mod { width:200px; flex:none; padding-left:14px; overflow:hidden;
+           text-overflow:ellipsis; color:var(--dim); }
+  .c-sym { flex:1; padding-left:14px; overflow:hidden; text-overflow:ellipsis; }
+  .c-sym.gpu { color:var(--gpu); }
+  .c-sym .tag { color:var(--acc); }
+  .hi { color:#ff7b72; } .mid { color:#7ec97e; } .lo { color:var(--dim); }
+  #evtog button.on, #grptog button.on { border-color:var(--acc); color:var(--acc); }
+  .nocpu #evtog, .nocpu .c-cpu { display:none; }
+  .onecmd .c-cmd { display:none; }
+  #flamebox { position:relative; margin:8px 14px; }
+  .fr { position:absolute; height:17px; border-radius:2px; overflow:hidden;
+        color:#10131a; padding:0 3px; cursor:pointer; white-space:nowrap; }
+  .fr:hover { filter:brightness(1.2); }
+  kbd { background:var(--hl); border:1px solid #2a3038; border-radius:3px;
+        padding:0 4px; color:var(--dim); }
+</style></head><body>
+<header>
+  <span id="evtog" style="float:right">
+    <button data-ev="g" class="on">GPU time</button>
+    <button data-ev="c">CPU time</button>
+  </span>
+  <b>gpuperf view</b> — <span id="hdr-in"></span>
+  <div class="meta" id="hdr-meta"></div>
+</header>
+<nav>
+  <div class="tab on" data-pane="tree-pane">Callchain</div>
+  <div class="tab" data-pane="flat-pane">Flat</div>
+  <div class="tab" data-pane="flame-pane">Flamegraph</div>
+</nav>
+
+<div class="pane on" id="tree-pane">
+  <div class="bar-ctl">
+    <input type="text" id="q" placeholder="filter symbols…">
+    <button id="exp">expand all (e)</button>
+    <button id="col">collapse all (c)</button>
+    <span style="color:var(--dim)">click a row to fold/unfold · <kbd>e</kbd>/<kbd>c</kbd></span>
+  </div>
+  <div id="tree"></div>
+</div>
+
+<div class="pane" id="flat-pane">
+  <div class="bar-ctl">
+    <span id="grptog"><button data-g="sym" class="on">Symbol</button><button
+      data-g="par">Parent</button></span>
+    <input type="text" id="fq" placeholder="filter symbols…  (태그로도 필터: G-k, G-io, G-w, py, k)">
+    <span style="color:var(--dim)"><kbd>[.]</kbd> native · <kbd>[k]</kbd> OS kernel ·
+      <kbd>[py]</kbd> Python · <kbd>[G-k]</kbd> GPU kernel · <kbd>[G-io]</kbd> memcpy/memset ·
+      <kbd>[G-w]</kbd> GPU-wait 귀속 · <kbd>+</kbd> = 콜체인 펼치기 (%는 해당 심볼 기준)</span></div>
+  <div class="frow fh" id="flat-hd">
+    <span class="c-tw"></span>
+    <span class="c-ch" data-k="gpu">GPU</span>
+    <span class="c-ch c-cpu" data-k="cpu">CPU</span>
+    <span class="c-self" data-k="self">Self</span>
+    <span class="c-cmd" data-k="cmd">Command</span>
+    <span class="c-mod" data-k="mod">Shared Object</span>
+    <span class="c-sym" data-k="sym">Symbol</span>
+  </div>
+  <div id="flat"></div>
+</div>
+
+<div class="pane" id="flame-pane">
+  <div class="bar-ctl">
+    <button id="freset" style="display:none">reset zoom</button>
+    <span style="color:var(--dim)">click a frame to zoom</span>
+  </div>
+  <div id="flamebox"></div>
+</div>
+
+<script>
+const D = /*DATA*/null;
+const T = D.total;
+const F = D.frames;
+const ms = v => (v/1e6).toFixed(v >= 1e7 ? 1 : 3);
+
+const TC = D.totalCpu || 0;
+if (!TC) document.body.classList.add('nocpu');
+if (new Set(D.samples.map(s => s.cmd)).size <= 1)
+  document.body.classList.add('onecmd');
+
+// per-event callchain trees: g = GPU time (CUPTI), c = CPU time (perf)
+function buildTree(evt){
+  const root = {n:'all', v:0, cm:new Map()};
+  for (const s of D.samples){
+    if (s.e !== evt) continue;
+    root.v += s.v;
+    let lvl = root;
+    for (const id of s.f){
+      const nm = F[id].l;
+      let n = lvl.cm.get(nm);
+      if (!n) { n = {n:nm, v:0, cm:new Map()}; lvl.cm.set(nm, n); }
+      n.v += s.v;
+      lvl = n;
+    }
+  }
+  (function fin(n){ n.c = [...n.cm.values()].sort((a,b) => b.v - a.v);
+                    delete n.cm; n.c.forEach(fin);
+                    n._open = root.v > 0 && n.v/root.v >= 0.05; })(root);
+  return root;
+}
+const TREES = {g: buildTree('g'), c: buildTree('c')};
+let ev = 'g';
+const curTree = () => TREES[ev];
+const curTotal = () => (ev === 'g' ? T : TC) || 1;
+
+document.getElementById('hdr-in').textContent = D.input;
+document.getElementById('hdr-meta').textContent =
+  D.records + ' GPU records · ' + D.stacks + ' unique launch stacks · GPU time ' +
+  ms(T) + ' ms' + (D.totalCpu ? ' · CPU time ' + ms(D.totalCpu) + ' ms (perf)' : '') +
+  ' · ' + D.gpus.map(g => 'GPU' + g.dev + ' ' +
+  (100*g.busy/g.wall).toFixed(1) + '% util').join(' · ');
+document.querySelectorAll('#evtog button').forEach(b => b.onclick = () => {
+  ev = b.dataset.ev;
+  froot = null;
+  document.querySelectorAll('#evtog button').forEach(x =>
+    x.classList.toggle('on', x === b));
+  renderTree();
+  if (document.getElementById('flame-pane').classList.contains('on')) renderFlame();
+});
+
+// ------------------------------------------------------------------- tabs
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+  document.querySelectorAll('.pane').forEach(x => x.classList.remove('on'));
+  t.classList.add('on');
+  document.getElementById(t.dataset.pane).classList.add('on');
+  if (t.dataset.pane === 'flame-pane') renderFlame();
+});
+
+// ------------------------------------------------------------------- tree
+let query = '';
+const treeEl = document.getElementById('tree');
+
+function renderTree(){
+  const sub = n => n.n.toLowerCase().includes(query) || n.c.some(sub);
+  const frag = document.createDocumentFragment();
+  function walk(n, depth){
+    if (query && !sub(n)) return;
+    const p = 100*n.v/curTotal();
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.background =
+      'linear-gradient(to right, var(--bar) ' + p + '%, transparent ' + p + '%)';
+    row.style.paddingLeft = (depth*18 + 6) + 'px';
+    const tw = document.createElement('span');
+    tw.className = 'tw';
+    tw.textContent = n.c.length ? (n._open ? '\\u25be' : '\\u25b8') : '\\u00b7';
+    const pc = document.createElement('span');
+    pc.className = 'pct'; pc.textContent = p.toFixed(2) + '%';
+    const tm = document.createElement('span');
+    tm.className = 'ms'; tm.textContent = ms(n.v) + 'ms';
+    const nm = document.createElement('span');
+    nm.className = 'nm' + (n.n.startsWith('[GPU') ? ' gpu' : '');
+    const m = n.n.match(/^(.*?)(  \\(.*\\))?$/);
+    nm.textContent = m[1];
+    if (m[2]) { const l = document.createElement('span');
+                l.className = 'loc'; l.textContent = m[2]; nm.appendChild(l); }
+    if (query && n.n.toLowerCase().includes(query)) nm.classList.add('hit');
+    nm.title = n.n;
+    row.append(tw, pc, tm, nm);
+    row.onclick = () => { if (n.c.length) { n._open = !n._open; renderTree(); } };
+    frag.appendChild(row);
+    if (n._open || (query && n.c.some(sub))) n.c.forEach(c => walk(c, depth+1));
+  }
+  curTree().c.forEach(c => walk(c, 0));
+  treeEl.replaceChildren(frag);
+}
+
+function setAll(n, o){ n._open = o; n.c.forEach(c => setAll(c, o)); }
+document.getElementById('exp').onclick = () => { setAll(curTree(), true); renderTree(); };
+document.getElementById('col').onclick = () => { setAll(curTree(), false); renderTree(); };
+document.getElementById('q').oninput = e => {
+  query = e.target.value.toLowerCase(); renderTree(); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'e') { setAll(curTree(), true); renderTree(); }
+  if (e.key === 'c') { setAll(curTree(), false); renderTree(); }
+});
+
+// ------------------------------------------------------------------- flat
+// perf-report-style rows: every symbol (CPU and GPU) with inclusive overhead
+// per event (GPU% of GPU time, CPU% of CPU time), expandable to caller chains
+const FLAT = (() => {
+  const rows = new Map();
+  for (const s of D.samples){
+    const seen = new Set();
+    const gpu = s.e === 'g';
+    s.f.forEach((id, i) => {
+      const k = s.cmd + '\\u0000' + id;
+      let r = rows.get(k);
+      if (!r) { r = {cmd:s.cmd, id, ig:0, ic:0, sg:0, sc:0, n:0, hc:false,
+                     open:false, cal:null};
+                rows.set(k, r); }
+      if (i > 0) r.hc = true;
+      if (!seen.has(k)) { if (gpu) r.ig += s.v; else r.ic += s.v; seen.add(k); }
+    });
+    const r = rows.get(s.cmd + '\\u0000' + s.f[s.f.length-1]);
+    if (gpu) { r.sg += s.v; r.n += s.n; } else r.sc += s.v;
+  }
+  return [...rows.values()];
+})();
+// perf --sort parent 방식: 각 샘플을 호출자 하나(가장 깊은 [py] 프레임, 없으면
+// 가장 깊은 native 프레임)에 귀속 — 파티션이라 inclusive 중복 집계가 없다
+const PARENT = D.samples.map(s => {
+  let py = -1, cpu = -1;
+  s.f.forEach((id, i) => {
+    const f = F[id];
+    if (f.t === 'py') py = i;
+    else if (f.t === '.' && f.m !== 'cuda-api') cpu = i;
+  });
+  return py >= 0 ? py : cpu;
+});
+const PFLAT = (() => {
+  const rows = new Map();
+  D.samples.forEach((s, si) => {
+    const i = PARENT[si];
+    const id = i >= 0 ? s.f[i] : -1;
+    const k = s.cmd + '\\u0000' + id;
+    let r = rows.get(k);
+    if (!r) { r = {cmd:s.cmd, id, ig:0, ic:0, sg:0, sc:0, n:0, hc:true,
+                   open:false, cal:null, parent:true};
+              rows.set(k, r); }
+    if (s.e === 'g') { r.ig += s.v; r.n += s.n; } else r.ic += s.v;
+  });
+  return [...rows.values()];
+})();
+let grp = 'sym';
+const fInfo = r => F[r.id] || {l:'[unknown parent]', m:'?', t:'.'};
+
+let sortKey = 'gpu', sortAsc = false, flatQuery = '', flatLimit = 100;
+const keyOf = r => ({gpu:r.ig, cpu:r.ic, self:r.sg + r.sc, cmd:r.cmd,
+                     mod:fInfo(r).m, sym:fInfo(r).l})[sortKey];
+const pcls = p => p >= 5 ? 'hi' : p >= 0.5 ? 'mid' : 'lo';
+
+// what a parent spent its time on: callee subtree below the parent frame
+function calleeTree(r){
+  const root = {v:0, c:new Map()};
+  D.samples.forEach((s, si) => {
+    const i = PARENT[si];
+    if (s.cmd !== r.cmd || (i >= 0 ? s.f[i] : -1) !== r.id) return;
+    root.v += s.v;
+    let lvl = root;
+    for (let j = i + 1; j < s.f.length; j++){
+      let n = lvl.c.get(s.f[j]);
+      if (!n) { n = {v:0, c:new Map(), _open:false}; lvl.c.set(s.f[j], n); }
+      n.v += s.v;
+      lvl = n;
+    }
+  });
+  return root;
+}
+
+function callerTree(r){
+  const root = {v:0, c:new Map()};
+  for (const s of D.samples){
+    if (s.cmd !== r.cmd) continue;
+    const i = s.f.indexOf(r.id);
+    if (i < 0) continue;
+    root.v += s.v;
+    let lvl = root;
+    for (let j = i-1; j >= 0; j--){
+      let n = lvl.c.get(s.f[j]);
+      if (!n) { n = {v:0, c:new Map(), _open:false}; lvl.c.set(s.f[j], n); }
+      n.v += s.v;
+      lvl = n;
+    }
+  }
+  return root;
+}
+
+function span(cls, txt){
+  const s = document.createElement('span');
+  s.className = cls; s.textContent = txt;
+  return s;
+}
+
+function renderFlat(){
+  const el = document.getElementById('flat');
+  const rows = (grp === 'par' ? PFLAT : FLAT).filter(r =>
+      (fInfo(r).l + ' ' + fInfo(r).m + ' [' + fInfo(r).t + '] ' + r.cmd)
+        .toLowerCase().includes(flatQuery))
+    .sort((a,b) => {
+      const x = keyOf(a), y = keyOf(b);
+      const c = typeof x === 'string' ? x.localeCompare(y) : x - y;
+      return sortAsc ? c : -c;
+    });
+  const frag = document.createDocumentFragment();
+  for (const r of rows.slice(0, flatLimit)){
+    const f = fInfo(r);
+    const row = document.createElement('div');
+    row.className = 'frow';
+    row.appendChild(span('c-tw', r.hc ? (r.open ? '\\u2212' : '+') : ' '));
+    const pg = 100*r.ig/(T || 1), pc = TC ? 100*r.ic/TC : 0;
+    const ps = r.sg ? 100*r.sg/(T || 1) : (TC ? 100*r.sc/TC : 0);
+    row.appendChild(span('c-ch ' + pcls(pg), r.ig ? pg.toFixed(2) + '%' : ''));
+    row.appendChild(span('c-ch c-cpu ' + pcls(pc), r.ic ? pc.toFixed(2) + '%' : ''));
+    row.appendChild(span('c-self ' + pcls(ps), (r.sg || r.sc) ? ps.toFixed(2) + '%' : ''));
+    row.appendChild(span('c-cmd', r.cmd));
+    const mod = span('c-mod', f.m); mod.title = f.m;
+    row.appendChild(mod);
+    const sym = span('c-sym' + (f.t.startsWith('G') ? ' gpu' : ''), '');
+    sym.appendChild(span('tag', '[' + f.t + '] '));
+    sym.appendChild(document.createTextNode(
+      f.t.startsWith('G') ? f.l.replace(/^\\[GPU\\] /, '') : f.l));
+    sym.title = f.l;
+    row.appendChild(sym);
+    row.onclick = () => {
+      if (!r.hc) return;
+      r.open = !r.open;
+      if (r.open && !r.cal) r.cal = r.parent ? calleeTree(r) : callerTree(r);
+      renderFlat();
+    };
+    frag.appendChild(row);
+    if (r.open && r.cal) renderCal(r.cal, 1, frag, r.ig + r.ic);
+  }
+  if (rows.length > flatLimit){
+    const m = document.createElement('div');
+    m.className = 'more';
+    m.textContent = '\\u2026 ' + (rows.length - flatLimit) + '개 더 있음 \\u2014 전체 보기';
+    m.onclick = () => { flatLimit = Infinity; renderFlat(); };
+    frag.appendChild(m);
+  } else if (flatLimit === Infinity && rows.length > 100){
+    const m = document.createElement('div');
+    m.className = 'more';
+    m.textContent = '상위 100개만 보기';
+    m.onclick = () => { flatLimit = 100; renderFlat(); };
+    frag.appendChild(m);
+  }
+  el.replaceChildren(frag);
+}
+
+function renderCal(node, depth, frag, base){
+  const kids = [...node.c.entries()].sort((a,b) => b[1].v - a[1].v);
+  for (const [id, n] of kids){
+    const row = document.createElement('div');
+    row.className = 'frow';
+    row.style.paddingLeft = (depth*22) + 'px';
+    row.appendChild(span('c-tw', n.c.size ? (n._open ? '\\u2212' : '+') : '\\u00b7'));
+    const p = 100*n.v/(base || 1);
+    row.appendChild(span('c-ch ' + pcls(p), p.toFixed(2) + '%'));
+    const nm = span('nm', F[id].l);
+    nm.title = F[id].l;
+    nm.style.marginLeft = '14px';
+    row.appendChild(nm);
+    row.onclick = e => {
+      e.stopPropagation();
+      if (n.c.size) { n._open = !n._open; renderFlat(); }
+    };
+    frag.appendChild(row);
+    if (n._open) renderCal(n, depth+1, frag, base);
+  }
+}
+
+document.querySelectorAll('#flat-hd [data-k]').forEach(h => h.onclick = () => {
+  const k = h.dataset.k;
+  if (k === sortKey) sortAsc = !sortAsc;
+  else { sortKey = k; sortAsc = (k === 'cmd' || k === 'mod' || k === 'sym'); }
+  renderFlat();
+});
+document.getElementById('fq').oninput = e => {
+  flatQuery = e.target.value.toLowerCase(); renderFlat(); };
+document.querySelectorAll('#grptog button').forEach(b => b.onclick = () => {
+  grp = b.dataset.g;
+  document.querySelectorAll('#grptog button').forEach(x =>
+    x.classList.toggle('on', x === b));
+  renderFlat();
+});
+renderFlat(); renderTree();
+
+// ------------------------------------------------------------------- flame
+let froot = null;
+function renderFlame(){
+  const el = document.getElementById('flamebox');
+  el.replaceChildren();
+  const root = froot || curTree();
+  const depthOf = n => 1 + Math.max(0, ...n.c.map(depthOf));
+  const H = 18, W = el.clientWidth || 1200;
+  el.style.height = (depthOf(root)*H) + 'px';
+  function color(name){
+    let h = 0; for (const ch of name) h = (h*31 + ch.charCodeAt(0)) >>> 0;
+    if (name.startsWith('[GPU')) return 'hsl(' + (100+h%40) + ',50%,' + (52+h%12) + '%)';
+    if (/Launch|Memcpy|Memset/.test(name))
+      return 'hsl(' + (42+h%16) + ',75%,' + (55+h%10) + '%)';
+    return 'hsl(' + (8+h%26) + ',65%,' + (58+h%12) + '%)';
+  }
+  function lay(n, x0, x1, depth){
+    const w = x1 - x0;
+    if (w < 0.8) return;
+    const d = document.createElement('div');
+    d.className = 'fr';
+    d.style.cssText = 'left:' + x0 + 'px;width:' + Math.max(w-1, .5) + 'px;top:' +
+      depth*H + 'px;background:' + color(n.n);
+    d.title = n.n + ' \\u2014 ' + ms(n.v) + ' ms (' +
+      (100*n.v/curTotal()).toFixed(2) + '% of total)';
+    if (w > 40) d.textContent = n.n;
+    d.onclick = () => { froot = n === curTree() ? null : n; renderFlame(); };
+    el.appendChild(d);
+    let cx = x0;
+    for (const c of n.c) { const cw = c.v/n.v*w; lay(c, cx, cx+cw, depth+1); cx += cw; }
+  }
+  lay(root, 0, W, 0);
+  const rst = document.getElementById('freset');
+  rst.style.display = froot ? '' : 'none';
+  rst.onclick = () => { froot = null; renderFlame(); };
+}
+addEventListener('resize', () => {
+  if (document.getElementById('flame-pane').classList.contains('on')) renderFlame();
+});
+</script></body></html>
+"""
+
+
+def cmd_view(args):
+    prof = load(args.input)
+    symbolize(prof)
+    cmdmap = {str(m.get("pid")): (os.path.basename(m.get("exe") or "") or "?")
+              for m in prof.metas}
+    frame_ids = {}
+    frames_tbl = []
+
+    def fid(l, m, t):
+        key = (l, m, t)
+        if key not in frame_ids:
+            frame_ids[key] = len(frames_tbl)
+            frames_tbl.append({"l": l, "m": m, "t": t})
+        return frame_ids[key]
+
+    # aggregate identical (command, stack) samples; the UI derives the callchain
+    # tree, perf-style flat table and flamegraph from these. Full names always;
+    # the UI truncates with CSS ellipsis + tooltip.
+    agg = {}
+    for r in prof.records:
+        dur = r["e"] - r["b"]
+        if dur <= 0:
+            continue
+        frames = build_frames(prof, r, full_names=True, show_loc=not args.no_lines)
+        key = (cmdmap.get(r["pid"], "?"),
+               tuple(fid(f["l"], f["m"], f["t"]) for f in frames), "g")
+        a = agg.setdefault(key, [0, 0])
+        a[0] += dur
+        a[1] += 1
+    if args.idle:
+        for dev, (wall, busy) in device_windows(prof).items():
+            gap = wall - busy
+            if gap > 0:
+                key = ("-", (fid(f"[GPU {dev} idle]", f"GPU{dev}", "G-idle"),), "g")
+                agg.setdefault(key, [0, 0])[0] += gap
+    if not agg:
+        sys.exit("gpuperf: no GPU activity recorded")
+    cpu_total = load_cpu_samples(prof, args.input, agg, fid, cmdmap)
+    samples = [{"cmd": c, "f": list(fs), "v": a[0], "n": a[1], "e": e}
+               for (c, fs, e), a in agg.items()]
+    total_ns = sum(s["v"] for s in samples if s["e"] == "g")
+
+    data = {
+        "frames": frames_tbl,
+        "samples": samples,
+        "total": total_ns,
+        "totalCpu": cpu_total,
+        "records": len(prof.records),
+        "stacks": len(prof.stacks),
+        "period": args.period,
+        "gpus": [{"dev": d, "wall": w, "busy": b}
+                 for d, (w, b) in sorted(device_windows(prof).items())],
+        "input": os.path.abspath(args.input),
+    }
+    # escape "</" so kernel names like foo<bar/baz> can't terminate the script tag
+    html = VIEW_HTML.replace("/*DATA*/null", json.dumps(data).replace("</", "<\\/"))
+
+    if args.output:
+        ensure_parent(args.output)
+        with open(args.output, "w") as f:
+            f.write(html)
+        print(f"[gpuperf] view -> {args.output}", file=sys.stderr)
+        return
+
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = html.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    print(f"[gpuperf] serving {args.input} at http://localhost:{port}/  "
+          f"(Ctrl-C to stop)", file=sys.stderr)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 # ----------------------------------------------------------------------- main
@@ -612,12 +1323,18 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pr = sub.add_parser("record", help="run a command under the GPU tracer")
-    pr.add_argument("-o", "--output", default="gperf.data")
+    pr.add_argument("-o", "--output", default=DEFAULT_DATA)
+    pr.add_argument("--with-perf", action="store_true",
+                    help="also sample CPU time with `perf record` and merge in view")
+    pr.add_argument("--perf-period", type=int, default=DEFAULT_PERIOD,
+                    help="ns of CPU time per perf sample (default 1000000 = 1ms)")
+    pr.add_argument("--call-graph", default="fp",
+                    help="perf callchain mode: fp|dwarf|lbr (default fp)")
     pr.add_argument("cmdline", nargs=argparse.REMAINDER)
     pr.set_defaults(func=cmd_record)
 
     def common(sp, output=None):
-        sp.add_argument("-i", "--input", default="gperf.data")
+        sp.add_argument("-i", "--input", default=DEFAULT_DATA)
         sp.add_argument("-c", "--period", type=int, default=DEFAULT_PERIOD,
                         help="ns of GPU time per sample (default 1000000 = 1ms)")
         sp.add_argument("--idle", action="store_true",
@@ -646,11 +1363,18 @@ def main():
 
     pg = sub.add_parser("flamegraph", help="self-contained SVG flamegraph")
     common(pg, output=None)
-    pg.add_argument("-o", "--output", default="gpu_flame.svg")
+    pg.add_argument("-o", "--output", default=os.path.join("outputs", "gpu_flame.svg"))
     pg.set_defaults(func=cmd_flamegraph)
 
+    pv = sub.add_parser("view", help="interactive HTML viewer on localhost")
+    common(pv)
+    pv.add_argument("-p", "--port", type=int, default=8123)
+    pv.add_argument("-o", "--output", default=None,
+                    help="write standalone HTML file instead of serving")
+    pv.set_defaults(func=cmd_view)
+
     pw = sub.add_parser("whatif", help="COZ-style virtual-speedup what-if analysis")
-    pw.add_argument("-i", "--input", default="gperf.data")
+    pw.add_argument("-i", "--input", default=DEFAULT_DATA)
     pw.add_argument("--target", default=None,
                     help="kernel:<substr> | stream:<dev>:<id> | gpu:<dev>; "
                          "omit to rank all targets")
@@ -663,7 +1387,7 @@ def main():
     pw.set_defaults(func=cmd_whatif)
 
     pc = sub.add_parser("coz", help="report online COZ experiment results")
-    pc.add_argument("-i", "--input", default="gperf.data")
+    pc.add_argument("-i", "--input", default=DEFAULT_DATA)
     pc.set_defaults(func=cmd_coz)
 
     args = p.parse_args()

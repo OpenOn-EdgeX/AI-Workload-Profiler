@@ -1,5 +1,6 @@
 lib/
 test/vecadd
-gperf.data*/
+outputs/
 *.svg
 *.folded
+__pycache__/
