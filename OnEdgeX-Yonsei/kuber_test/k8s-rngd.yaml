@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8s-demo-rngd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: k8s-demo-rngd
+  template:
+    metadata:
+      labels:
+        app: k8s-demo-rngd
+    spec:
+      containers:
+        - name: app
+          image: seungwon12/k8s-demo-furiosa:0.1
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: TORCH_THREADS
+              value: "2"
+            - name: LLM_BACKEND
+              value: "furiosa"
+            - name: LLM_MODEL_ID
+              value: "furiosa-ai/Qwen2.5-0.5B-Instruct"
+            - name: FURIOSA_LLM_ARTIFACT_PATH
+              value: "/models/furiosa-llm-artifact"
+            - name: FURIOSA_LLM_DEVICES
+              value: "npu:0"
+            - name: FURIOSA_LLM_MAX_MODEL_LEN
+              value: "2048"
+          volumeMounts:
+            - name: furiosa-llm-artifact
+              mountPath: /models/furiosa-llm-artifact
+              readOnly: true
+          securityContext:
+            seccompProfile:
+              type: Unconfined
+            capabilities:
+              add:
+                - PERFMON
+                - SYS_PTRACE
+          resources:
+            requests:
+              cpu: "2"
+              memory: "8Gi"
+              furiosa.ai/rngd: "1"
+            limits:
+              cpu: "4"
+              memory: "24Gi"
+              furiosa.ai/rngd: "1"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: furiosa-llm-artifact
+          hostPath:
+            path: /home/seungwon/Edge/OnEdgeX-Yonsei/src/furiosa/artifacts/llm/qwen2.5-0.5b-instruct
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8s-demo-rngd-svc
+spec:
+  selector:
+    app: k8s-demo-rngd
+  ports:
+    - port: 80
+      targetPort: 8080
+  type: ClusterIP

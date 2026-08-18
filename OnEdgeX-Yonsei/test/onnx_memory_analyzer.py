@@ -719,16 +719,16 @@ def analyze_llm_model(
 
 def find_onnx_model_path(model_type: str, model_name: str) -> Optional[Path]:
     if model_type == "cv":
-        # CV 모델: ./onnx_models/cv/{model_name}/{model_name}.onnx
+        # CV 모델: ./outputs/gpu_artifacts/cv/{model_name}/{model_name}.onnx
         model_basename = model_name.replace(".pt", "").replace(".onnx", "")
-        onnx_path = Path("./onnx_models/cv") / model_basename / f"{model_basename}.onnx"
+        onnx_path = Path("./outputs/gpu_artifacts/cv") / model_basename / f"{model_basename}.onnx"
         if onnx_path.exists():
             return onnx_path
         # 직접 경로로 시도
         if Path(model_name).exists():
             return Path(model_name)
     elif model_type == "llm":
-        # LLM 모델: ./onnx_models/llm/{model_name}/model.onnx 또는 decoder_model.onnx
+        # LLM 모델: ./outputs/gpu_artifacts/llm/{model_name}/model.onnx 또는 decoder_model.onnx
         model_basename = model_name.split("/")[-1].lower()
         possible_paths = [
             Path("../src/onnx/onnx_models/llm") / model_basename / "model.onnx",

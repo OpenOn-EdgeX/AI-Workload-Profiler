@@ -3,9 +3,11 @@
 #include "hw_recommend.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 typedef struct {
@@ -40,6 +42,11 @@ typedef struct {
     int status_seen;
     int ok;
     char error[1024];
+    char mode[128];
+    int compiled_program_count;
+    int selected_program_count;
+    int edf_count;
+    int pt2_count;
 
     double weight_memory_mb;
     double input_memory_mb;
@@ -126,6 +133,47 @@ static void init_args(Args *args) {
     args->hidden_size = 2048;
     args->num_inference_steps = 1;
     strncpy(args->dtype, "auto", sizeof(args->dtype) - 1);
+}
+
+static int has_suffix(const char *s, const char *suffix) {
+    size_t n = strlen(s);
+    size_t m = strlen(suffix);
+    if (m > n) {
+        return 0;
+    }
+    return strcmp(s + n - m, suffix) == 0;
+}
+
+static int is_split_artifact_path(const char *path) {
+    struct stat st;
+    DIR *dir;
+    struct dirent *entry;
+    int has_edf = 0;
+    int has_pt2 = 0;
+
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return 0;
+    }
+
+    dir = opendir(path);
+    if (!dir) {
+        return 0;
+    }
+
+    while ((entry = readdir(dir)) != NULL) {
+        if (has_suffix(entry->d_name, ".edf")) {
+            has_edf = 1;
+        } else if (has_suffix(entry->d_name, ".pt2")) {
+            has_pt2 = 1;
+        }
+        if (has_edf && has_pt2) {
+            closedir(dir);
+            return 1;
+        }
+    }
+
+    closedir(dir);
+    return 0;
 }
 
 static int parse_args(int argc, char **argv, Args *args) {
@@ -257,7 +305,7 @@ static void apply_diffusion_defaults(Args *args) {
     if (!args->seq_len_set && args->seq_len == 1024) {
         args->seq_len = 77;
     }
-    if (args->seq_len > 77) {
+    if (args->seq_len > 77 && !is_split_artifact_path(args->model_name)) {
         printf("[warn] diffusion seq_len=%d requested. Many SD text encoders cap at 77; export may clamp to model limit.\n", args->seq_len);
     }
 
@@ -411,8 +459,18 @@ static int run_bridge(const Args *args, AnalysisResult *result) {
         if (strcmp(key, "STATUS") == 0) {
             result->status_seen = 1;
             result->ok = (strcmp(value, "OK") == 0);
+        } else if (strcmp(key, "MODE") == 0) {
+            strncpy(result->mode, value, sizeof(result->mode) - 1);
         } else if (strcmp(key, "MESSAGE") == 0) {
             strncpy(result->error, value, sizeof(result->error) - 1);
+        } else if (strcmp(key, "COMPILED_PROGRAM_COUNT") == 0) {
+            result->compiled_program_count = atoi(value);
+        } else if (strcmp(key, "SELECTED_PROGRAM_COUNT") == 0) {
+            result->selected_program_count = atoi(value);
+        } else if (strcmp(key, "EDF_COUNT") == 0) {
+            result->edf_count = atoi(value);
+        } else if (strcmp(key, "PT2_COUNT") == 0) {
+            result->pt2_count = atoi(value);
         } else if (strcmp(key, "WEIGHT_MEMORY_MB") == 0) {
             result->weight_memory_mb = atof(value);
         } else if (strcmp(key, "INPUT_MEMORY_MB") == 0) {
@@ -569,6 +627,19 @@ static int print_and_recommend_single(const Args *args, const AnalysisResult *re
     } else {
         printf("Memory: %s\n", memory_text);
         return 0;
+    }
+    if (result->mode[0] != '\0' && strstr(result->mode, "ARTIFACT") != NULL) {
+        printf("Artifact: mode=%s", result->mode);
+        if (result->compiled_program_count > 0) {
+            printf(", compiled_programs=%d", result->compiled_program_count);
+        }
+        if (result->selected_program_count > 0) {
+            printf(", selected_programs=%d", result->selected_program_count);
+        }
+        if (result->edf_count > 0 || result->pt2_count > 0) {
+            printf(", edf=%d, pt2=%d", result->edf_count, result->pt2_count);
+        }
+        printf("\n");
     }
 
     if (strcmp(args->model_type, "cv") == 0) {

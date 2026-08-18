@@ -14,6 +14,12 @@ src/onnx/onnx_models/llm/*
 onnx_models/*
 
 src/onnx/onnx_models/diffusion/*
+
+# Furiosa-LLM generated artifacts and profiling output
+src/furiosa/artifacts/
+src/furiosa/profile_outputs/
+src/furiosa/cache/
+
 # Python cache
 __pycache__/
 *.pyc
@@ -21,3 +27,33 @@ __pycache__/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# Compiled/exported model artifacts (100GB+ under outputs/)
+outputs/gpu_artifacts/
+outputs/furiosa_artifacts/
+# keep the small measurement results
+!outputs/measurements/
+
+# Model weight / external-data formats (never commit these)
+*.onnx_data
+*.onnx.data
+*.safetensors
+*.gguf
+*.pth
+*.ckpt
+*.bin
+*.msgpack
+*.h5
+*.tflite
+*.engine
+*.plan
+
+# Tokenizer / vocab blobs that can reach 10MB+
+tokenizer.json
+binary_bundle.zip
+
+# Profiling / trace dumps
+*.ncu-rep
+*.nsys-rep
+*.qdrep
+*.sqlite

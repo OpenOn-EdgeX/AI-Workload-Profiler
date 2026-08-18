@@ -15,8 +15,8 @@ def convert_cv_model(model_name: str):
     # 모델 이름에서 확장자 제거하여 폴더명 생성
     model_basename = model_name.replace(".pt", "")
     
-    # ./onnx_models/cv/{모델이름}/ 폴더에 저장
-    onnx_dir = Path("./onnx_models/cv") / model_basename
+    # ./outputs/gpu_artifacts/cv/{모델이름}/ 폴더에 저장
+    onnx_dir = Path("./outputs/gpu_artifacts/cv") / model_basename
     onnx_dir.mkdir(parents=True, exist_ok=True)
     
     onnx_path = onnx_dir / f"{model_basename}.onnx"
@@ -103,8 +103,8 @@ def convert_llm_model(model_name: str):
     # 모델 이름에서 경로 추출 (예: meta-llama/Llama-2-7b-hf -> llama-2-7b-hf)
     model_basename = model_name.split("/")[-1].lower()
     
-    # ./onnx_models/llm/{모델이름}/ 폴더에 저장
-    onnx_output_dir = Path("./onnx_models/llm") / model_basename
+    # ./outputs/gpu_artifacts/llm/{모델이름}/ 폴더에 저장
+    onnx_output_dir = Path("./outputs/gpu_artifacts/llm") / model_basename
     onnx_output_dir.mkdir(parents=True, exist_ok=True)
     
     device = "cuda" if torch.cuda.is_available() else "cpu"

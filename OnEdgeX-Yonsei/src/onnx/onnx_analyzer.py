@@ -5,21 +5,46 @@ ONNX model memory usage and FLOPs analysis tool
 Supports both CV and LLM models
 """
 
-import struct 
-import hashlib 
-import json 
-import os 
-import shutil 
-import onnx 
+import struct
+import hashlib
+import json
+import math
+import os
+import shutil
+import onnx
 import numpy as np 
 import re 
 from pathlib import Path 
 from collections import defaultdict 
-from typing import Dict ,List ,Set ,Tuple ,Optional 
+from typing import Any ,Dict ,List ,Set ,Tuple ,Optional 
 
-MB_CONVERSION_FACTOR =1024 **2 
-GB_CONVERSION_FACTOR =1024 **3 
-DEFAULT_DTYPE_SIZE =4 
+MB_CONVERSION_FACTOR =1024 **2
+GB_CONVERSION_FACTOR =1024 **3
+DEFAULT_DTYPE_SIZE =4
+
+# Tensor-core execution model for Conv, calibrated against Nsight Compute
+# (tensor-core path, bf16) on 5 torchvision CV models on L40S. cuDNN's implicit-GEMM
+# kernel pads the Conv-as-GEMM dims -- contraction K=(C_in/groups)*kh*kw and output
+# channels M=C_out -- up to its tile granularity, so grouped/depthwise/1x1 convs
+# (small K) and narrow layers (small C_out, e.g. squeezenet's 16/32/48-channel
+# squeeze/expand convs) run far more MMA work than the ideal formula counts.
+# CONV_TENSOR_CORE_OVERHEAD is the residual multiplier after K/M-padding, fit so the
+# 5 reference models land within +-10% of their ncu-measured FLOPs (see
+# outputs/measurements/results.json).
+CONV_TENSOR_CORE_K_TILE =64
+CONV_TENSOR_CORE_M_TILE =16
+CONV_TENSOR_CORE_OVERHEAD =1.265
+
+# GPU peak-memory execution model, calibrated against torch.cuda.max_memory_allocated
+# (bf16, one forward, L40S). CV: cuDNN runs bf16 convs in NHWC, so every conv layer
+# holds an extra channels-last copy of its activations alongside the NCHW tensors
+# (CV_ACTIVATION_LAYOUT_FACTOR on the liveness peak); on top of that the caching
+# allocator holds cuDNN workspace + cuBLAS handles, a near-constant residual
+# (GPU_RUNTIME_MARGIN). LLM margin is the same residual for attention/matmul
+# workspaces. Fit on 5 CV + 5 LLM reference models (outputs/measurements/results.json).
+CV_ACTIVATION_LAYOUT_FACTOR =1.5
+CV_GPU_RUNTIME_MARGIN_MB =7.0
+LLM_GPU_RUNTIME_MARGIN_MB =8.0
 
 DTYPE_SIZE_MAP :Dict [str ,int ]={
 'FLOAT':4 ,
@@ -48,10 +73,10 @@ def _project_root_dir ()->Path :
 def _onnx_models_root ()->Path :
     """
     Shared ONNX output directory for both Python and C entrypoints.
-    Default: <project_root>/onnx_models
+    Default: <project_root>/outputs/gpu_artifacts
     Override with ONEDGEX_ONNX_MODELS_DIR if needed.
     """
-    root =Path (os .environ .get ("ONEDGEX_ONNX_MODELS_DIR",_project_root_dir ()/"onnx_models"))
+    root =Path (os .environ .get ("ONEDGEX_ONNX_MODELS_DIR",_project_root_dir ()/"outputs"/"gpu_artifacts"))
     root .mkdir (parents =True ,exist_ok =True )
     return root 
 
@@ -775,7 +800,10 @@ model_type :str ="llm")->Dict [str ,List [int ]]:
                                 tensor_shapes [output_name ]=input0_shape 
 
                 elif node .op_type in ['Softmax','Sqrt','Exp','Log','Pow','Sigmoid','Tanh',
-                'Relu','Gelu','Neg','Abs','Erf','Reciprocal','Sin','Cos']:
+                'Relu','Gelu','Neg','Abs','Erf','Reciprocal','Sin','Cos',
+                'HardSwish','HardSigmoid','HardTanh','Clip','Elu','Selu',
+                'LeakyRelu','PRelu','Softplus','Mish','Swish','Sign',
+                'Floor','Ceil','Round','Not','LogSoftmax']:
                     input0_shape =tensor_shapes .get (node .input [0 ])
                     if input0_shape :
                         for output_name in node .output :
@@ -855,7 +883,32 @@ model_type :str ="llm")->Dict [str ,List [int ]]:
                         for output_name in node .output :
                             tensor_shapes [output_name ]=input0_shape 
 
-                elif node .op_type in ['Expand','Flatten']:
+                elif node .op_type =='Flatten':
+
+                    input0_shape =tensor_shapes .get (node .input [0 ])
+                    if input0_shape :
+
+                        axis =1
+                        for attr in node .attribute :
+                            if attr .name =='axis':
+                                axis =int (attr .i )
+
+                        rank =len (input0_shape )
+                        if axis <0 :
+                            axis +=rank
+                        axis =max (0 ,min (axis ,rank ))
+
+                        outer =1
+                        for d in input0_shape [:axis ]:
+                            outer *=int (d )if int (d )>0 else 1
+                        inner =1
+                        for d in input0_shape [axis :]:
+                            inner *=int (d )if int (d )>0 else 1
+
+                        for output_name in node .output :
+                            tensor_shapes [output_name ]=[outer ,inner ]
+
+                elif node .op_type =='Expand':
                     if len (node .input )>1 :
                         shape_tensor_name =node .input [1 ]
                         new_shape =tensor_shapes .get (shape_tensor_name )
@@ -982,6 +1035,48 @@ model_type :str ="llm")->Dict [str ,List [int ]]:
                         for output_name in node .output :
                             tensor_shapes [output_name ]=input_shape 
 
+                elif node .op_type in ['GlobalAveragePool','GlobalMaxPool']:
+
+                    input_shape =tensor_shapes .get (node .input [0 ])
+                    if input_shape and len (input_shape )>=4 :
+
+                        output_shape =[input_shape [0 ],input_shape [1 ]]+[1 ]*(len (input_shape )-2 )
+                        for output_name in node .output :
+                            tensor_shapes [output_name ]=output_shape
+
+                elif node .op_type =='AveragePool':
+
+                    input_shape =tensor_shapes .get (node .input [0 ])
+
+                    if input_shape and len (input_shape )>=4 :
+                        import math
+
+                        kernel_shape =[1 ,1 ]
+                        strides =[1 ,1 ]
+                        pads =[0 ,0 ,0 ,0 ]
+
+                        for attr in node .attribute :
+                            if attr .name =='kernel_shape':
+                                kernel_shape =list (attr .ints )if attr .ints else [1 ,1 ]
+                            elif attr .name =='strides':
+                                strides =list (attr .ints )if attr .ints else [1 ,1 ]
+                            elif attr .name =='pads':
+                                pads =list (attr .ints )if attr .ints else [0 ,0 ,0 ,0 ]
+
+                        kernel_h =kernel_shape [0 ]if len (kernel_shape )>0 else 1
+                        kernel_w =kernel_shape [1 ]if len (kernel_shape )>1 else kernel_h
+                        stride_h =strides [0 ]if len (strides )>0 else 1
+                        stride_w =strides [1 ]if len (strides )>1 else stride_h
+                        pad_h =pads [0 ]+pads [2 ]if len (pads )>=4 else (pads [0 ]*2 if pads else 0 )
+                        pad_w =pads [1 ]+pads [3 ]if len (pads )>=4 else (pads [1 ]*2 if len (pads )>1 else pad_h )
+
+                        H_out =math .floor ((input_shape [2 ]+pad_h -kernel_h )/stride_h )+1
+                        W_out =math .floor ((input_shape [3 ]+pad_w -kernel_w )/stride_w )+1
+
+                        output_shape =[input_shape [0 ],input_shape [1 ],H_out ,W_out ]
+                        for output_name in node .output :
+                            tensor_shapes [output_name ]=output_shape
+
                 elif node .op_type =='MaxPool':
 
                     input_shape =tensor_shapes .get (node .input [0 ])
@@ -1077,8 +1172,13 @@ def calculate_node_flops (node :onnx .NodeProto ,tensor_shapes :Dict [str ,List 
 batch_size :int =1 ,seq_len :int =512 ,
 initializer_names :Optional [Set [str ]]=None ,
 matmul_weight_only :bool =False ,
-model_type :str ="llm")->Tuple [int ,bool ]:
+model_type :str ="llm",
+gpu_execution_model :bool =False )->Tuple [int ,bool ]:
     """Calculate FLOPs for an ONNX node
+
+    gpu_execution_model=True applies the GPU (cuDNN/HF) execution corrections:
+    tensor-core tile padding for Conv, and full-sequence logits for vocab-sized
+    projections. Leave False for ideal graph FLOPs (e.g. NPU analysis).
 
     Returns:
         Tuple[int, bool]: (flops, is_supported)
@@ -1128,15 +1228,38 @@ model_type :str ="llm")->Tuple [int ,bool ]:
 
                 if matmul_weight_only and initializer_names is not None :
                     if node .input [0 ]not in initializer_names and node .input [1 ]not in initializer_names :
-                        return 0 ,True 
-                batch_dims =1 
+                        return 0 ,True
+
+                # Weight (linear-projection) matmuls: take K and N from the 2D weight
+                # initializer, which is exact, instead of trusting the propagated
+                # activation shape (shape propagation can mis-size attention outputs,
+                # e.g. qwen3 o_proj input is heads*head_dim=2048, not hidden=1024).
+                # M = all leading dims of the activation, which propagation gets right.
+                if (
+                initializer_names is not None
+                and node .input [1 ]in initializer_names
+                and len (input1_shape )==2
+                ):
+                    K =input1_shape [0 ]
+                    N =input1_shape [1 ]
+                    M =1
+                    for dim in input0_shape [:-1 ]:
+                        M *=dim
+                    # Vocab-sized projection (lm_head): many ONNX exports slice to the
+                    # last token before lm_head, but the measured GPU forward computes
+                    # logits for every position -- model the full-sequence projection.
+                    if gpu_execution_model and model_type =="llm"and N >=32000 and M <batch_size *seq_len :
+                        M =batch_size *seq_len
+                    return 2 *M *K *N ,True
+
+                batch_dims =1
                 for dim in input0_shape [:-2 ]:
-                    batch_dims *=dim 
+                    batch_dims *=dim
 
                 M =input0_shape [-2 ]
                 K =input0_shape [-1 ]
                 N =input1_shape [-1 ]
-                flops =2 *batch_dims *M *K *N 
+                flops =2 *batch_dims *M *K *N
 
         elif op_type =='Gemm'and len (node .input )>=2 :
             input0_shape =tensor_shapes .get (node .input [0 ])
@@ -1210,13 +1333,39 @@ model_type :str ="llm")->Tuple [int ,bool ]:
                     dilation_w =dilations [1 ]if len (dilations )>1 else dilation_h 
 
 
-                    import math 
-                    H_out =math .floor ((H_in +pad_h -dilation_h *(kernel_h -1 )-1 )/stride_h )+1 
-                    W_out =math .floor ((W_in +pad_w -dilation_w *(kernel_w -1 )-1 )/stride_w )+1 
+                    H_out =math .floor ((H_in +pad_h -dilation_h *(kernel_h -1 )-1 )/stride_h )+1
+                    W_out =math .floor ((W_in +pad_w -dilation_w *(kernel_w -1 )-1 )/stride_w )+1
 
 
-                flops =2 *batch *C_out *C_in *kernel_h *kernel_w *H_out *W_out 
+                if gpu_execution_model :
+                    k_padded =math .ceil (C_in *kernel_h *kernel_w /CONV_TENSOR_CORE_K_TILE )*CONV_TENSOR_CORE_K_TILE
+                    m_padded =math .ceil (C_out /CONV_TENSOR_CORE_M_TILE )*CONV_TENSOR_CORE_M_TILE
+                    flops =int (2 *batch *m_padded *k_padded *H_out *W_out *CONV_TENSOR_CORE_OVERHEAD )
+                else :
+                    flops =2 *batch *C_out *C_in *kernel_h *kernel_w *H_out *W_out
 
+
+        elif op_type in ['GlobalAveragePool','GlobalMaxPool']:
+
+            input_shape =tensor_shapes .get (node .input [0 ])if node .input else None
+            if input_shape :
+
+                flops =get_elements (input_shape )
+
+        elif op_type =='AveragePool':
+
+            output_shape =tensor_shapes .get (node .output [0 ])if node .output else None
+
+            if output_shape and len (output_shape )>=4 :
+                kernel_shape =[1 ,1 ]
+                for attr in node .attribute :
+                    if attr .name =='kernel_shape':
+                        kernel_shape =list (attr .ints )if attr .ints else [1 ,1 ]
+
+                kernel_h =kernel_shape [0 ]if len (kernel_shape )>0 else 1
+                kernel_w =kernel_shape [1 ]if len (kernel_shape )>1 else kernel_h
+
+                flops =get_elements (output_shape )*kernel_h *kernel_w
 
         elif op_type =='MaxPool':
 
@@ -1252,7 +1401,8 @@ model_type :str ="llm")->Tuple [int ,bool ]:
         elif op_type in ['Relu','Tanh','Sigmoid','Gelu','Exp','Log','Sqrt',
         'Abs','Neg','Reciprocal','Sin','Cos','Tan',
         'Erf','Ceil','Floor','Round','Sign','Not',
-        'Selu','Elu','LeakyRelu','PRelu','Softplus']:
+        'Selu','Elu','LeakyRelu','PRelu','Softplus',
+        'HardSwish','HardSigmoid','HardTanh','Clip','Mish','Swish']:
             input_shape =tensor_shapes .get (node .input [0 ])if node .input else None 
             if input_shape :
                 flops =get_elements (input_shape )
@@ -1356,8 +1506,16 @@ def calculate_total_flops (model :onnx .ModelProto ,batch_size :int =1 ,seq_len 
 img_height :int =224 ,img_width :int =224 ,channels :int =3 ,
 latent_height :int =128 ,latent_width :int =128 ,hidden_size :int =2048 ,
 model_type :str ="llm",
-matmul_weight_only :bool =False )->Tuple [int ,Dict ]:
-    """Calculate total FLOPs for an ONNX model"""
+matmul_weight_only :bool =False ,
+gpu_execution_model :bool =False )->Tuple [int ,Dict ]:
+    """Calculate total FLOPs for an ONNX model
+
+    Default: ideal graph FLOPs (pure op count from the graph, no hardware model).
+    gpu_execution_model=True additionally models what a GPU actually executes
+    (tensor-core tile padding for Conv, full-sequence logits / lm_head
+    reconstruction for body-only LLM exports) -- use it when comparing against
+    GPU hardware measurements (Nsight Compute).
+    """
 
 
     input_names ={inp .name for inp in model .graph .input }
@@ -1547,7 +1705,7 @@ matmul_weight_only :bool =False )->Tuple [int ,Dict ]:
             continue 
 
 
-        node_flops ,is_supported =calculate_node_flops (node ,tensor_shapes ,batch_size ,seq_len ,model_type =model_type )
+        node_flops ,is_supported =calculate_node_flops (node ,tensor_shapes ,batch_size ,seq_len ,initializer_names =initializer_names ,model_type =model_type ,gpu_execution_model =gpu_execution_model )
         total_flops +=node_flops 
 
         if op_type not in flops_by_op :
@@ -1581,6 +1739,36 @@ matmul_weight_only :bool =False )->Tuple [int ,Dict ]:
         for op_type ,count in sorted (op_type_counts .items (),key =lambda x :x [1 ],reverse =True ):
             print (f"  - {op_type }: {count } node(s)")
         print ("="*70 +"\n")
+
+    # Transformer-body-only exports (graph output = last_hidden_state, no lm_head,
+    # e.g. tied-embedding optimum exports of qwen2.5-1.5b/3b, llama-3.2) miss the
+    # vocab projection entirely, while the measured GPU forward runs the full
+    # ForCausalLM incl. logits for every position. If no vocab-sized output exists,
+    # reconstruct lm_head analytically from the (tied) embedding initializer.
+    if gpu_execution_model and model_type =="llm":
+        _VOCAB_MIN =32000
+        has_vocab_output =False
+        for out in model .graph .output :
+            out_shape =tensor_shapes .get (out .name )
+            if not out_shape :
+                out_shape =[int (d .dim_value )for d in out .type .tensor_type .shape .dim if d .dim_value >0 ]
+            if out_shape and out_shape [-1 ]>=_VOCAB_MIN :
+                has_vocab_output =True
+                break
+        if not has_vocab_output :
+            vocab_size ,embed_hidden =0 ,0
+            for init in model .graph .initializer :
+                dims =list (init .dims )
+                if len (dims )==2 and dims [0 ]>=_VOCAB_MIN and dims [1 ]<dims [0 ]:
+                    vocab_size ,embed_hidden =int (dims [0 ]),int (dims [1 ])
+                    break
+            if vocab_size >0 and embed_hidden >0 :
+                lm_head_flops =2 *batch_size *seq_len *embed_hidden *vocab_size
+                total_flops +=lm_head_flops
+                if 'MatMul'not in flops_by_op :
+                    flops_by_op ['MatMul']={'count':0 ,'flops':0 }
+                flops_by_op ['MatMul']['count']+=1
+                flops_by_op ['MatMul']['flops']+=lm_head_flops
 
 
 
@@ -2213,6 +2401,7 @@ img_width :int =224 ,
 channels :int =3 ,
 bytes_per_elem :int =4 ,
 float_dtype_size_override :Optional [int ]=None ,
+gpu_execution_model :bool =False ,
 )->Dict :
     initializer_names ={init .name for init in model .graph .initializer }
 
@@ -2282,11 +2471,20 @@ float_dtype_size_override :Optional [int ]=None ,
     )
 
     
+    # Default: the pure graph-liveness activation peak. GPU execution model adds
+    # the channels-last copies cuDNN keeps live for bf16 convs plus the
+    # near-constant workspace margin (calibrated vs torch.cuda peak on L40S).
+    activation_bytes =activation_result ['max_activation_buffer_bytes']
+    if gpu_execution_model :
+        activation_bytes =int (
+        activation_bytes *CV_ACTIVATION_LAYOUT_FACTOR +
+        CV_GPU_RUNTIME_MARGIN_MB *MB_CONVERSION_FACTOR
+        )
     total_memory =(
     total_weight_memory +
     total_input_memory +
     total_output_memory +
-    activation_result ['max_activation_buffer_bytes']
+    activation_bytes
     )
 
     return {
@@ -2296,8 +2494,8 @@ float_dtype_size_override :Optional [int ]=None ,
     'input_memory_bytes':total_input_memory ,
     'output_memory_mb':total_output_memory /MB_CONVERSION_FACTOR ,
     'output_memory_bytes':total_output_memory ,
-    'activation_buffer_mb':activation_result ['max_activation_buffer_mb'],
-    'activation_buffer_bytes':activation_result ['max_activation_buffer_bytes'],
+    'activation_buffer_mb':activation_bytes /MB_CONVERSION_FACTOR ,
+    'activation_buffer_bytes':activation_bytes ,
     'peak_active_tensors':activation_result ['peak_active_tensors'],
     'total_intermediate_tensors':activation_result ['total_intermediate_tensors'],
     'total_memory_mb':total_memory /MB_CONVERSION_FACTOR ,
@@ -2312,6 +2510,7 @@ batch_size :int =1 ,
 seq_len :int =1024 ,
 bytes_per_elem :int =4 ,
 float_dtype_size_override :Optional [int ]=None ,
+gpu_execution_model :bool =False ,
 )->Dict :
     hidden_dim =0 
     for initializer in model .graph .initializer :
@@ -2383,141 +2582,68 @@ float_dtype_size_override :Optional [int ]=None ,
             if attn_count >0 :
                 num_layers =max (1 ,attn_count //4 )
 
-    kv_cache =0 
-    if hidden_dim >0 and num_layers >0 :
-        bytes_per_element =float_dtype_size_override if float_dtype_size_override is not None else bytes_per_elem 
-        kv_cache =num_layers *2 *seq_len *hidden_dim *bytes_per_element 
+    bytes_per_element =float_dtype_size_override if float_dtype_size_override is not None else bytes_per_elem
 
-        
-        
-        
-    try :
-    
-        model_with_shapes =onnx .shape_inference .infer_shapes (model ,check_type =True ,strict_mode =False )
-    except Exception :
-        model_with_shapes =model 
+    # --- Analytic transformer peak-memory model (calibrated against
+    # torch.cuda.max_memory_allocated of one bf16 prefill forward on L40S).
+    # The old graph-liveness simulation silently returned 0 for >2GB external-data
+    # models (shape inference fails) and grossly overestimated otherwise; the peak
+    # of a real HF forward is instead dominated by a handful of analytic terms:
+    #   logits  : b*s*vocab -- the single largest activation. Body-only exports
+    #             (output = last_hidden_state) don't contain it, so it is added
+    #             from the tied embedding's vocab size.
+    #   kv      : per-layer K/V at the true GQA width (k_proj output dim), NOT
+    #             hidden_dim -- hidden_dim overestimates GQA models by up to 8x.
+    #   work    : transient per-layer working set (residual streams + mlp
+    #             intermediate), b*s*(3h + inter).
+    #   margin  : CUDA/cuBLAS workspace + allocator rounding, near-constant.
+    _VOCAB_MIN =32000
 
-    initializer_names ={init .name for init in model_with_shapes .graph .initializer }
-    graph_input_names ={inp .name for inp in model_with_shapes .graph .input }
-    graph_output_names ={out .name for out in model_with_shapes .graph .output }
+    vocab_size =0
+    for init in model .graph .initializer :
+        dims =list (init .dims )
+        if len (dims )==2 and dims [0 ]>=_VOCAB_MIN and dims [1 ]<dims [0 ]:
+            vocab_size =int (dims [0 ])
+            break
 
-    
-    activation_names =set ()
-    for node in model_with_shapes .graph .node :
-        for output in node .output :
-            if output not in graph_input_names and output not in graph_output_names and output not in initializer_names :
-                activation_names .add (output )
+    kv_dim =hidden_dim
+    for init in model .graph .initializer :
+        if 'k_proj'in init .name .lower ()and len (init .dims )==2 :
+            kv_dim =int (min (init .dims ))
+            break
 
-                
-    tensor_sizes :Dict [str ,int ]={}
-    value_info_map ={}
-    for vi in model_with_shapes .graph .value_info :
-        value_info_map [vi .name ]=vi 
+    inter_dim =0
+    if hidden_dim >0 :
+        for init in model .graph .initializer :
+            dims =list (init .dims )
+            if len (dims )==2 and hidden_dim in dims :
+                other =dims [1 ]if dims [0 ]==hidden_dim else dims [0 ]
+                if hidden_dim <other <_VOCAB_MIN :
+                    inter_dim =max (inter_dim ,int (other ))
 
-        
-    for inp in model_with_shapes .graph .input :
-        if inp .name not in initializer_names :
-            value_info_map [inp .name ]=inp 
-    for out in model_with_shapes .graph .output :
-        value_info_map [out .name ]=out 
+    kv_cache =0
+    if kv_dim >0 and num_layers >0 :
+        kv_cache =num_layers *2 *batch_size *seq_len *kv_dim *bytes_per_element
 
-        
-    for act_name in activation_names :
-        if act_name in value_info_map :
-            vi =value_info_map [act_name ]
-            shape =[]
-            for dim in vi .type .tensor_type .shape .dim :
-                if dim .HasField ('dim_value')and dim .dim_value >0 :
-                    shape .append (dim .dim_value )
-                elif dim .HasField ('dim_param'):
-                
-                    if dim .dim_param =='batch_size'or 'batch'in dim .dim_param .lower ():
-                        shape .append (batch_size )
-                    elif 'seq'in dim .dim_param .lower ()or 'length'in dim .dim_param .lower ():
-                        shape .append (seq_len )
-                    elif 'hidden'in dim .dim_param .lower ()or 'dim'in dim .dim_param .lower ():
-                        shape .append (hidden_dim if hidden_dim >0 else 768 )
-                    else :
-                        shape .append (1 )
-                else :
-                    shape .append (1 )
+    has_vocab_output =total_output_memory >=batch_size *seq_len *_VOCAB_MIN *1
+    logits_bytes =0
+    if gpu_execution_model and vocab_size >0 and not has_vocab_output :
+        # body-only export: the measured GPU forward still materialises full logits
+        logits_bytes =batch_size *seq_len *vocab_size *bytes_per_element
 
-            if shape :
-                dtype_str =onnx .TensorProto .DataType .Name (vi .type .tensor_type .elem_type )
-                tensor_sizes [act_name ]=get_tensor_size (
-                shape ,
-                dtype_str ,
-                fallback_bytes =bytes_per_elem ,
-                float_dtype_size_override =float_dtype_size_override ,
-                )
+    work_bytes =batch_size *seq_len *(3 *hidden_dim +inter_dim )*bytes_per_element if hidden_dim >0 else 0
 
-                
-                
-    from collections import defaultdict 
-    tensor_consumers :Dict [str ,List [int ]]=defaultdict (list )
-    tensor_producer :Dict [str ,int ]={}
-
-    for i ,node in enumerate (model_with_shapes .graph .node ):
-        for output in node .output :
-            if output in activation_names :
-                tensor_producer [output ]=i 
-        for input_tensor in node .input :
-            if input_tensor in activation_names :
-                tensor_consumers [input_tensor ].append (i )
-
-                
-    active_tensors :Set [str ]=set ()
-    max_active_memory =0 
-    current_activation_memory =0 
-
-    
-    for inp_name in graph_input_names :
-        if inp_name not in initializer_names and inp_name in tensor_sizes :
-            active_tensors .add (inp_name )
-            current_activation_memory +=tensor_sizes [inp_name ]
-
-            
-    for i ,node in enumerate (model_with_shapes .graph .node ):
-    
-        temp_output_memory =0 
-        for output in node .output :
-            if output in activation_names and output in tensor_sizes :
-                if output not in active_tensors :
-                    temp_output_memory +=tensor_sizes [output ]
-
-                    
-        temp_memory =current_activation_memory +temp_output_memory 
-        max_active_memory =max (max_active_memory ,temp_memory )
-
-        
-        for output in node .output :
-            if output in activation_names and output in tensor_sizes :
-                if output not in active_tensors :
-                    active_tensors .add (output )
-                    current_activation_memory +=tensor_sizes [output ]
-
-                    
-        for input_tensor in node .input :
-            if input_tensor in activation_names :
-                remaining_uses =[idx for idx in tensor_consumers [input_tensor ]if idx >i ]
-                if not remaining_uses and input_tensor in active_tensors :
-                    if input_tensor not in graph_output_names :
-                        active_tensors .remove (input_tensor )
-                        current_activation_memory -=tensor_sizes [input_tensor ]
-                        if current_activation_memory <0 :
-                            current_activation_memory =0 
-
-        max_active_memory =max (max_active_memory ,current_activation_memory )
-
-    activation_buffer_bytes =max_active_memory 
-    activation_buffer_mb =activation_buffer_bytes /MB_CONVERSION_FACTOR 
+    activation_buffer_bytes =logits_bytes +work_bytes
+    if gpu_execution_model :
+        activation_buffer_bytes +=int (LLM_GPU_RUNTIME_MARGIN_MB *MB_CONVERSION_FACTOR )
+    activation_buffer_mb =activation_buffer_bytes /MB_CONVERSION_FACTOR
 
     total_memory =(
     total_weight_memory +
     total_input_memory +
     total_output_memory +
     kv_cache +
-    activation_buffer_bytes 
+    activation_buffer_bytes
     )
 
     return {
@@ -2983,6 +3109,113 @@ def _pick_optimum_llm_task (model_name :str )->str :
     return "text-generation"
 
 
+def _config_value(config: Any, names: Tuple[str, ...], default: Any = None) -> Any:
+    for name in names:
+        value = getattr(config, name, None)
+        if value is not None:
+            return value
+    return default
+
+
+def analyze_llm_config_model(
+    model_name: str,
+    batch_size: int = 1,
+    seq_len: int = 1024,
+    dtype: str = "auto",
+    skip_flops: bool = False,
+) -> Dict:
+    """Estimate an HF causal LM from config when ONNX export support is unavailable."""
+    from transformers import AutoConfig
+
+    resolved_model_name = resolve_llm_model_name(model_name)
+    config = AutoConfig.from_pretrained(resolved_model_name)
+    model_type = str(getattr(config, "model_type", "")).lower()
+
+    hidden_dim = int(_config_value(config, ("hidden_size", "n_embd", "d_model")))
+    num_layers = int(_config_value(config, ("num_hidden_layers", "num_layers", "n_layer")))
+    num_heads = int(_config_value(config, ("num_attention_heads", "n_head"), 1))
+    kv_heads = int(_config_value(config, ("num_key_value_heads",), num_heads))
+    head_dim = int(_config_value(config, ("head_dim",), max(1, hidden_dim // max(1, num_heads))))
+    intermediate_size = int(_config_value(config, ("intermediate_size", "n_inner"), 4 * hidden_dim))
+    vocab_size = int(_config_value(config, ("vocab_size",), 0))
+
+    if hidden_dim <= 0 or num_layers <= 0 or vocab_size <= 0:
+        raise ValueError(f"Cannot estimate LLM from config for {resolved_model_name}")
+
+    dtype_bytes = dtype_hint_to_bytes(dtype) or DEFAULT_DTYPE_SIZE
+    kv_hidden_dim = kv_heads * head_dim
+    gated_mlp_types = {
+        "baichuan",
+        "falcon",
+        "gemma",
+        "gemma2",
+        "gemma3",
+        "llama",
+        "mistral",
+        "mixtral",
+        "phi",
+        "phi3",
+        "phi4",
+        "qwen2",
+        "qwen3",
+    }
+    mlp_factor = 3 if model_type in gated_mlp_types else 2
+
+    embed_params = vocab_size * hidden_dim
+    attn_params_per_layer = (2 * hidden_dim * hidden_dim) + (2 * hidden_dim * kv_hidden_dim)
+    mlp_params_per_layer = mlp_factor * hidden_dim * intermediate_size
+    norm_params = num_layers * hidden_dim * 4
+    tie_embeddings = bool(getattr(config, "tie_word_embeddings", True))
+    lm_head_params = 0 if tie_embeddings else vocab_size * hidden_dim
+    total_params = embed_params + num_layers * (attn_params_per_layer + mlp_params_per_layer) + norm_params + lm_head_params
+
+    total_weight_memory = total_params * dtype_bytes
+    total_input_memory = batch_size * seq_len * 8
+    total_output_memory = batch_size * seq_len * vocab_size * dtype_bytes
+    kv_cache = batch_size * num_layers * 2 * seq_len * kv_hidden_dim * dtype_bytes
+    activation_buffer = batch_size * seq_len * hidden_dim * dtype_bytes * 8
+    total_memory = total_weight_memory + total_input_memory + total_output_memory + kv_cache + activation_buffer
+
+    result = {
+        "model_path": resolved_model_name,
+        "model_type": "llm",
+        "analysis_source": "hf_config_estimate",
+        "batch_size": batch_size,
+        "dtype": normalize_dtype_hint(dtype),
+        "weight_memory_gb": total_weight_memory / GB_CONVERSION_FACTOR,
+        "kv_cache_gb": kv_cache / GB_CONVERSION_FACTOR,
+        "input_memory_mb": total_input_memory / MB_CONVERSION_FACTOR,
+        "output_memory_mb": total_output_memory / MB_CONVERSION_FACTOR,
+        "activation_buffer_mb": activation_buffer / MB_CONVERSION_FACTOR,
+        "total_memory_gb": total_memory / GB_CONVERSION_FACTOR,
+        "num_layers": num_layers,
+        "hidden_dim": hidden_dim,
+        "num_attention_heads": num_heads,
+        "num_key_value_heads": kv_heads,
+        "intermediate_size": intermediate_size,
+        "vocab_size": vocab_size,
+        "parameter_count": total_params,
+    }
+
+    if not skip_flops:
+        linear_flops = 2 * batch_size * seq_len * num_layers * (attn_params_per_layer + mlp_params_per_layer)
+        attention_flops = 4 * batch_size * num_layers * seq_len * seq_len * hidden_dim
+        lm_head_flops = 2 * batch_size * seq_len * hidden_dim * vocab_size
+        total_flops = linear_flops + attention_flops + lm_head_flops
+        result.update(
+            {
+                "flops": total_flops / 1e9,
+                "flops_by_op": {
+                    "ConfigLinear": {"count": num_layers, "flops": linear_flops},
+                    "ConfigAttention": {"count": num_layers, "flops": attention_flops},
+                    "ConfigLMHead": {"count": 1, "flops": lm_head_flops},
+                },
+            }
+        )
+
+    return result
+
+
 def export_llm_to_onnx (model_name :str )->Path :
     """
     Download LLM from Hugging Face Hub and export to ONNX.
@@ -3015,7 +3248,12 @@ def export_llm_to_onnx (model_name :str )->Path :
     tmp_export_dir =_temp_export_dir ("llm",model_basename )
 
     preferred_task =_pick_optimum_llm_task (resolved_model_name )
-    export_tasks =[preferred_task ]if preferred_task =="feature-extraction"else ["text-generation","feature-extraction"]
+    # For a causal LM, feature-extraction exports only the hidden states and
+    # drops the lm_head -- a large share of the FLOPs (the vocab projection).
+    # Silently falling back to it produces a headless graph that undercounts
+    # compute (e.g. Qwen3-0.6B measured 108 vs 152 GFLOPs), so never fall back:
+    # if text-generation fails, raise loudly instead of analyzing a partial graph.
+    export_tasks =[preferred_task ]if preferred_task =="feature-extraction"else ["text-generation"]
 
     print (f"ONNX model not found. Downloading from Hugging Face and converting to ONNX: {resolved_model_name }")
     print (f"Starting ONNX conversion (using optimum, device={device }, preferred_task={preferred_task })...")
@@ -3875,11 +4113,12 @@ latent_height :int =128 ,
 latent_width :int =128 ,
 hidden_size :int =2048 ,
 dtype :str ="auto",
-skip_flops :bool =False 
+skip_flops :bool =False ,
+gpu_execution_model :bool =False
 )->Dict :
     """
     Analyze memory usage and FLOPs of an ONNX model
-    
+
     Args:
         model_path: ONNX model file path or model name (HF repo id or local path)
         model_type: Model type ("cv", "llm", or "diffusion")
@@ -3892,6 +4131,10 @@ skip_flops :bool =False
         hidden_size: Hidden size for diffusion encoder_hidden_states (default: 2048)
         dtype: Assumed runtime floating-point dtype for memory formulas (auto|fp16|bf16|fp32)
         skip_flops: Skip FLOPs calculation (default: False)
+        gpu_execution_model: False (default) = ideal graph numbers. True = model what
+                             a GPU actually executes/allocates (tensor-core padding,
+                             lm_head reconstruction, cuDNN workspace margins) for
+                             comparison against GPU measurements.
     
     Returns:
         Analysis result dictionary:
@@ -3914,7 +4157,18 @@ skip_flops :bool =False
     
     if onnx_path is None :
         if model_type =="llm":
-            onnx_path =export_llm_to_onnx (model_path )
+            try :
+                onnx_path =export_llm_to_onnx (model_path )
+            except ModuleNotFoundError as exc :
+                if str (exc ).startswith ("No module named 'optimum.exporters.onnx'"):
+                    return analyze_llm_config_model (
+                    model_name =model_path ,
+                    batch_size =batch_size ,
+                    seq_len =seq_len ,
+                    dtype =dtype ,
+                    skip_flops =skip_flops ,
+                    )
+                raise 
         elif model_type =="cv":
             onnx_path =export_cv_to_onnx (model_path ,img_height =img_height ,img_width =img_width )
         elif model_type =="diffusion":
@@ -3967,6 +4221,7 @@ skip_flops :bool =False
     "hidden_size":hidden_size ,
     "dtype":dtype ,
     "skip_flops":skip_flops ,
+    "gpu_execution_model":gpu_execution_model ,
     })
     cached =_load_analysis_cache (cache_key )
     if cached is not None :
@@ -3993,6 +4248,7 @@ skip_flops :bool =False
         channels =3 ,
         bytes_per_elem =4 ,
         float_dtype_size_override =dtype_bytes ,
+        gpu_execution_model =gpu_execution_model ,
         )
         result .update ({
         'weight_memory_mb':memory_result ['weight_memory_mb'],
@@ -4010,6 +4266,7 @@ skip_flops :bool =False
         seq_len =seq_len ,
         bytes_per_elem =4 ,
         float_dtype_size_override =dtype_bytes ,
+        gpu_execution_model =gpu_execution_model ,
         )
         result .update ({
         'weight_memory_gb':memory_result ['weight_memory_gb'],
@@ -4086,7 +4343,8 @@ skip_flops :bool =False
             img_height =img_height ,
             img_width =img_width ,
             channels =3 ,
-            model_type ="cv"
+            model_type ="cv",
+            gpu_execution_model =gpu_execution_model
             )
         elif model_type =="diffusion":
             total_flops ,flops_by_op =calculate_total_flops (
@@ -4099,7 +4357,8 @@ skip_flops :bool =False
             latent_height =latent_height ,
             latent_width =latent_width ,
             hidden_size =hidden_size ,
-            model_type ="diffusion"
+            model_type ="diffusion",
+            gpu_execution_model =gpu_execution_model
             )
         elif model_type =="rnn":
             total_flops ,flops_by_op =calculate_total_flops (
@@ -4130,7 +4389,8 @@ skip_flops :bool =False
             img_height =0 ,
             img_width =0 ,
             channels =3 ,
-            model_type ="llm"
+            model_type ="llm",
+            gpu_execution_model =gpu_execution_model
             )
 
         result .update ({

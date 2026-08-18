@@ -112,11 +112,37 @@ Examples:
         help="Skip FLOPs calculation (memory analysis only)",
     )
     parser.add_argument(
+        "--gpu",
+        action="store_true",
+        help="Model actual GPU execution (tensor-core padding, lm_head reconstruction, "
+             "cuDNN workspace margins) instead of ideal graph numbers. Use when "
+             "comparing against GPU measurements (ncu / torch.cuda peak).",
+    )
+    parser.add_argument(
         "--sd_components",
         action="store_true",
         help="For model_type=diffusion: analyze text encoder, UNet, VAE decoder separately and aggregate",
     )
-    
+    parser.add_argument(
+        "--target",
+        type=str,
+        default="generic",
+        choices=["generic", "rngd"],
+        help="Analysis target: generic (virtual resource pool) or rngd (Furiosa NPU)",
+    )
+    parser.add_argument(
+        "--dtype",
+        type=str,
+        default="bf16",
+        choices=["bf16", "fp16", "fp8", "int8", "fp32"],
+        help="Target dtype for --target rngd (default: bf16)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show per-op breakdown (--target rngd)",
+    )
+
     args = parser.parse_args()
     
     try:
@@ -154,6 +180,28 @@ Examples:
             latent_height = args.latent_height
             latent_width = args.latent_width
         
+        if args.target == "rngd":
+            # RNGD has no ONNX frontend; the graph is used only as a static
+            # description, so this path reports coverage and a roofline
+            # estimate instead of a virtual-resource recommendation.
+            from rngd_analyzer import analyze_for_rngd, format_report
+
+            report = analyze_for_rngd(
+                model_path=args.model_name,
+                model_type=args.model_type,
+                batch_size=args.batch_size,
+                seq_len=seq_len,
+                img_height=img_height,
+                img_width=img_width,
+                latent_height=latent_height,
+                latent_width=latent_width,
+                hidden_size=args.hidden_size,
+                dtype=args.dtype,
+            )
+            for line in format_report(report, verbose=args.verbose):
+                print(line)
+            return 0
+
         if args.model_type == "diffusion" and args.sd_components:
             # Stable Diffusion 전체 구성요소(Text encoder / UNet / VAE decoder) 분리 분석
             sd_res = analyze_stable_diffusion_components(
@@ -218,7 +266,8 @@ Examples:
                 latent_height=latent_height,
                 latent_width=latent_width,
                 hidden_size=args.hidden_size,
-                skip_flops=args.skip_flops
+                skip_flops=args.skip_flops,
+                gpu_execution_model=args.gpu
             )
         
         print("Memory:")

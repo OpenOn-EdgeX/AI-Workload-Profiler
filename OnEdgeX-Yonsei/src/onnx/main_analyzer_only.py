@@ -62,7 +62,7 @@ def _onnx_models_root ()->Path :
     Default: <project_root>/onnx_models
     Override with ONEDGEX_ONNX_MODELS_DIR if needed.
     """
-    root =Path (os .environ .get ("ONEDGEX_ONNX_MODELS_DIR",_project_root_dir ()/"onnx_models"))
+    root =Path (os .environ .get ("ONEDGEX_ONNX_MODELS_DIR",_project_root_dir ()/"outputs"/"onnx_models"))
     root .mkdir (parents =True ,exist_ok =True )
     return root 
 

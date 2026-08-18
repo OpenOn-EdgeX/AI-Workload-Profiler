@@ -1,0 +1,17 @@
+=== CV (FLOPs: 내기술 ideal/RNGD타일 -- NPU엔 HW 카운터 없음, 그래프는 GPU ncu로 검증됨 / mem: weights+IO vs device payload / time: 캘리브레이션 모델 vs PE cycle) ===
+model                PE |   FLOPs  HW-eff |    예측mem    실측mem       오차 |    예측time    실측time       오차
+resnet50              4 |   8.20G   9.37G |     49.0     49.0     0.0% |     2.89ms     1.76ms   -38.9%
+resnet101             4 |  15.63G  17.87G |     85.2     85.2     0.0% |     4.70ms     3.36ms   -28.4%
+resnet18              4 |   3.63G   4.06G |     22.6     22.6     0.0% |     0.97ms     1.53ms    58.2%
+mobilenet_v3_small    4 |   0.11G   0.28G |      5.1      5.1     0.4% |     0.49ms     0.41ms   -16.1%
+squeezenet1_1         4 |   0.70G   0.79G |      2.6      2.6     0.3% |     0.46ms     0.26ms   -43.6%
+
+=== LLM (FLOPs: 그래프 정적 @seq128 / per-token -- GPU ncu로 검증, NPU엔 카운터 없음 / mem: tied weights+IO2048+binary vs 런타임 load plan) ===
+model                  |  FLOPs@128  FLOPs/tok |    예측mem    실측mem       오차
+qwen2.5-0.5b-instruct  |     128.0G      1.00G |     3003     3003     0.0%
+qwen3-0.6b             |     155.6G      1.19G |     3198     3195    -0.1%
+qwen2.5-1.5b           |     337.5G      2.62G |     5005     5022     0.3%
+qwen2.5-3b             |     715.5G      5.55G |     7947     7992     0.6%
+llama-3.2-3b           |     725.7G      5.64G |     8189     8212     0.3%
+
+오차 = (실측/예측 - 1). 실측 칸이 비면 아직 그 측정이 없음 (python src/profiler/measure.py --device npu 로 생성).

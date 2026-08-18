@@ -1,0 +1,54 @@
+# RNGD / Furiosa SDK packages.
+#
+# Install AFTER requirement.txt, and with --no-deps:
+#
+#     pip install -r requirement.txt
+#     pip install -r requirements-rngd.txt --no-deps
+#
+# --no-deps is required, not a shortcut. The 2026.3.0 SDK ships a dependency
+# cycle that pip cannot resolve:
+#
+#     furiosa-llm    2026.3.0 -> furiosa-models ~= 2026.2.0
+#     furiosa-models 2026.2.0 -> furiosa-torch == 2026.2.0
+#     but the SDK's own torch integration is furiosa-torch 2026.3.0
+#
+# Three packages have no 2026.3.0 release at all -- these are already their
+# latest published versions, confirmed against the index:
+#
+#     furiosa-models          latest 2026.2.0
+#     furiosa-native-runtime  latest 2026.2.1
+#     furiosa-smi-py          latest 2026.1.2
+#
+# So the SDK cannot be pinned to a single 2026.3.0 line. furiosa-models was not
+# rebumped for the 2026.3.0 release, which is what makes a strict resolve fail
+# with "ResolutionImpossible".
+#
+# The working environment on this machine runs 2026.3.0 alongside these older
+# components and is fine; `pip check` flags the mismatch, and that warning is
+# expected. Do not "fix" it by downgrading furiosa-torch to 2026.2.0 --
+# src/furiosa/bench.py and src/onnx/rngd_analyzer.py both target the 2026.3.0
+# API (DfgModule / Profiler / furiosa:N devices), which 2026.2.0 lacks.
+#
+# These install from public PyPI; no private index or credentials needed.
+#
+# Versions below are pinned to the verified-working `rngd` conda env and are
+# each the latest available. The 2026.3.0 group moves as a set.
+furiosa-torch==2026.3.0
+furiosa-torch-ext==2026.3.0
+furiosa-kernels==2026.3.0
+furiosa-llm==2026.3.0
+furiosa-llm-native==2026.3.0
+furiosa-native-llm-common==2026.3.0
+furiosa-tcc==2026.3.0
+
+# No 2026.3.0 exists for these; latest published versions.
+furiosa-native-runtime==2026.2.1
+furiosa-models==2026.2.0
+furiosa-smi-py==2026.1.2
+
+# Transitive deps that --no-deps will skip. Pinned where the SDK is strict.
+requests==2.32.2
+numpy>=2.2.6
+gitpython
+more-itertools
+PyYAML

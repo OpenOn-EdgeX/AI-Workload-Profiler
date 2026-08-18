@@ -1,22 +1,27 @@
 APP ?= k8s-demo
 NAMESPACE ?= default
 IMAGE ?= seungwon12/k8s-demo:0.5
+FURIOSA_IMAGE ?= seungwon12/k8s-demo-furiosa:0.1
 K8S_FILE ?= k8s.yaml
+FURIOSA_K8S_FILE ?= k8s-rngd.yaml
 KUBECTL ?= kubectl
 DOCKER ?= sudo docker
 KUBECONFIG ?= $(HOME)/.kube/config
 NVIDIA_DEVICE_PLUGIN_VERSION ?= v0.17.1
 NVIDIA_DEVICE_PLUGIN_URL ?= https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/$(NVIDIA_DEVICE_PLUGIN_VERSION)/deployments/static/nvidia-device-plugin.yml
 
-.PHONY: help clean reset build push apply deploy recreate from-scratch hf-secret gpu-plugin-install gpu-plugin-status gpu-capacity status logs pf infer-llm infer-cv perf llm-128 cv-10 perf-llm perf-cv perf-host-setup
+.PHONY: help clean reset build push build-furiosa push-furiosa apply deploy deploy-furiosa recreate from-scratch hf-secret gpu-plugin-install gpu-plugin-status gpu-capacity status logs pf infer-llm infer-cv perf llm-128 cv-10 perf-llm perf-cv perf-host-setup
 
 help:
 	@echo "make clean      # 기존 k8s-demo 리소스 삭제"
 	@echo "make reset      # 리소스+잔여 파드/레플리카셋 정리"
 	@echo "make build      # docker image build"
 	@echo "make push       # docker image push"
+	@echo "make build-furiosa # Furiosa/RNGD docker image build"
+	@echo "make push-furiosa  # Furiosa/RNGD docker image push"
 	@echo "make apply      # kubectl apply"
 	@echo "make deploy     # apply + rollout status"
+	@echo "make deploy-furiosa # RNGD deployment apply + rollout status"
 	@echo "make recreate   # clean + build + push + deploy (한 번에)"
 	@echo "make from-scratch # reset + build + push + deploy (완전 초기화)"
 	@echo "make hf-secret HF_TOKEN=... # HF 토큰 시크릿 생성/갱신"
@@ -48,11 +53,21 @@ build:
 push:
 	$(DOCKER) push $(IMAGE)
 
+build-furiosa:
+	$(DOCKER) build -f Dockerfile.furiosa -t $(FURIOSA_IMAGE) .
+
+push-furiosa:
+	$(DOCKER) push $(FURIOSA_IMAGE)
+
 apply:
 	KUBECONFIG=$(KUBECONFIG) $(KUBECTL) -n $(NAMESPACE) apply -f $(K8S_FILE)
 
 deploy: apply
 	KUBECONFIG=$(KUBECONFIG) $(KUBECTL) -n $(NAMESPACE) rollout status deployment/$(APP)
+
+deploy-furiosa:
+	KUBECONFIG=$(KUBECONFIG) $(KUBECTL) -n $(NAMESPACE) apply -f $(FURIOSA_K8S_FILE)
+	KUBECONFIG=$(KUBECONFIG) $(KUBECTL) -n $(NAMESPACE) rollout status deployment/$(APP)-rngd
 
 recreate: clean build push deploy
 

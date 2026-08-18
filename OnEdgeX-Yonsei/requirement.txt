@@ -1,6 +1,9 @@
 ultralytics
-torch
-transformers
+# Pinned to 5.1.0 because furiosa-llm 2026.3.0 hard-requires transformers==5.1.0
+# (its tokenizer imports transformers.tokenization_python, which only exists in
+# the 5.x line). Without this the NPU LLM path fails at LLM() load with
+# "No module named 'transformers.tokenization_python'".
+transformers==5.1.0
 pandas
 diffusers
 fastapi
@@ -9,5 +12,43 @@ onnx
 onnxruntime
 onnxscript
 deepspeed
-pip install optimum[onnx]
+# Plain `optimum` (not optimum[onnx]): the [onnx] extra pulls optimum-onnx, which
+# pins transformers<4.58 and is therefore mutually exclusive with furiosa-llm's
+# transformers==5.1.0. The ONNX artifacts under outputs/ are already exported, so
+# optimum-onnx is not needed here. If you must re-export ONNX, do it in a separate
+# env with transformers<4.58 (pip install 'optimum[onnx]').
+optimum
 accelerate
+
+# furiosa-llm 2026.3.0 runtime dependencies. These are NOT installed by
+# requirements-rngd.txt (that file is installed with --no-deps), and the Furiosa
+# SDK does not pull them here, so they must be listed explicitly or the NPU LLM
+# path fails with a cascade of ModuleNotFoundError (orjson, partial_json_parser,
+# blake3, ...). Installed WITH dependency resolution (unlike the --no-deps SDK).
+blake3
+cachetools
+datasets>=4.0
+openai>=2.15.0
+openai-harmony==0.0.8
+orjson
+partial-json-parser==0.2.1.1.post5
+prometheus_client>=0.18.0
+pyjson5
+ray[default]
+tabulate
+
+# torch is pinned because the RNGD stack requires exactly this version
+# (furiosa-torch 2026.3.0 hard-pins torch==2.10.0). It is also fine for the
+# GPU-only paths, so both targets can share one pin.
+torch==2.10.0
+torchvision==0.25.0
+
+# RNGD / Furiosa packages are kept in requirements-rngd.txt on purpose: the SDK
+# has an internal version conflict that pip cannot resolve, so it has to be
+# installed separately with --no-deps. See that file for details.
+#
+# NOTE: furiosa-llm also pins fastapi==0.128.0, pydantic==2.12.5 and
+# uvicorn[standard]==0.30.6 for its serving API. Those are left unpinned above
+# because the LLM().generate() measurement path does not exercise the server, and
+# hard-pinning them can conflict with src/api/app.py. If the LLM path ever errors
+# with a name that points at one of these, pin it to the furiosa version then.

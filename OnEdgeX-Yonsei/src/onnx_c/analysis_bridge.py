@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import importlib.util
 import inspect
 import os
 import sys
@@ -37,6 +38,74 @@ def emit(key: str, value) -> None:
 
 def resolve_llm_model_name(model_name: str) -> str:
     return LLM_MODEL_ALIASES.get(model_name.strip().lower(), model_name)
+
+
+def _is_furiosa_llm_artifact(model_name: str) -> bool:
+    path = Path(model_name).expanduser()
+    return (
+        path.is_dir()
+        and (path / "artifact.json").exists()
+        and (path / "config.json").exists()
+        and (path / "binary_bundle.zip").exists()
+    )
+
+
+def _load_local_module(module_filename: str, module_name: str):
+    module_path = Path(__file__).resolve().parents[2] / "src" / "furiosa" / module_filename
+    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Failed to load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_furiosa_profile_module():
+    return _load_local_module("profile.py", "onedgex_furiosa_profile")
+
+
+def _load_split_profile_module():
+    return _load_local_module("profile.py", "onedgex_furiosa_profile")
+
+
+def try_emit_split_artifact_profile(args: argparse.Namespace) -> bool:
+    try:
+        module = _load_split_profile_module()
+    except Exception:
+        return False
+
+    if not module.is_split_artifact(args.model_name):
+        return False
+
+    try:
+        profile = module.analyze_split_artifact(args.model_name, selection="runtime", steps=args.num_inference_steps)
+        module.emit_kv(profile, model_type=args.model_type)
+        return True
+    except Exception as exc:
+        emit("STATUS", "ERROR")
+        emit("MESSAGE", f"Split artifact analysis failed: {str(exc).replace(chr(10), ' ')}")
+        return True
+
+
+def try_emit_furiosa_artifact_profile(args: argparse.Namespace) -> bool:
+    if args.model_type != "llm" or not _is_furiosa_llm_artifact(args.model_name):
+        return False
+
+    try:
+        module = _load_furiosa_profile_module()
+        profile = module.analyze_artifact(
+            artifact=args.model_name,
+            batch_size=args.batch_size,
+            seq_len=args.seq_len,
+            phase="prefill",
+        )
+        module.emit_kv(profile, skip_flops=args.skip_flops)
+        return True
+    except Exception as exc:
+        emit("STATUS", "ERROR")
+        emit("MESSAGE", f"Furiosa artifact analysis failed: {str(exc).replace(chr(10), ' ')}")
+        return True
 
 
 def _dtype_to_torch(dtype_hint: str, device: str):
@@ -144,6 +213,12 @@ def main() -> int:
     parser.add_argument("--sd_components", action="store_true")
     args = parser.parse_args()
 
+    if try_emit_split_artifact_profile(args):
+        return 0
+
+    if try_emit_furiosa_artifact_profile(args):
+        return 0
+
     onnx_py_dir = Path(__file__).resolve().parent.parent / "onnx"
     sys.path.insert(0, str(onnx_py_dir))
 
@@ -233,7 +308,7 @@ def main() -> int:
             emit("TOTAL_MEMORY_GB", result.get("total_memory_gb", 0.0))
         else:
             runtime_peak_gb = None
-            if args.model_type == "llm":
+            if args.model_type == "llm" and os.environ.get("ONEDGEX_MEASURE_LLM_RUNTIME", "0") == "1":
                 try:
                     runtime_peak_gb = measure_llm_peak_memory_gb(
                         model_name=args.model_name,

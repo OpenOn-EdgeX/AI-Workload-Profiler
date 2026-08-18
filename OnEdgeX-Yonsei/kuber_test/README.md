@@ -13,6 +13,7 @@ Llama2-7B를 GPU에서 돌리고, CV 10장 추론과 perf 측정을 같이 하�
 
 - `app.py`: `/generate-llm`, `/infer-cv10`, `/perf`
 - `k8s.yaml`: GPU 리소스 요청 + HF token env
+- `k8s-rngd.yaml`: Furiosa RNGD 리소스 요청 + Furiosa-LLM artifact mount
 - `Makefile`: 초기화/빌드/푸시/배포/요청/perf 자동화
 - `scripts/pod_request.sh`: 파드 내부 요청 실행
 - `scripts/pod_perf_request.sh`: 파드 내부 요청 + perf 측정
@@ -97,6 +98,36 @@ make perf-cv
 make status
 make logs
 kubectl get pods -l app=k8s-demo -w
+```
+
+## 7) Furiosa-LLM/RNGD backend
+
+기존 GPU backend는 그대로 두고, LLM만 Furiosa-LLM artifact로 바꿀 수 있습니다.
+
+로컬 실행:
+
+```bash
+python -m pip install -r requirements-furiosa.txt
+
+LLM_BACKEND=furiosa \
+FURIOSA_LLM_ARTIFACT_PATH=/home/seungwon/furiosa_artifacts/llama31_8b_W4A16KV16 \
+FURIOSA_LLM_DEVICES=npu:0 \
+python app.py
+```
+
+Kubernetes 배포는 `k8s-rngd.yaml`을 사용합니다. 먼저 artifact가 hostPath에 있어야 합니다.
+
+```bash
+cd ~/Edge/OnEdgeX-Yonsei
+conda activate rngd
+python src/furiosa/build_artifact.py \
+  --model furiosa-ai/Qwen2.5-0.5B-Instruct \
+  --output outputs/furiosa_artifacts/llm/qwen2.5-0.5b-instruct
+
+cd kuber_test
+make build-furiosa
+make push-furiosa
+make deploy-furiosa
 ```
 
 ## 트러블슈팅

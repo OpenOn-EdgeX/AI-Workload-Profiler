@@ -11,12 +11,24 @@ A tool for analyzing AI model resource usage (memory, FLOPs) and recommending op
 - **ViT-B/16** (`vit_b_16`)
 - **MobileNetV3-Large** (`mobilenet_v3_large`)
 
-### Large Language Models
-- **GPT-2** (`openai-community/gpt2`)
-- **Qwen3-0.6B** (`Qwen/Qwen3-0.6B`)
-- **Llama-2-7B** (`meta-llama/Llama-2-7b-hf`)
-- **TinyLlama-1.1B-Chat** (`TinyLlama/TinyLlama-1.1B-Chat-v1.0`)
-- **Phi-2** (`microsoft/phi-2`)
+### Large Language Models (≤3B, RNGD-buildable)
+
+Small models whose architecture the Furiosa SDK supports, so they can be
+compiled into an RNGD artifact with `src/furiosa/build_artifact.py`, not just
+statically analyzed.
+
+- **Qwen2.5-0.5B-Instruct** (`Qwen/Qwen2.5-0.5B-Instruct`) — qwen2
+- **Qwen3-0.6B** (`Qwen/Qwen3-0.6B`) — qwen3
+- **Qwen3-1.7B** (`Qwen/Qwen3-1.7B`) — qwen3
+- **TinyLlama-1.1B-Chat** (`TinyLlama/TinyLlama-1.1B-Chat-v1.0`) — llama
+- **Llama-3.2-1B** (`meta-llama/Llama-3.2-1B`) — llama
+- **Llama-3.2-3B** (`meta-llama/Llama-3.2-3B`) — llama
+- **EXAONE-3.5-2.4B-Instruct** (`LGAI-EXAONE/EXAONE-3.5-2.4B-Instruct`) — exaone
+
+SDK-supported architecture families: `llama`, `qwen2`, `qwen3`, `qwen3_moe`,
+`mistral`, `phi3`, `exaone`, `exaone4`, `gpt_oss`. Note that `gpt2` and `phi`
+(Phi-1/Phi-2) are **not** supported for building — use a Phi-3 model instead.
+GPT-2 can still be statically analyzed via the ONNX path below.
 
 ### Diffusion Models
 - **Stable Diffusion 1.x / SDXL / SD3/SD3.5** (HF repo id, e.g. `stabilityai/stable-diffusion-3.5-large`)
@@ -50,10 +62,10 @@ python src/onnx/main.py -model_type cv -model_name resnet101 -img_height 320 -im
 
 **LLM Models:**
 ```bash
-python src/onnx/main.py -model_type llm -model_name gpt2 -seq_len 512
+python src/onnx/main.py -model_type llm -model_name Qwen/Qwen2.5-0.5B-Instruct -seq_len 1024
 python src/onnx/main.py -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 1024
 python src/onnx/main.py -model_type llm -model_name TinyLlama/TinyLlama-1.1B-Chat-v1.0 -seq_len 512
-python src/onnx/main.py -model_type llm -model_name microsoft/phi-2 -seq_len 512
+python src/onnx/main.py -model_type llm -model_name meta-llama/Llama-3.2-1B -seq_len 512
 ```
 
 **Diffusion Models:**
@@ -67,6 +79,29 @@ python src/onnx/main.py -model_type diffusion -model_name stabilityai/stable-dif
 python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-large -seq_len 512
 python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-medium -seq_len 512
 ```
+
+### Building RNGD artifacts (LLM)
+
+The commands above only *analyze*. To compile a small LLM into an RNGD
+artifact, use `build_artifact.py` in the `rngd` conda env. A finished artifact
+(`artifact.json` + `binary_bundle.zip`) is skipped on re-run; pass `--force` to
+rebuild.
+
+```bash
+conda activate rngd
+
+python src/furiosa/build_artifact.py --type llm \
+  --model Qwen/Qwen3-0.6B --mode build --max-model-len 128 \
+  --output outputs/furiosa_artifacts/llm/qwen3-0.6b
+
+python src/furiosa/build_artifact.py --type llm \
+  --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 --mode build --max-model-len 128 \
+  --output outputs/furiosa_artifacts/llm/tinyllama-1.1b-chat
+```
+
+`--max-model-len 128` matches the default small-bucket length; omitting it
+requests 2048 against a 128 bucket and the build is rejected. For longer
+context, raise it and pass matching `--prefill-bucket` / `--decode-bucket`.
 
 ### Options
 
