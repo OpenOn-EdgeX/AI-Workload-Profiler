@@ -45,11 +45,12 @@ PyTorch는 CUDA 연산 중 GIL을 해제하므로 frame 수집 시 callback이 �
 ## 사용법
 
 ```bash
-make                                   # lib/libgpuperf.so + test/vecadd 빌드
+make                                   # lib/libgpuperf.so + 데모 6종 빌드
 
 gpuperf record -- ./my_app args...     # 실행 & 수집 → outputs/gperf.data/
 gpuperf record -o outputs/torch.data -- python train.py
 gpuperf record --with-perf -- python train.py  # + perf CPU 샘플링 동시 수집(병합 view)
+GPUPERF_PC=12 gpuperf record -- ./my_app       # + 커널 내부 warp PC 샘플링
 
 gpuperf report [-c 1000000] [--min-pct 0.5] [--idle]   # flat + 콜체인 트리
 gpuperf tui                            # perf report 스타일 대화형 터미널 브라우저
@@ -57,6 +58,14 @@ gpuperf script [--limit N]             # perf script 스타일 샘플 덤프
 gpuperf folded -o out.folded [--idle]  # flamegraph.pl / speedscope 입력 (값 = ns)
 gpuperf flamegraph -o flame.svg        # 자체 SVG 플레임그래프
 gpuperf view [-p 8123] [-o view.html]  # 인터랙티브 HTML 뷰어 (localhost 서빙)
+```
+
+모든 분석 명령에 `--by-request` 를 줄 수 있다. 플레임그래프는 스택이 같으면 합치므로
+같은 코드 경로를 N 번 반복하면 컬럼 하나에 폭만 N 배로 접힌다. `--by-request` 는 요청
+번호를 스택 맨 아래 프레임으로 끼워 넣어 반복을 나란히 세운다.
+
+```bash
+gpuperf flamegraph --by-request -o flame.svg
 ```
 
 `tui`는 `perf report`의 ncurses 브라우저와 같은 조작감이다. 보기 방식이 두 가지:
@@ -176,6 +185,66 @@ gpuperf whatif --target stream:0:7     # stream 단위 (dev:streamId)
 gpuperf whatif --target gpu:1          # GPU 단위
 ```
 
+## 커널 내부 샘플링 (`GPUPERF_PC`)
+
+Activity 트레이스는 커널에서 멈춘다 — `flash_attn_kernel` 이 789 ms 걸렸다까지고,
+왜 걸렸는지는 없다. `GPUPERF_PC=<n>` 은 CUPTI 의 warp PC 샘플링을 **continuous
+모드**로 켠다. 커널을 직렬화하지 않으므로 Activity 가 기록한 타이밍이 왜곡되지 않는다.
+
+```bash
+GPUPERF_PC=12 gpuperf record -- ./my_app        # 2^12 = 4096 사이클마다 샘플
+# → <pid>.pc_samples.jsonl  {"fn": <mangled>, "pc": <오프셋>, "n": <샘플 수>}
+```
+
+`n` 은 2^n 사이클 간격이고 5~31 이 유효하다. 작을수록 촘촘하지만 하드웨어 버퍼가
+차기 쉽다. 12 정도가 무난하다.
+
+PC 오프셋은 cubin 의 라인 테이블로 소스 줄까지 역매핑된다 (`-lineinfo` 로 빌드한
+경우). 데모 워크로드에서는 QK 내적 한 줄이 커널의 59%, 그 안의 FFMA 하나가 34% 로
+나온다 — Activity 로는 얻을 수 없는 층이다.
+
+```bash
+nvdisasm -g -c <cubin>       # //## File "...", line N 주석이 SASS 와 함께 나온다
+```
+
+**콜체인은 PC 가 만들지 않는다.** PC 샘플에는 시각도 correlation ID 도 없다
+(continuous 모드는 correlationId 를 0 으로 고정한다). 콜체인은 launch 콜백이 이미
+만들어 둔 것이고, PC 샘플은 **커널 이름으로** 거기에 붙어 체인의 끝을 커널 안쪽으로
+늘린다. 그래서 한 커널을 여러 호출 지점에서 launch 하면 그 샘플들을 갈라낼 수 없다.
+
+**비용** (PRO 6000, 교차 실행 + 인접 baseline 보정): 정상 상태 0%. 다만 켠 뒤 첫
+launch 에서 약 250 ms 를 한 번 낸다 — 1 초짜리 실행에는 end-to-end +20~45% 로 보이고
+긴 실행에서는 묻힌다.
+
+**제약 두 가지.** CUDA 컨텍스트는 스레드별이라 계측 스레드에서는 보이지 않는다.
+launch 콜백이 앱의 컨텍스트를 잡아 두고 넘긴다. 그리고 `cuptiPCSamplingGetData` 를
+앱 스레드 밖에서 부르면 힙이 깨진다 (`malloc_consolidate: unaligned fastbin chunk`,
+`cuptiActivityDisable` 을 다른 스레드에서 부를 때와 같은 계열). 그래서 배수는 종료
+시 앱 스레드에서 한 번만 한다. 오래 도는 서버는 하드웨어 버퍼가 넘칠 수 있고,
+CUPTI 는 넘침을 **에러가 아니라 PC 0개로** 알리므로 종료 시 유실 건수를 보고하고
+`meta.json` 의 `pc_dropped` / `pc_buffer_full` 에도 남긴다. 서빙에 쓰려면 앱이
+자기 스레드에서 배수 훅을 부르는 형태가 필요하다.
+
+## GPU 주기 샘플링을 시도했다가 접은 기록 (`GPUPERF_SAMPLE`)
+
+CUPTI Activity API 에는 샘플링 비율 knob 이 없다 — kind 단위로 전수 아니면 끔이다.
+`GPUPERF_SAMPLE="<on_ms>:<period_ms>"` 는 activity kind 를 껐다 켜서 그걸 흉내낸다.
+
+실측 결과 **시간을 벌지 못한다.** 교차 실행 + 인접 baseline 보정으로 전수 +0.4%,
+duty-cycle +0.3% 로 차이가 노이즈 안이다. 줄어드는 건 트레이스 용량뿐이다.
+(초기에 "+75%" 가 나왔던 건 구성을 블록으로 돌리는 동안 머신이 드리프트한 것과
+`CUDA_DEVICE_ORDER` 를 안 줘서 L40S 에서 돌며 전력·열 스로틀이 걸린 것이 겹친
+허상이었다.) 용량이 문제라면 duty-cycle 이 아니라 레코드 필터링이 맞는 답이다.
+
+`cuptiActivityDisable` 을 백그라운드 스레드에서 부르면 libcuda 안에서 SIGSEGV 가
+난다. `cb:` 접두를 붙이면 (`GPUPERF_SAMPLE="cb:20:200"`) toggle 을 다음 API 콜백,
+즉 CUDA 스레드에서 적용한다.
+
+## 진단 (`GPUPERF_CRASH_BT=1`)
+
+SIGSEGV/SIGABRT 에 네이티브 백트레이스를 stderr 로 찍고 재발생시킨다. 간헐적으로만
+터지는 크래시에는 디버거보다 빠르다 — 위의 두 스레드 함정 모두 이걸로 잡았다.
+
 ## coz (온라인 causal profiling — 진짜 COZ)
 
 기록·재생이 아니라 **실행 중에 delay를 주입**하는 COZ 원형의 GPU 구현.
@@ -290,9 +359,17 @@ activity 레코드로 spin별 실효 변위(뒤에 실제 커널이 붙었는지
 ## 파일 구조
 
 ```
-src/gpuperf_preload.cpp   CUPTI 트레이서 (LD_PRELOAD)
-bin/gpuperf               CLI (record/report/script/folded/flamegraph)
+src/gpuperf_preload.cpp   CUPTI 트레이서 (LD_PRELOAD): Activity + 콜백 + PC 샘플링
+src/gpuperf_coz.cpp       온라인 causal profiling (지연 주입)
+bin/gpuperf               CLI (record/report/tui/script/folded/flamegraph/view/
+                               requests/whatif/coz)
+include/gpuperf.h         앱이 쓰는 매크로 (GPUPERF_MARK / GPUPERF_PROGRESS)
+python/                   서비스 단위 causal profiling (freezer, service_coz)
+k8s/, setup.sh            MIG + k3s 서빙 배치
 test/vecadd.cu            데모 워크로드
+test/fa_transformer.cu    손으로 쓴 LayerNorm + flash attention
+test/pm_workload.cu       위 + PM 샘플링 (하드웨어 카운터 시계열)
+test/pc_workload.cu       위 + PC 샘플링 (커널 내부 warp PC)
 ```
 
 ## 제약 / 주의

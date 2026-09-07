@@ -161,7 +161,6 @@ std::atomic<int>  g_dutyWant{1};      // 1 = collect, 0 = off
 std::atomic<int>  g_dutyApplied{1};
 double g_dutyOn = 0.0, g_dutyPeriod = 0.0;
 void activitySet(bool on);
-std::atomic<uint64_t> g_toggleNs{0}, g_toggleCnt{0};  // duty toggle 실측 비용
 
 uint64_t monoNs() {
   struct timespec ts = {};
@@ -496,10 +495,12 @@ void dump(bool quiet = false) {
               "{\"pid\":%d,\"exe\":\"%s\",\"records\":%zu,\"stacks\":%zu,\"dropped\":%" PRIu64
               ",\"sample_n\":%u,\"launches\":%" PRIu64 ",\"sampled\":%" PRIu64
               ",\"overhead_pct\":%.2f,\"duty_on_ms\":%.3f,\"duty_period_ms\":%.3f"
+              ",\"pc_period\":%u,\"pc_samples\":%" PRIu64 ",\"pc_dropped\":%" PRIu64
+              ",\"pc_buffer_full\":%d"
               ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]}\n",
               getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped,
               g_sampleN.load(), g_launchSeq.load(), g_sampled.load(), g_overheadPct,
-              g_dutyOn, g_dutyPeriod,
+              g_dutyOn, g_dutyPeriod, g_pcPeriod, g_pcTotal, g_pcDropped, g_pcFull,
               g_clk0_cupti, g_clk0_raw, c1, r1);
       dumpCommit(f, path);
     }
@@ -641,11 +642,6 @@ void atExitHandler() {
   pcStop();
   cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED);
   dump();
-  if (g_toggleCnt.load())
-    fprintf(stderr, "[gpuperf] toggle cost: %" PRIu64 " calls, %.1f ms total, "
-                    "%.2f ms each\n", g_toggleCnt.load(),
-            g_toggleNs.load() / 1e6,
-            g_toggleNs.load() / 1e6 / g_toggleCnt.load());
 }
 
 // ---- PC sampling ----------------------------------------------------------
@@ -748,8 +744,23 @@ void pcStart() {
 }
 
 void pcStop() {
-  if (!g_pcOn.load()) return;
+  if (!g_pcOn.load()) {
+    if (getenv("GPUPERF_PC"))
+      fprintf(stderr, "[gpuperf] PC sampling requested but never started "
+                      "(no CUDA context appeared in time)\n");
+    return;
+  }
   pcDrain();
+  // A silent truncation is worse than a loud one: CUPTI reports an overrun by
+  // handing back zero PCs, so say so rather than letting the numbers look thin.
+  if (g_pcFull || g_pcDropped)
+    fprintf(stderr, "[gpuperf] PC sampling: %" PRIu64 " samples, %" PRIu64
+                    " dropped%s — raise GPUPERF_PC (fewer samples) or drain "
+                    "from the app thread\n",
+            g_pcTotal, g_pcDropped, g_pcFull ? ", hardware buffer filled" : "");
+  else if (g_pcTotal)
+    fprintf(stderr, "[gpuperf] PC sampling: %" PRIu64 " samples over %zu PCs\n",
+            g_pcTotal, g_pcAgg.size());
   if (CUcontext ctx = g_appCtx.load(std::memory_order_relaxed)) {
     CUpti_PCSamplingDisableParams dp = {CUpti_PCSamplingDisableParamsSize};
     dp.ctx = ctx;
@@ -804,7 +815,6 @@ void activitySet(bool on) {
   const CUpti_ActivityKind kinds[] = {CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL,
                                       CUPTI_ACTIVITY_KIND_MEMCPY,
                                       CUPTI_ACTIVITY_KIND_MEMSET};
-  const uint64_t t0 = monoNs();
   for (CUpti_ActivityKind k : kinds) {
     CUptiResult r = on ? cuptiActivityEnable(k) : cuptiActivityDisable(k);
     if (r != CUPTI_SUCCESS) {
@@ -813,39 +823,12 @@ void activitySet(bool on) {
               on ? "enable" : "disable", (int)k, es ? es : "?");
     }
   }
-  g_toggleNs.fetch_add(monoNs() - t0, std::memory_order_relaxed);
-  g_toggleCnt.fetch_add(1, std::memory_order_relaxed);
   g_sampleGate.store(on, std::memory_order_relaxed);
 }
 
 void startDutyCycler() {
   const char* e = getenv("GPUPERF_SAMPLE");
   if (!e || !*e) return;
-  // Diagnostic one-shots, to tell a slow *state* from a slow *transition*:
-  //   off@<ms>  collect from init, disable once at <ms>, stay off
-  //   on@<ms>   start disabled, enable once at <ms>, stay on
-  {
-    double at = 0;
-    if (sscanf(e, "off@%lf", &at) == 1) {
-      fprintf(stderr, "[gpuperf] diag: disable once at %.0f ms\n", at);
-      g_dutyPeriod = 1;  // marks duty mode for the exit path
-      std::thread([at] {
-        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(at));
-        activitySet(false);
-      }).detach();
-      return;
-    }
-    if (sscanf(e, "on@%lf", &at) == 1) {
-      fprintf(stderr, "[gpuperf] diag: start disabled, enable once at %.0f ms\n", at);
-      g_dutyPeriod = 1;
-      activitySet(false);
-      std::thread([at] {
-        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(at));
-        activitySet(true);
-      }).detach();
-      return;
-    }
-  }
   double on = 0, period = 0;
   bool cbMode = false;
   if (strncmp(e, "cb:", 3) == 0) { cbMode = true; e += 3; }
@@ -891,6 +874,18 @@ void startLiveFlusher() {
     auto last = std::chrono::steady_clock::now();
     uint64_t lastCb = 0, lastT = monoNs();
     for (;;) {
+      // PC sampling starts here rather than in the constructor, because it
+      // needs a CUDA context and there is none until the app makes one. Poll
+      // fast until it appears: on a 200 ms cadence a short run finishes before
+      // sampling ever begins, and it does so silently.
+      if (!g_pcOn.load(std::memory_order_relaxed) && getenv("GPUPERF_PC")) {
+        for (int i = 0; i < 40 && !g_appCtx.load(std::memory_order_relaxed); ++i)
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (g_appCtx.load(std::memory_order_relaxed)) {
+          static std::once_flag pcOnce;
+          std::call_once(pcOnce, pcStart);
+        }
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
       // governor: our callback time as a fraction of one thread's wall time.
@@ -909,11 +904,6 @@ void startLiveFlusher() {
       }
       lastCb = cbNs;
       lastT = t;
-      if (getenv("GPUPERF_PC") && !g_pcOn.load(std::memory_order_relaxed)
-          && g_appCtx.load(std::memory_order_relaxed)) {
-        static std::once_flag pcOnce;
-        std::call_once(pcOnce, pcStart);
-      }
       // pcDrain is deliberately NOT called here. cuptiPCSamplingGetData from a
       // thread other than the one running CUDA corrupts the heap
       // (malloc_consolidate: unaligned fastbin chunk detected, reproduced), the
@@ -962,8 +952,8 @@ void crashHandler(int sig) {
           sig, sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT" : "?",
           (long)syscall(SYS_gettid), n);
   backtrace_symbols_fd(frames, n, 2);
-  fprintf(stderr, "[gpuperf] gate=%d duty=%.0f/%.0f toggles=%" PRIu64 "\n",
-          (int)g_sampleGate.load(), g_dutyOn, g_dutyPeriod, g_toggleCnt.load());
+  fprintf(stderr, "[gpuperf] gate=%d duty=%.0f/%.0f pc=%" PRIu64 "\n",
+          (int)g_sampleGate.load(), g_dutyOn, g_dutyPeriod, g_pcTotal);
   signal(sig, SIG_DFL);
   raise(sig);
 }
