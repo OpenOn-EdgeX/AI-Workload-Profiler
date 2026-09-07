@@ -185,6 +185,66 @@ gpuperf whatif --target stream:0:7     # stream 단위 (dev:streamId)
 gpuperf whatif --target gpu:1          # GPU 단위
 ```
 
+## 공통 시점 샘플링 (`gpuperf grid`)
+
+`--with-perf`의 두 소스는 같은 *비율*로 샘플링할 뿐 같은 *시점*이 아니다.
+perf의 `task-clock -c N`은 **스레드별 CPU 시간** N ns마다 발화하므로 스레드마다
+누산기가 따로 돌고(실측: 66개 스레드 중 가장 바쁜 둘이 공유하는 시점 0개),
+GPU 쪽은 각 레코드를 `dur/period`로 면적 가중할 뿐 읽는 순간이 없다.
+합계를 낼 땐 문제없지만 두 축을 한 순간에 짝지으려면 틀린 기반이다.
+
+`grid`는 시점을 먼저 고정하고 양쪽을 그 시점에서 읽는다.
+
+```bash
+gpuperf grid -i DATA -c 250000 --check-nesting
+```
+
+- 시점은 실행 시작이 아니라 **CUPTI 타임라인의 절대 원점** `k*period`
+  → 주기를 2배로 해도 기존 시점의 진부분집합 (250µs~4ms 전 구간 검증됨)
+- 각 t_k에서 GPU는 그 순간 상주 중인 레코드, CPU는 해당 스레드의 최신 perf 샘플
+  (유지 창은 격자 주기가 아니라 **perf 자신의 주기**에 묶여 있다 — 격자에 묶으면
+  250µs 격자가 CPU를 떠난 적 없는 스레드를 75% off-CPU로 보고한다)
+- 주기를 16배 바꿔도 읽는 값이 안 흔들림: GPU busy 4.0~4.1%, on-cpu 99.7%
+- `--all-threads`는 BLAS 스핀 풀이 압도하므로(전체 샘플의 93.8%) 기본은 메인 스레드만
+
+격자라서 나오는 값: `gpu_forward` 창 안에서도 GPU 상주는 74%뿐(나머지는 런치 갭),
+"CPU와 GPU가 동시에 바쁜 비율"이 "GPU가 바쁜 비율"과 소수점까지 같음(= GPU가 도는
+동안 CPU가 논 시점이 없음).
+
+## Python 콜체인 (`record --with-py`)
+
+perf는 네이티브 프레임만 되감으므로 파이썬 함수는 CUDA 호출 여부와 무관하게 전부
+`_PyEval_EvalFrameDefault` 로 뭉개진다. CPython 3.12+ 는 자기 프레임에 perf
+트램폴린을 깔 수 있지만(`sys.activate_stack_trampoline`), torch 스택이 여전히 많이
+쓰는 3.10 에는 없다. CUPTI 콜백이 잡는 파이썬 프레임은 정확하지만 **CUDA를 부르는
+코드에만** 붙는다 — 토크나이즈·피처 생성·후처리는 구조상 안 보인다.
+
+py-spy가 프로세스 밖에서 인터프리터 프레임 체인을 직접 읽어 그 구멍을 메운다.
+
+```bash
+gpuperf record --with-perf --with-py -o DATA -- python app.py
+gpuperf grid -i DATA -c 1000000
+```
+
+- `--nonblocking` 고정: 매 샘플 프로세스를 정지시키는 기본 모드는 50 Hz 에서도
+  +87%, non-blocking 1 kHz 는 실행 간 노이즈 안(≈0%)
+- 형식은 `chrometrace`. speedscope 는 샘플마다 **공칭** 1/rate 를 찍어서 py-spy 가
+  실제로 낸 레이트만큼 시계가 느려진다 — 한 실행의 전반/후반을 따로 맞추면 배율이
+  3.7 과 1.4 로 갈렸다. chrometrace 는 실측 마이크로초를 준다.
+- 절대 시각 앵커는 우리가 이미 가진 데이터로 푼다: 콜백 스택이 *어떤* 파이썬 함수가
+  CUDA 를 쏘는지 알려주고, py-spy 가 *언제* 그 함수가 스택에 있었는지, CUPTI 가
+  GPU 가 정확히 언제 바빴는지 알려준다. 세 신호의 상호상관 피크가 오프셋이다.
+  `grid` 가 peak/mean 을 같이 찍으므로(정렬 성공 시 17x, 실패하면 1x 근처)
+  틀어진 정렬을 조용히 믿는 일이 없다.
+
+줄 단위로 나온다:
+
+```
+phase:ngram      py 86%  build_ngram_index (mixed_pipeline.py:78)   " ".join(words[i:i+n])
+phase:features   py 87%  numpy_features    (mixed_pipeline.py:91)   feats[d, hash(w)%dim] += 1
+phase:tokenize   py 27%  normalize_text    (mixed_pipeline.py:64)   "".join(c for c in w if c.isalnum())
+```
+
 ## 커널 내부 샘플링 (`GPUPERF_PC`)
 
 Activity 트레이스는 커널에서 멈춘다 — `flash_attn_kernel` 이 789 ms 걸렸다까지고,

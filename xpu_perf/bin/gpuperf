@@ -100,6 +100,15 @@ def load(indir):
                 except json.JSONDecodeError:
                     continue
 
+        # CPython 3.12's perf trampoline puts each Python frame in an anonymous
+        # executable mapping, so dladdr in the tracer cannot name it and the
+        # frame lands here with sym=None. The interpreter writes the names to
+        # /tmp/perf-<pid>.map for perf's benefit; record copies it in, and the
+        # same table resolves our own backtrace.
+        if os.path.exists(os.path.join(indir, "perf.map")):
+            load_perf_map(os.path.join(indir, "perf.map"),
+                          prof.stacks[stack_off:])
+
         with open(prefix + "corr2stack.txt") as f:
             for line in f:
                 parts = line.split()
@@ -185,6 +194,52 @@ def symbolize(prof):
                 fr["sym"] = func
             if loc:
                 fr["loc"] = loc
+
+
+def load_perf_map(path, stacks):
+    """Resolve sym=None frames against a perf JIT map, in place.
+
+    The map is `<hex start> <hex size> <name>` per line; CPython writes names of
+    the form `py::<func>:<file>`, which are shortened here to the same shape the
+    interpreted frames get from the tracer's own capture."""
+    ranges = []
+    with open(path) as f:
+        for line in f:
+            parts = line.split(None, 2)
+            if len(parts) < 3:
+                continue
+            try:
+                start, size = int(parts[0], 16), int(parts[1], 16)
+            except ValueError:
+                continue
+            name = parts[2].strip()
+            m = re.match(r"py::(.+?):(.*)", name)
+            if m:
+                name, loc = m.group(1), m.group(2)
+            else:
+                loc = None
+            ranges.append((start, start + size, name, loc))
+    if not ranges:
+        return 0
+    ranges.sort()
+    starts = [r[0] for r in ranges]
+    hits = 0
+    for frames in stacks:
+        for fr in frames:
+            if fr.get("sym") or not fr.get("ip"):
+                continue
+            try:
+                ip = int(fr["ip"], 16)
+            except (ValueError, TypeError):
+                continue
+            i = bisect.bisect_right(starts, ip) - 1
+            if i >= 0 and ranges[i][0] <= ip < ranges[i][1]:
+                fr["sym"] = ranges[i][2]
+                fr["python"] = True
+                if ranges[i][3]:
+                    fr["loc"] = os.path.basename(ranges[i][3])
+                hits += 1
+    return hits
 
 
 def frame_label(fr, show_loc=False):
@@ -654,6 +709,32 @@ def cmd_record(args):
         os.rename(outdir, old)
     preload = PRELOAD_LIB + (":" + os.environ["LD_PRELOAD"]
                              if os.environ.get("LD_PRELOAD") else "")
+
+    # py-spy reads the interpreter's frame chain from outside the process, which
+    # is what makes CPU-only Python code nameable at all. --nonblocking is not
+    # optional here: pausing the target per sample costs +87% even at 50 Hz,
+    # while non-blocking at 1 kHz is inside run-to-run noise. The price is torn
+    # reads, and `gpuperf grid` prints the launch-site agreement so a stream that
+    # tore badly is visible rather than silently believed.
+    py_json = os.path.join(outdir, "py_samples.json")
+    inner = ["env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir] + args.cmdline
+    if getattr(args, "with_py", False):
+        # py-spy is usually installed into the same env as the interpreter being
+        # traced, which is rarely the one running this script and rarely on PATH
+        cands = [shutil.which("py-spy")]
+        for exe in (args.cmdline[0] if args.cmdline else None, sys.executable):
+            if exe:
+                cands.append(os.path.join(
+                    os.path.dirname(os.path.realpath(shutil.which(exe) or exe)),
+                    "py-spy"))
+        pyspy = next((c for c in cands if c and os.path.exists(c)), None)
+        if not pyspy:
+            sys.exit("gpuperf: --with-py needs py-spy on PATH or beside the "
+                     "traced interpreter (pip install py-spy)")
+        os.makedirs(outdir, exist_ok=True)
+        inner = [pyspy, "record", "-r", str(args.py_rate), "--nonblocking",
+                 "-i", "-f", "chrometrace", "-o", py_json, "--"] + inner
+
     if args.with_perf:
         if not shutil.which("perf"):
             sys.exit("gpuperf: --with-perf needs `perf` in PATH")
@@ -664,9 +745,8 @@ def cmd_record(args):
         # wrapped in `env` so perf itself is not preloaded.
         cmdline = (["perf", "record", "-q", "-k", "CLOCK_MONOTONIC_RAW",
                     "-e", "task-clock", "-c", str(args.perf_period),
-                    "--call-graph", args.call_graph, "-o", perf_data, "--",
-                    "env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir]
-                   + args.cmdline)
+                    "--call-graph", args.call_graph, "-o", perf_data, "--"]
+                   + inner)
         ret = subprocess.run(cmdline).returncode
         if os.path.exists(outdir) and os.path.exists(perf_data):
             n = convert_perf_data(perf_data, outdir)
@@ -679,10 +759,25 @@ def cmd_record(args):
         elif os.path.exists(perf_data):
             os.unlink(perf_data)
     else:
-        env = os.environ.copy()
-        env["LD_PRELOAD"] = preload
-        env["GPUPERF_OUT"] = outdir
-        ret = subprocess.run(args.cmdline, env=env).returncode
+        ret = subprocess.run(inner).returncode
+    # CPython's perf trampoline writes its symbol table to /tmp/perf-<pid>.map
+    # and never cleans it up; keep a copy with the trace so the run stays
+    # readable after /tmp is swept.
+    try:
+        meta = glob.glob(os.path.join(outdir, "*.meta.json"))
+        if meta:
+            with open(meta[0]) as f:
+                traced = json.load(f).get("pid")
+            src = f"/tmp/perf-{traced}.map"
+            if traced and os.path.exists(src):
+                shutil.copyfile(src, os.path.join(outdir, "perf.map"))
+                print(f"[gpuperf] copied {src} (CPython perf trampoline symbols)",
+                      file=sys.stderr)
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
+    if getattr(args, "with_py", False) and os.path.exists(py_json):
+        print(f"[gpuperf] python stacks in {py_json} ({args.py_rate} Hz, py-spy)",
+              file=sys.stderr)
     if os.path.exists(outdir):
         print(f"\n[gpuperf] data in {outdir} — try: gpuperf view -i {args.output}",
               file=sys.stderr)
@@ -853,10 +948,16 @@ def tui_rows(roots, expanded, needle, sort="overhead", fold=True):
     key = sort_key(sort)
 
     def emit(name, ns, cnt, tag, sub, depth, path):
+        # Collapsing a single-child run must not rename the row. The whole point
+        # of the kernel-first view is that the top row *is* the GPU kernel, and
+        # walking the fold down to its deepest pass-through frame relabelled it
+        # as whatever native symbol happened to sit 25 levels away -- the kernel
+        # vanished from its own row, class tag included. Skip past the frames,
+        # keep this row's identity, and report how many were hidden.
         folded = 0
         while fold and len(sub) == 1:
-            (cname, (cns, ctag, csub)), = sub.items()
-            name, ns, tag, sub = cname, cns, ctag, csub
+            (cname, (_, _, csub)), = sub.items()
+            sub = csub
             path = path + (cname,)
             folded += 1
         rows.append((depth, name, ns, cnt, bool(sub), path, tag, folded))
@@ -911,6 +1012,11 @@ def cmd_tui(args):
         HEAD = CYAN
 
         expanded, needle, sel, top = set(), "", 0, 0
+        # Only *unhandled* keys are echoed. A key that appears to do nothing is
+        # usually a key the program never saw as the key you pressed -- an IME
+        # left in Korean mode sends 12622 where you meant 103 ('g'), while the
+        # arrow keys keep working, which reads exactly like a broken program.
+        badkey = None
         mode = "topdown" if args.topdown else "kernel"
         sort = args.sort
         fold = not args.no_fold
@@ -940,8 +1046,21 @@ def cmd_tui(args):
             sel = max(0, min(sel, len(rows) - 1))
             top = max(min(top, sel), sel - body + 1, 0)
             scr.erase()
-            scr.addnstr(0, 0, f" gpuperf report — {title}", w - 1, HEAD | curses.A_BOLD)
-            scr.addnstr(1, 0, f" {devs}   period {args.period} ns", w - 1, HEAD)
+            scr.addnstr(0, 0,
+                        f" gpuperf report — {title}"
+                        + (f"   [key {badkey} — 인식 안 됨. 한영 상태 확인]"
+                           if badkey is not None else ""),
+                        w - 1, HEAD | curses.A_BOLD)
+            # Mode also goes in the header: the status bar sits on the last
+            # line, which a resized pane can push out of view, and then there is
+            # no way to tell kernel-first from top-down apart from the shape of
+            # the tree.
+            scr.addnstr(1, 0,
+                        f" {devs}   period {args.period} ns   "
+                        f"view: {'top-down' if mode == 'topdown' else 'kernel-first'}"
+                        f"  sort: {sort}  fold: {'on' if fold else 'off'}"
+                        + (f"  search: {needle}" if needle else ""),
+                        w - 1, HEAD)
             scr.addnstr(2, 0,
                         f"{'Overhead':>9}  {'Time(ms)':>9}  {'Launches':>8}  Class   Symbol",
                         w - 1, curses.A_BOLD | curses.A_UNDERLINE)
@@ -952,7 +1071,7 @@ def cmd_tui(args):
                 cls, color = CLASS.get(tag, DEFAULT_CLASS)
                 label = name[6:] if name.startswith("[GPU] ") else name  # class column says it
                 if folded:
-                    label = f"…{folded}› {label}"  # N pass-through frames collapsed
+                    label = f"{label}  ›…{folded}"  # N pass-through frames skipped
                 text = (f"{pct:8.2f}%  {ns / 1e6:9.3f}  "
                         f"{(str(cnt) if cnt is not None else ''):>8}  {cls}  "
                         f"{'  ' * min(depth, 12)}{mark} {label}")
@@ -964,11 +1083,17 @@ def cmd_tui(args):
                       f"[g] {'top-down' if mode == 'topdown' else 'kernel-first'}  "
                       f"[s] sort:{sort}  [f] fold:{'on' if fold else 'off'}  "
                       f"[enter/→] expand  [←] collapse  [*] hot-path  "
-                      f"[/] search{'=' + needle if needle else ''}  [q] quit")
+                      f"[/] search{'=' + needle if needle else ''}  [q] quit"
+                      )
             scr.addnstr(h - 1, 0, status.ljust(w - 1)[:w - 1], w - 1, curses.A_REVERSE)
             scr.refresh()
 
             k = scr.getch()
+            if k == curses.KEY_RESIZE:
+                curses.update_lines_cols()
+                scr.clear()
+                continue
+            badkey = None
             if k in (ord("q"), 27):
                 return
             if k in (curses.KEY_DOWN, ord("j")):
@@ -1015,6 +1140,8 @@ def cmd_tui(args):
                 curses.noecho()
                 expanded.clear()
                 sel = top = 0
+            else:
+                badkey = k
 
     if not sys.stdout.isatty():
         sys.exit("gpuperf tui: needs a terminal (use `gpuperf report` for plain text)")
@@ -1218,6 +1345,304 @@ def load_cpu_samples(prof, indir, agg, fid, cmdmap):
             a[1] += 1
             total += period
     return total
+
+# ---------------------------------------------------------- Python sampling
+#
+# perf unwinds native frames only, so every Python function -- including the
+# ones that never touch CUDA -- collapses into _PyEval_EvalFrameDefault. CPython
+# 3.12 can emit perf trampolines for its own frames, but 3.10 (what most torch
+# stacks still run on) cannot, so the interpreter stack has to come from a
+# sampler that reads it directly. py-spy does that from outside the process at a
+# fixed wall-clock rate, which is exactly the shape the grid wants.
+#
+# What py-spy does not give is an absolute clock: speedscope carries elapsed
+# seconds from its own first sample. The anchor comes from data we already have
+# -- the CUPTI callback records the Python stack *and* an exact CUPTI timestamp
+# at every launch, so the shift that best matches py-spy's stream to those
+# launch-site stacks is the shift that puts py-spy on the CUPTI timeline.
+
+def py_series(indir):
+    """[(t_rel_ns, stack)] change points from py-spy's chrome-trace output.
+
+    speedscope was the obvious format and the wrong one: it stamps every sample
+    with the nominal 1/rate, so its clock runs slow by whatever the sampler
+    actually achieved and no shift -- or shift plus scale -- puts it back on real
+    time (fitting the two halves of one run separately gave scales of 3.7 and
+    1.4). chrometrace carries measured microseconds instead, as B/E pairs that
+    replay into the stack in effect at any instant."""
+    path = os.path.join(indir, "py_samples.json")
+    if not os.path.exists(path):
+        return [], 0
+    with open(path) as f:
+        events = json.load(f)
+    if isinstance(events, dict):
+        events = events.get("traceEvents", [])
+    bytid = defaultdict(list)
+    for e in events:
+        if e.get("ph") in ("B", "E") and "ts" in e:
+            bytid[e.get("tid")].append(e)
+    if not bytid:
+        return [], 0
+    main = max(bytid.values(), key=len)      # the interpreter's main thread
+
+    out, stack, i = [], [], 0
+    while i < len(main):
+        ts = main[i]["ts"]
+        while i < len(main) and main[i]["ts"] == ts:
+            e = main[i]
+            if e["ph"] == "B":
+                args = e.get("args") or {}
+                stack.append((e.get("name") or "?", args.get("filename") or "?",
+                              args.get("line") or 0))
+            elif stack:
+                stack.pop()
+            i += 1
+        out.append((int(ts * 1000), tuple(reversed(stack))))   # leaf first
+    return out, 0
+
+
+def py_align(prof, timeline, res=1_000_000):
+    """Offset from py-spy's clock to the CUPTI clock, by cross-correlation.
+
+    py-spy's timestamps are real but relative to its own start, so one offset is
+    all that is missing. The signal used is the launch functions: the callback
+    stacks say which Python functions issue CUDA, py-spy says when those were on
+    the stack, and CUPTI says exactly when the GPU was busy. Returns
+    (offset, confidence, pulses); confidence is peak/mean over all candidate
+    offsets, so 1.0 means the correlation is flat and the fit means nothing."""
+    if not timeline or not prof.records:
+        return None, 0.0, 0
+    launch = set()
+    for r in prof.records[::max(1, len(prof.records) // 400)]:
+        hit = prof.corr.get((str(r.get("pid")), r["c"]))
+        if hit and hit[0] < len(prof.stacks):
+            launch |= {f["sym"] for f in prof.stacks[hit[0]]
+                       if f.get("mod") == "[python]" and f.get("sym")}
+    if not launch:
+        return None, 0.0, 0
+
+    span = max(r["e"] for r in prof.records) - min(r["b"] for r in prof.records)
+    duty = (sum(r["e"] - r["b"] for r in prof.records) / span) if span else 0.05
+    # A name only carries timing information if it appears about as often as the
+    # GPU is busy; `main` and `<module>` are on every stack and a bare
+    # `<listcomp>` on a third of them, and including those flattens the peak.
+    dur = defaultdict(int)
+    total = timeline[-1][0] - timeline[0][0]
+    for (t0, st), (t1, _) in zip(timeline, timeline[1:]):
+        for nm in {f[0] for f in st}:
+            dur[nm] += t1 - t0
+    launch = {nm for nm in launch if dur[nm] < 4 * duty * total}
+    hot = set()
+    for (t0, st), (t1, _) in zip(timeline, timeline[1:]):
+        if launch & {f[0] for f in st}:
+            hot.update(range(t0 // res, t1 // res + 1))
+    if len(hot) < 8:
+        return None, 0.0, len(hot)
+
+    busy = set()
+    for r in prof.records:
+        busy.update(range(r["b"] // res, r["e"] // res + 1))
+    if not busy:
+        return None, 0.0, len(hot)
+
+    def scan(lo, hi, step):
+        best, peak, tot, n = lo, -1, 0, 0
+        s2 = lo
+        while s2 <= hi:
+            k = s2 // res
+            hits = sum(1 for h in hot if h + k in busy)
+            tot += hits
+            n += 1
+            if hits > peak:
+                peak, best = hits, s2
+            s2 += step
+        return best, peak, (tot / n if n else 0)
+
+    lo = min(busy) * res - max(hot) * res
+    hi = max(busy) * res - min(hot) * res
+    off, _, mean = scan(lo, hi, res * 10)
+    off, peak, _ = scan(off - res * 10, off + res * 10, res)
+    return off, (peak / mean if mean else 0.0), len(hot)
+
+
+# ------------------------------------------------ common-timebase sampling
+#
+# perf's `task-clock -c N` fires once per N ns of *that thread's* CPU time, and
+# weighted_samples() weights each GPU record by dur/period. Neither is a point
+# sample on wall time: two threads never share an instant, a thread parked in
+# cudaDeviceSynchronize produces no samples at all, and the GPU side has no
+# instants to share in the first place. Fine for per-side totals, wrong for
+# anything that pairs the sides at a moment.
+#
+# The grid fixes the instants first, then reads both sides at them. t_k is
+# anchored at k*period on the absolute CUPTI timeline rather than at the run's
+# start, so a coarser period is exactly a subset of a finer one: -c 2000000
+# lands on every other point of -c 1000000, which is what makes two period
+# options comparable instead of merely similar.
+
+def cpu_series(prof, indir, main_only=True):
+    """Per-tid sorted [(t_cupti, stack_id)] from perf samples, + stack table.
+
+    Stacks are interned: a 7 s run repeats a few thousand distinct chains across
+    ~190k samples, so holding them raw costs more than the whole trace."""
+    path = os.path.join(indir, "cpu_samples.jsonl")
+    raw2cupti = clock_map(prof)
+    if not os.path.exists(path) or raw2cupti is None:
+        return {}, [], DEFAULT_PERIOD
+    tab, ids, series = [], {}, defaultdict(list)
+    try:
+        with open(os.path.join(indir, "cpu_meta.json")) as f:
+            cpu_period = json.load(f).get("period", DEFAULT_PERIOD)
+    except OSError:
+        cpu_period = DEFAULT_PERIOD
+    with open(path) as f:
+        for line in f:
+            smp = json.loads(line)
+            if main_only and smp["tid"] != smp["p"]:
+                continue
+            if not smp["f"]:
+                continue
+            key = tuple((fr["s"], os.path.basename(fr["m"] or "?")) for fr in smp["f"])
+            sid = ids.get(key)
+            if sid is None:
+                sid = ids[key] = len(tab)
+                tab.append(key)
+            series[smp["tid"]].append((raw2cupti(smp["t"]), sid))
+    for v in series.values():
+        v.sort()
+    return series, tab, cpu_period
+
+
+def phase_series(prof):
+    """Sorted ([t], [name]) from gpuperf_mark(), for labelling grid points."""
+    ts = [t for t, _, _ in prof.marks]
+    ns = [n for _, n, _ in prof.marks]
+    return ts, ns
+
+
+def grid_samples(prof, indir, period, main_only=True):
+    """Yield one dict per grid instant: {'t', 'gpu', 'cpu', 'phase'}.
+
+    gpu   -- name of the record covering t_k on each device, or None when idle
+    cpu   -- interned stack id of the last perf sample at or before t_k, held
+             forward at most 2x perf's own sample period; None means the thread
+             produced no sample across that span, i.e. it was off-CPU and
+             there is genuinely no stack to read, which is a fact worth keeping
+             rather than a gap to paper over
+    phase -- last gpuperf_mark() at or before t_k
+    """
+    pysmp, _ = py_series(indir)
+    pyanchor = pyscore = None
+    pyts = [t for t, _ in pysmp]
+    if pysmp:
+        pyanchor, pyscore, _ = py_align(prof, pysmp)
+    series, tab, cpu_period = cpu_series(prof, indir, main_only)
+    # A perf sample stands for the thread's state until the next one arrives, so
+    # staleness is bounded by perf's own period, not by the grid's. Tying it to
+    # the grid made a 250 us grid report 75% off-CPU on a thread that never left
+    # the CPU -- an artifact of reading faster than perf writes.
+    hold = max(period, 2 * cpu_period)
+    recs = sorted(prof.records, key=lambda r: r["b"])
+    starts = [r["b"] for r in recs]
+    maxdur = max((r["e"] - r["b"] for r in recs), default=0)
+    pts, pns = phase_series(prof)
+
+    lo = min([r["b"] for r in recs] + [v[0][0] for v in series.values() if v])
+    hi = max([r["e"] for r in recs] + [v[-1][0] for v in series.values() if v])
+    k0, k1 = -(-lo // period), hi // period          # ceil, floor
+
+    cur = {tid: 0 for tid in series}
+    for k in range(k0, k1 + 1):
+        t = k * period
+        gpu = None
+        i = bisect.bisect_right(starts, t) - 1
+        for j in range(i, -1, -1):
+            r = recs[j]
+            if r["b"] <= t < r["e"]:
+                gpu = prof.names[r["n"]]
+                break
+            if t - r["b"] > maxdur:
+                break
+        cpu = None
+        for tid, v in series.items():
+            p = cur[tid]
+            while p + 1 < len(v) and v[p + 1][0] <= t:
+                p += 1
+            cur[tid] = p
+            if v and v[p][0] <= t and t - v[p][0] <= hold:
+                cpu = v[p][1]
+                break
+        py = None
+        if pyanchor is not None:
+            i = bisect.bisect_right(pyts, t - pyanchor) - 1
+            if i >= 0:
+                py = pysmp[i][1]
+        pi = bisect.bisect_right(pts, t) - 1
+        yield {"t": t, "gpu": gpu, "cpu": cpu, "tab": tab, "py": py,
+               "pyscore": pyscore,
+               "phase": pns[pi] if pi >= 0 else None}
+
+
+def cmd_grid(args):
+    prof = load(args.input)
+    rows = list(grid_samples(prof, args.input, args.period,
+                            main_only=not args.all_threads))
+    if not rows:
+        sys.exit("gpuperf: no grid points — needs a trace with GPU records")
+    tab = rows[0]["tab"]
+    n = len(rows)
+    span = (rows[-1]["t"] - rows[0]["t"]) / 1e9
+    print(f"# gpuperf grid — {args.period} ns period, anchored at k*period on the "
+          f"CUPTI timeline")
+    print(f"# {n} instants over {span:.2f} s   "
+          f"(both sides read at the same t_k, not merely at the same rate)")
+
+    busy = sum(1 for r in rows if r["gpu"])
+    oncpu = sum(1 for r in rows if r["cpu"] is not None)
+    both = sum(1 for r in rows if r["gpu"] and r["cpu"] is not None)
+    print(f"#\n# GPU busy at {100*busy/n:5.1f}%   CPU on-cpu at {100*oncpu/n:5.1f}%"
+          f"   both at {100*both/n:5.1f}%   neither at "
+          f"{100*sum(1 for r in rows if not r['gpu'] and r['cpu'] is None)/n:5.1f}%")
+
+    havepy = any(r.get("py") for r in rows)
+    if havepy:
+        c = rows[0].get("pyscore") or 0
+        print(f"# python stacks from py-spy, anchored to the CUPTI clock by "
+              f"cross-correlation with GPU busy time "
+              f"(peak {c:.1f}x mean{'' if c >= 2 else ' — TOO FLAT, do not trust'})")
+
+    by = defaultdict(lambda: [0, 0, 0])          # phase -> [points, gpu, oncpu]
+    leaf = defaultdict(lambda: defaultdict(int))
+    pyfn = defaultdict(lambda: defaultdict(int))
+    for r in rows:
+        p = r["phase"] or "(unmarked)"
+        by[p][0] += 1
+        by[p][1] += bool(r["gpu"])
+        by[p][2] += r["cpu"] is not None
+        if r["cpu"] is not None:
+            leaf[p][tab[r["cpu"]][0][0]] += 1
+        if r.get("py"):
+            fn, fl, ln = r["py"][0]
+            pyfn[p][f"{fn} ({os.path.basename(fl)}:{ln})"] += 1
+    print(f"\n{'phase':<18}{'grid pts':>9}{'share':>8}{'gpu busy':>10}"
+          f"{'on-cpu':>9}   top cpu leaf at those instants")
+    for p, (c, g, o) in sorted(by.items(), key=lambda kv: -kv[1][0]):
+        top = max(leaf[p].items(), key=lambda kv: kv[1]) if leaf[p] else ("-", 0)
+        print(f"{p:<18}{c:>9}{100*c/n:>7.1f}%{100*g/c:>9.1f}%{100*o/c:>8.1f}%"
+              f"   {top[0][:34]} {100*top[1]/c:.0f}%")
+        if havepy and pyfn[p]:
+            for fn, k in sorted(pyfn[p].items(), key=lambda kv: -kv[1])[:3]:
+                print(f"{'':<18}{'':>9}{'':>8}{'':>10}{'':>9}     py {100*k/c:4.0f}%  {fn}")
+
+    if args.check_nesting:
+        coarse = {r["t"] for r in grid_samples(prof, args.input, args.period * 2,
+                                               main_only=not args.all_threads)}
+        fine = {r["t"] for r in rows}
+        miss = coarse - fine
+        print(f"\n# nesting check: {len(coarse)} instants at {args.period*2} ns, "
+              f"{len(miss)} of them absent from the {args.period} ns grid "
+              f"({'subset' if not miss else 'NOT a subset'})")
+
 
 VIEW_HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><title>gpuperf view</title>
@@ -1783,6 +2208,13 @@ def main():
                     help="also sample CPU time with `perf record` and merge in view")
     pr.add_argument("--perf-period", type=int, default=DEFAULT_PERIOD,
                     help="ns of CPU time per perf sample (default 1000000 = 1ms)")
+    pr.add_argument("--with-py", action="store_true",
+                    help="also sample the Python stack with py-spy; perf cannot "
+                         "unwind interpreter frames, so this is the only way "
+                         "CPU-only Python code gets a name")
+    pr.add_argument("--py-rate", type=int, default=1000,
+                    help="py-spy samples per second (default 1000 = 1ms, the "
+                         "default grid period)")
     pr.add_argument("--call-graph", default="fp",
                     help="perf callchain mode: fp|dwarf|lbr (default fp)")
     pr.add_argument("cmdline", nargs=argparse.REMAINDER)
@@ -1867,6 +2299,19 @@ def main():
     pw.add_argument("--top", type=int, default=12,
                     help="kernels to rank (default 12)")
     pw.set_defaults(func=cmd_whatif)
+
+    pg = sub.add_parser("grid", help="read CPU and GPU at the same wall-clock instants")
+    pg.add_argument("-i", "--input", default=DEFAULT_DATA)
+    pg.add_argument("-c", "--period", type=int, default=DEFAULT_PERIOD,
+                    help="ns between grid instants (default 1000000 = 1ms). "
+                         "Instants are k*period on the CUPTI timeline, so a "
+                         "coarser period is a subset of a finer one")
+    pg.add_argument("--all-threads", action="store_true",
+                    help="read any thread at t_k, not just the main thread "
+                         "(BLAS pools spin, and then swamp the reading)")
+    pg.add_argument("--check-nesting", action="store_true",
+                    help="verify the 2x-coarser grid is a strict subset")
+    pg.set_defaults(func=cmd_grid)
 
     pc = sub.add_parser("coz", help="report online COZ experiment results")
     pc.add_argument("-i", "--input", default=DEFAULT_DATA)
