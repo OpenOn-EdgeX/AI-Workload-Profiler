@@ -19,6 +19,7 @@ point is marked every iteration so `gpuperf coz` works too.
 machine has a broken autograd stream assert, unrelated to gpuperf.)
 """
 import argparse
+import time
 import ctypes
 
 import torch
@@ -71,6 +72,8 @@ def main():
     x = torch.randn(args.batch, args.seq, args.dim, device=dev)
     progress = make_progress()
 
+    torch.cuda.synchronize()
+    t_compute = time.monotonic()      # setup/import excluded — wall drifts with I/O, this does not
     with torch.inference_mode():
         for it in range(args.iters):
             out = x
@@ -81,7 +84,8 @@ def main():
             progress()
 
     torch.cuda.synchronize()
-    print(f"torch_example done: {args.iters} iters, out[0,0,0]={out[0, 0, 0].item():.4f}")
+    print(f"torch_example done: {args.iters} iters, out[0,0,0]={out[0, 0, 0].item():.4f} "
+          f"compute_s={time.monotonic() - t_compute:.3f}")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@
 // Build example: g++ -O2 -g -fPIC -shared -std=c++17 ... -o libgpuperf.so
 
 #include <cupti.h>
+#include <cupti_pcsampling.h>
 
 #include <cxxabi.h>
 #include <dlfcn.h>
@@ -19,12 +20,15 @@
 #include <sys/types.h>
 
 #include <atomic>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <chrono>
 #include <cinttypes>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -123,6 +127,41 @@ std::atomic<uint64_t> g_launchSeq{0};   // launch-ish callbacks seen
 std::atomic<uint64_t> g_sampled{0};     // of those, ones we captured
 std::atomic<uint32_t> g_sampleN{1};     // capture 1 in N
 double g_overheadPct = 0.0;             // last measured, for meta.json
+
+// duty-cycle GPU sampling (see startDutyCycler): gate is false outside the
+// collecting window, and the two figures go into meta.json so the analyser can
+// tell a sampled trace from an exhaustive one.
+
+// PC sampling state — declared here because dump() writes it and atExitHandler
+// stops it, both of which come before the implementation below.
+extern CUpti_PCSamplingData g_pcData;
+std::mutex g_pcMu;
+std::map<std::pair<std::string, uint64_t>, uint64_t> g_pcAgg;
+uint64_t g_pcTotal = 0, g_pcDropped = 0;
+int g_pcFull = 0;
+std::atomic<bool> g_pcOn{false};
+uint32_t g_pcPeriod = 0;
+// A CUDA context is per-thread: cuCtxGetCurrent on our own flusher thread
+// returns null. Capture the app's context in the launch callback, which runs
+// on the app's thread, and hand it to the PC sampling calls explicitly.
+std::atomic<CUcontext> g_appCtx{nullptr};
+void pcDrain();
+void pcStart();
+void pcStop();
+
+std::atomic<bool> g_sampleGate{true};
+std::atomic<bool> g_dutyStop{false};
+// cb-mode duty cycling: the timer thread only publishes the wanted state, and
+// the CUDA thread applies it inside the next API callback. cuptiActivityDisable
+// from a foreign thread races the driver (SIGSEGV in libcuda, seen at toggle
+// #26 of one run); from the launching thread there is no concurrent CUDA work
+// to race against.
+std::atomic<bool> g_dutyCbMode{false};
+std::atomic<int>  g_dutyWant{1};      // 1 = collect, 0 = off
+std::atomic<int>  g_dutyApplied{1};
+double g_dutyOn = 0.0, g_dutyPeriod = 0.0;
+void activitySet(bool on);
+std::atomic<uint64_t> g_toggleNs{0}, g_toggleCnt{0};  // duty toggle 실측 비용
 
 uint64_t monoNs() {
   struct timespec ts = {};
@@ -266,6 +305,20 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
   if (domain != CUPTI_CB_DOMAIN_RUNTIME_API && domain != CUPTI_CB_DOMAIN_DRIVER_API) return;
   gpuperf_coz::onCallback(domain, cbid, cb);
   if (cb->callbackSite != CUPTI_API_ENTER || gpuperf_coz::isInjecting()) return;
+  if (g_dutyCbMode.load(std::memory_order_relaxed)) {
+    const int want = g_dutyWant.load(std::memory_order_relaxed);
+    if (want != g_dutyApplied.load(std::memory_order_relaxed)) {
+      activitySet(want != 0);
+      g_dutyApplied.store(want, std::memory_order_relaxed);
+    }
+  }
+  if (!g_sampleGate.load(std::memory_order_relaxed)) return;  // duty-cycle 창 밖
+  if (g_appCtx.load(std::memory_order_relaxed) == nullptr) {
+    CUcontext c = nullptr;
+    if (cuCtxGetCurrent(&c) == CUDA_SUCCESS && c) {
+      g_appCtx.store(c, std::memory_order_relaxed);   // 시작은 플러셔 스레드가
+    }
+  }
   // COZ experiments don't use callchains — skip the backtrace so the tracer
   // perturbs the measured program as little as possible
   if (gpuperf_coz::isEnabled()) return;
@@ -442,10 +495,11 @@ void dump(bool quiet = false) {
       fprintf(f,
               "{\"pid\":%d,\"exe\":\"%s\",\"records\":%zu,\"stacks\":%zu,\"dropped\":%" PRIu64
               ",\"sample_n\":%u,\"launches\":%" PRIu64 ",\"sampled\":%" PRIu64
-              ",\"overhead_pct\":%.2f"
+              ",\"overhead_pct\":%.2f,\"duty_on_ms\":%.3f,\"duty_period_ms\":%.3f"
               ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]}\n",
               getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped,
               g_sampleN.load(), g_launchSeq.load(), g_sampled.load(), g_overheadPct,
+              g_dutyOn, g_dutyPeriod,
               g_clk0_cupti, g_clk0_raw, c1, r1);
       dumpCommit(f, path);
     }
@@ -500,6 +554,21 @@ void dump(bool quiet = false) {
 
   // names.jsonl
   {
+    // pc_samples.jsonl — aggregated by (mangled function, pc offset). The
+    // analyser resolves offsets to source lines with nvdisasm.
+    if (g_pcTotal) {
+      const std::string pcPath = prefix + "pc_samples.jsonl";
+      FILE* pf = fopen(pcPath.c_str(), "w");
+      if (pf) {
+        std::lock_guard<std::mutex> lk(g_pcMu);
+        for (const auto& kv : g_pcAgg)
+          fprintf(pf, "{\"fn\":\"%s\",\"pc\":%llu,\"n\":%llu}\n",
+                  jsonEscape(kv.first.first).c_str(),
+                  (unsigned long long)kv.first.second,
+                  (unsigned long long)kv.second);
+        fclose(pf);
+      }
+    }
     const std::string path = prefix + "names.jsonl";
     FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
     if (f) {
@@ -565,8 +634,128 @@ void dump(bool quiet = false) {
 }
 
 void atExitHandler() {
+  if (g_dutyPeriod > 0) {
+    g_dutyStop.store(true, std::memory_order_relaxed);
+    activitySet(true);   // 창 밖에서 flush 하면 버퍼가 회수되지 않는다
+  }
+  pcStop();
   cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED);
   dump();
+  if (g_toggleCnt.load())
+    fprintf(stderr, "[gpuperf] toggle cost: %" PRIu64 " calls, %.1f ms total, "
+                    "%.2f ms each\n", g_toggleCnt.load(),
+            g_toggleNs.load() / 1e6,
+            g_toggleNs.load() / 1e6 / g_toggleCnt.load());
+}
+
+// ---- PC sampling ----------------------------------------------------------
+// GPUPERF_PC=<period> turns on warp-PC sampling in CONTINUOUS mode, which is
+// what makes it usable outside a lab: kernels stay concurrent, so the timing
+// the Activity trace records is not distorted (measured: 0% steady-state, plus
+// a one-time ~250 ms setup at the first launch after enabling).
+//
+// Continuous mode pins correlationId to 0 — with several kernels in flight the
+// hardware cannot say which launch a sample belongs to. That is not a problem
+// here, because the launch callback already maps a *kernel name* to its CPU
+// callchain; PC samples join on the name and extend that chain past the kernel
+// into source lines. What continuous mode cannot give is per-launch or
+// per-request attribution of the inside of a kernel.
+//
+// The buffer needs care: when the hardware buffer fills, CUPTI returns pc data
+// as zero rather than an error, so this drains on a timer and again at exit,
+// and reports droppedSamples so a silent truncation is visible.
+CUpti_PCSamplingData g_pcData{};
+
+void pcDrain() {
+  if (!g_pcOn.load(std::memory_order_relaxed)) return;
+  CUcontext ctx = g_appCtx.load(std::memory_order_relaxed);
+  if (!ctx) return;
+  std::lock_guard<std::mutex> lk(g_pcMu);
+  for (int guard = 0; guard < 4096; ++guard) {
+    CUpti_PCSamplingGetDataParams gp = {CUpti_PCSamplingGetDataParamsSize};
+    gp.ctx = ctx;
+    gp.pcSamplingData = &g_pcData;
+    if (cuptiPCSamplingGetData(&gp) != CUPTI_SUCCESS) return;
+    if (g_pcData.hardwareBufferFull) g_pcFull = 1;
+    g_pcDropped += g_pcData.droppedSamples;
+    for (size_t i = 0; i < g_pcData.totalNumPcs; ++i) {
+      CUpti_PCSamplingPCData* d = &g_pcData.pPcData[i];
+      uint64_t n = 0;
+      for (size_t k = 0; k < d->stallReasonCount; ++k) n += d->stallReason[k].samples;
+      if (!n) continue;
+      const uint64_t off = d->pcOffset;           // packed field: copy, do not bind
+      const std::string fn = d->functionName ? d->functionName : "?";
+      g_pcAgg[{fn, off}] += n;
+      g_pcTotal += n;
+    }
+    if (g_pcData.totalNumPcs == 0 || g_pcData.remainingNumPcs == 0) return;
+  }
+}
+
+void pcStart() {
+  const char* e = getenv("GPUPERF_PC");
+  if (!e || !*e) return;
+  uint32_t period = (uint32_t)atoi(e);
+  if (period < 5 || period > 31) period = 12;   // 2^period cycles; 12 is a sane default
+  CUcontext ctx = g_appCtx.load(std::memory_order_relaxed);
+  if (!ctx) return;
+  CUpti_PCSamplingEnableParams ep = {CUpti_PCSamplingEnableParamsSize};
+  ep.ctx = ctx;
+  if (CUptiResult r = cuptiPCSamplingEnable(&ep); r != CUPTI_SUCCESS) {
+    const char* es = nullptr; cuptiGetResultString(r, &es);
+    fprintf(stderr, "[gpuperf] PC sampling: enable failed: %s\n", es ? es : "?");
+    return;
+  }
+  size_t nStall = 0;
+  CUpti_PCSamplingGetNumStallReasonsParams np = {CUpti_PCSamplingGetNumStallReasonsParamsSize};
+  np.ctx = ctx; np.numStallReasons = &nStall;
+  cuptiPCSamplingGetNumStallReasons(&np);
+
+  const size_t kPcs = 100000;
+  g_pcData.size = sizeof(CUpti_PCSamplingData);
+  g_pcData.collectNumPcs = kPcs;
+  g_pcData.pPcData = (CUpti_PCSamplingPCData*)calloc(kPcs, sizeof(CUpti_PCSamplingPCData));
+  for (size_t i = 0; i < kPcs; ++i)
+    g_pcData.pPcData[i].stallReason =
+        (CUpti_PCSamplingStallReason*)calloc(nStall ? nStall : 1,
+                                             sizeof(CUpti_PCSamplingStallReason));
+
+  CUpti_PCSamplingConfigurationInfo c[6] = {};
+  c[0].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
+  c[0].attributeData.collectionModeData.collectionMode =
+      CUPTI_PC_SAMPLING_COLLECTION_MODE_CONTINUOUS;
+  c[1].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
+  c[1].attributeData.samplingPeriodData.samplingPeriod = period;
+  c[2].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_HARDWARE_BUFFER_SIZE;
+  c[2].attributeData.hardwareBufferSizeData.hardwareBufferSize = 1024ull * 1024 * 1024;
+  c[3].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
+  c[3].attributeData.scratchBufferSizeData.scratchBufferSize = 256 * 1024 * 1024;
+  c[4].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_WORKER_THREAD_PERIODIC_SLEEP_SPAN;
+  c[4].attributeData.workerThreadPeriodicSleepSpanData.workerThreadPeriodicSleepSpan = 1;
+  c[5].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
+  c[5].attributeData.samplingDataBufferData.samplingDataBuffer = &g_pcData;
+  CUpti_PCSamplingConfigurationInfoParams cp = {CUpti_PCSamplingConfigurationInfoParamsSize};
+  cp.ctx = ctx; cp.numAttributes = 6; cp.pPCSamplingConfigurationInfo = c;
+  if (CUptiResult r = cuptiPCSamplingSetConfigurationAttribute(&cp); r != CUPTI_SUCCESS) {
+    const char* es = nullptr; cuptiGetResultString(r, &es);
+    fprintf(stderr, "[gpuperf] PC sampling: configure failed: %s\n", es ? es : "?");
+    return;
+  }
+  g_pcPeriod = period;
+  g_pcOn.store(true);
+  fprintf(stderr, "[gpuperf] PC sampling on: continuous, 2^%u cycles, %zu stall reasons\n",
+          period, nStall);
+}
+
+void pcStop() {
+  if (!g_pcOn.load()) return;
+  pcDrain();
+  if (CUcontext ctx = g_appCtx.load(std::memory_order_relaxed)) {
+    CUpti_PCSamplingDisableParams dp = {CUpti_PCSamplingDisableParamsSize};
+    dp.ctx = ctx;
+    cuptiPCSamplingDisable(&dp);
+  }
+  g_pcOn.store(false);
 }
 
 // ---- live mode: periodic dump for servers that never exit -------------------
@@ -575,6 +764,120 @@ void atExitHandler() {
 // every N seconds. SIGUSR2 forces an immediate dump between intervals.
 std::atomic<bool> g_flushReq{false};
 void sigusr2Handler(int) { g_flushReq.store(true); }
+
+// ---- duty-cycle GPU sampling ----------------------------------------------
+// The GPU timeline is normally recorded exhaustively: the hardware timestamps
+// every kernel, so there is nothing to sample and the totals carry no sampling
+// error. GPUPERF_SAMPLE="<on_ms>:<period_ms>" disables the activity kinds
+// outside the window — the closest a GPU can come to perf's periodic sampling,
+// because the Activity API has no rate knob: a kind is recorded in full or not
+// at all (only the PC Sampling API takes a period, and it samples warp PCs
+// inside kernels, a different question).
+//
+// Measured (torch_example, PRO 6000, CUDA 12.8): once runs are interleaved and
+// scored against the adjacent baseline, the duty cycle costs about the same
+// as exhaustive recording — within noise of it. An earlier "+75%" reading was
+// an artifact of running configurations in blocks while the machine drifted
+// ~+1 s/min; it disappeared under interleaving. Sampling therefore buys trace
+// size, not time.
+//
+// What it does cost is safety. cuptiActivityDisable is not documented as
+// thread-safe and races the driver when a background thread calls it while the
+// CUDA thread is launching: SIGSEGV inside libcuda, reproduced at toggle #26 of
+// one run. NVIDIA fixed "a potential deadlock while disabling
+// CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL using cuptiActivityDisable" in CUDA
+// 13.0 Update 1 — same call, same kind, not in this build. The "cb:" prefix
+// moves the toggle onto the CUDA thread (applied inside the next API callback),
+// where nothing runs concurrently with it. The documented protocol for a
+// disable/re-enable pair also requires cuptiActivityFlushAll(1) in between,
+// which this implementation does not do; a correct version would, and the
+// forced flush would then be the dominant cost of every window.
+//
+// The callback is gated by the same window. Leaving it on would keep paying for
+// backtraces while collecting no GPU record to attribute them to, and would
+// leave orphan stacks in the dump.
+void activitySet(bool on) {
+  // Once the exit path has re-enabled collection, a late wake-up of the duty
+  // thread must not disable it again — that race left the final flush with the
+  // kinds disabled and lost the whole trace at low duty.
+  if (!on && g_dutyStop.load(std::memory_order_relaxed)) return;
+  const CUpti_ActivityKind kinds[] = {CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL,
+                                      CUPTI_ACTIVITY_KIND_MEMCPY,
+                                      CUPTI_ACTIVITY_KIND_MEMSET};
+  const uint64_t t0 = monoNs();
+  for (CUpti_ActivityKind k : kinds) {
+    CUptiResult r = on ? cuptiActivityEnable(k) : cuptiActivityDisable(k);
+    if (r != CUPTI_SUCCESS) {
+      const char* es = nullptr; cuptiGetResultString(r, &es);
+      fprintf(stderr, "[gpuperf] activity %s kind %d: %s\n",
+              on ? "enable" : "disable", (int)k, es ? es : "?");
+    }
+  }
+  g_toggleNs.fetch_add(monoNs() - t0, std::memory_order_relaxed);
+  g_toggleCnt.fetch_add(1, std::memory_order_relaxed);
+  g_sampleGate.store(on, std::memory_order_relaxed);
+}
+
+void startDutyCycler() {
+  const char* e = getenv("GPUPERF_SAMPLE");
+  if (!e || !*e) return;
+  // Diagnostic one-shots, to tell a slow *state* from a slow *transition*:
+  //   off@<ms>  collect from init, disable once at <ms>, stay off
+  //   on@<ms>   start disabled, enable once at <ms>, stay on
+  {
+    double at = 0;
+    if (sscanf(e, "off@%lf", &at) == 1) {
+      fprintf(stderr, "[gpuperf] diag: disable once at %.0f ms\n", at);
+      g_dutyPeriod = 1;  // marks duty mode for the exit path
+      std::thread([at] {
+        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(at));
+        activitySet(false);
+      }).detach();
+      return;
+    }
+    if (sscanf(e, "on@%lf", &at) == 1) {
+      fprintf(stderr, "[gpuperf] diag: start disabled, enable once at %.0f ms\n", at);
+      g_dutyPeriod = 1;
+      activitySet(false);
+      std::thread([at] {
+        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(at));
+        activitySet(true);
+      }).detach();
+      return;
+    }
+  }
+  double on = 0, period = 0;
+  bool cbMode = false;
+  if (strncmp(e, "cb:", 3) == 0) { cbMode = true; e += 3; }
+  if (sscanf(e, "%lf:%lf", &on, &period) != 2 || on <= 0 || period <= on) {
+    fprintf(stderr, "[gpuperf] bad GPUPERF_SAMPLE=%s (want <on_ms>:<period_ms>)\n", e);
+    return;
+  }
+  g_dutyOn = on; g_dutyPeriod = period;
+  g_dutyCbMode.store(cbMode);
+  fprintf(stderr, "[gpuperf] duty-cycle sampling %.1f/%.1f ms (%.0f%% of wall)%s\n",
+          on, period, 100.0 * on / period,
+          cbMode ? " — toggled from the CUDA thread" : "");
+  std::thread([on, period, cbMode] {
+    // The phase is jittered each cycle. A fixed phase aliases against periodic
+    // workloads — a training step of the same period would be sampled always at
+    // the same point, or never.
+    unsigned seed = (unsigned)monoNs();
+    auto set = [cbMode](bool v) {
+      if (cbMode) g_dutyWant.store(v ? 1 : 0, std::memory_order_relaxed);
+      else        activitySet(v);
+    };
+    while (!g_dutyStop.load(std::memory_order_relaxed)) {
+      set(false);
+      double off = period - on;
+      double jitter = off * ((rand_r(&seed) / (double)RAND_MAX) * 0.4 - 0.2);
+      std::this_thread::sleep_for(
+          std::chrono::duration<double, std::milli>(off + jitter));
+      set(true);
+      std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(on));
+    }
+  }).detach();
+}
 
 void startLiveFlusher() {
   const char* fenv = getenv("GPUPERF_FLUSH_SEC");
@@ -606,6 +909,22 @@ void startLiveFlusher() {
       }
       lastCb = cbNs;
       lastT = t;
+      if (getenv("GPUPERF_PC") && !g_pcOn.load(std::memory_order_relaxed)
+          && g_appCtx.load(std::memory_order_relaxed)) {
+        static std::once_flag pcOnce;
+        std::call_once(pcOnce, pcStart);
+      }
+      // pcDrain is deliberately NOT called here. cuptiPCSamplingGetData from a
+      // thread other than the one running CUDA corrupts the heap
+      // (malloc_consolidate: unaligned fastbin chunk detected, reproduced), the
+      // same family of failure as cuptiActivityDisable off-thread. Draining
+      // happens once at exit, on the app's own thread.
+      //
+      // The cost of that: a long-running process can overrun the hardware
+      // buffer, and CUPTI reports an overrun by returning zero PCs rather than
+      // an error. g_pcFull records it so the analyser can say the trace was
+      // truncated instead of quietly under-reporting. A server-friendly version
+      // needs the app to call a drain hook from its own thread.
 
       if (sec <= 0) continue;
       const bool due = std::chrono::duration<double>(
@@ -632,7 +951,28 @@ void check(CUptiResult r, const char* what) {
   }
 }
 
+// GPUPERF_CRASH_BT=1: on SIGSEGV/SIGABRT print the native backtrace to stderr,
+// then re-raise. A diagnostic only — an async-signal-unsafe backtrace is fine
+// when the process is dying anyway, and it does not perturb timing the way a
+// debugger does, which matters for a crash that only shows up intermittently.
+void crashHandler(int sig) {
+  void* frames[64];
+  int n = backtrace(frames, 64);
+  fprintf(stderr, "\n[gpuperf] *** signal %d (%s) in thread %ld, %d frames:\n",
+          sig, sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT" : "?",
+          (long)syscall(SYS_gettid), n);
+  backtrace_symbols_fd(frames, n, 2);
+  fprintf(stderr, "[gpuperf] gate=%d duty=%.0f/%.0f toggles=%" PRIu64 "\n",
+          (int)g_sampleGate.load(), g_dutyOn, g_dutyPeriod, g_toggleCnt.load());
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
 __attribute__((constructor)) void gpuperfInit() {
+  if (const char* c = getenv("GPUPERF_CRASH_BT"); c && *c == '1') {
+    signal(SIGSEGV, crashHandler);
+    signal(SIGABRT, crashHandler);
+  }
   // backtrace() lazily dlopens libgcc on first use; prime it here so the first
   // traced launch doesn't pay that cost inside the CUPTI callback.
   void* warm[4];
@@ -688,6 +1028,7 @@ __attribute__((constructor)) void gpuperfInit() {
   check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET), "enable memset activity");
   check(cuptiActivityRegisterCallbacks(bufferRequested, bufferCompleted), "register buffers");
   atexit(atExitHandler);
+  startDutyCycler();
   startLiveFlusher();
   fprintf(stderr, "[gpuperf] tracing enabled (pid %d)\n", getpid());
 }

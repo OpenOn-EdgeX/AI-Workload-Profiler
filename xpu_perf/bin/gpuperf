@@ -266,13 +266,27 @@ def device_windows(prof):
     return out
 
 
-def weighted_samples(prof, period, idle=False, full_names=False, show_loc=False):
-    """Yield (stack_tuple, weight, dur_ns) per GPU record; weight = dur/period."""
+def weighted_samples(prof, period, idle=False, full_names=False, show_loc=False,
+                     by_request=False):
+    """Yield (stack_tuple, weight, dur_ns) per GPU record; weight = dur/period.
+
+    A flamegraph merges identical stacks, so N iterations of one code path
+    collapse into a single column whose width is their sum. by_request
+    prefixes each stack with the request window the record fell in, so the
+    iterations stand side by side instead — the same data, split by request
+    rather than by code path."""
+    wins = request_windows(prof) if by_request else None
     for r in prof.records:
         dur = r["e"] - r["b"]
         if dur <= 0:
             continue
-        yield tuple(build_stack(prof, r, full_names, show_loc)), dur / period, dur
+        stack = build_stack(prof, r, full_names, show_loc)
+        if wins is not None:
+            hit = [w for w in wins if r["e"] > w["b"] and r["b"] < w["e"]]
+            tag = (f"[req {hit[0]['id']}] {hit[0]['label']}".rstrip()
+                   if hit else "[no request]")
+            stack = [tag] + stack
+        yield tuple(stack), dur / period, dur
     if idle:
         for dev, (wall, busy) in device_windows(prof).items():
             gap = wall - busy
@@ -1037,7 +1051,8 @@ def cmd_script(args):
 def folded_lines(prof, args):
     agg = defaultdict(int)
     for stack, w, dur in weighted_samples(prof, args.period, args.idle,
-                                          getattr(args, "full_names", False)):
+                                          getattr(args, "full_names", False),
+                                          by_request=getattr(args, "by_request", False)):
         agg[";".join(stack)] += dur  # value = ns of GPU time
     return sorted(agg.items(), key=lambda kv: -kv[1])
 
@@ -1078,6 +1093,7 @@ def cmd_flamegraph(args):
 
     W, RH, PAD = 1400, 17, 10
     total = root[0]
+    by_req = getattr(args, "by_request", False)
 
     def depth_of(node):
         return 1 + max((depth_of(c) for c in node[1].values()), default=0)
@@ -1099,7 +1115,17 @@ def cmd_flamegraph(args):
             y = H - PAD - (depth + 1) * RH
             rects.append((x, y, w, name, node[0]))
         cx = x
-        for cname, child in sorted(node[1].items(), key=lambda kv: -kv[1][0]):
+        # Children go widest-first, except the root level under --by-request:
+        # requests are read left to right, and ten near-equal columns in
+        # width order would come out shuffled.
+        if by_req and depth == 0:
+            def key(kv):
+                m = re.match(r"\[req (\d+)\]", kv[0])
+                return (0, int(m.group(1))) if m else (1, kv[0])
+        else:
+            def key(kv):
+                return -kv[1][0]
+        for cname, child in sorted(node[1].items(), key=key):
             layout(child, cname, cx, depth + 1)
             cx += child[0] / total * (W - 2 * PAD)
 
@@ -1775,6 +1801,9 @@ def main():
         sp.add_argument("--request", default=None, metavar="ID",
                         help="restrict to GPU records overlapping request ID "
                              "(ids from `gpuperf requests`)")
+        sp.add_argument("--by-request", action="store_true",
+                        help="prefix each stack with its request id, so requests "
+                             "stand apart instead of merging into one column")
         if output is not None:
             sp.add_argument("-o", "--output", default=output)
 

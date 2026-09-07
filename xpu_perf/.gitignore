@@ -1,5 +1,16 @@
 lib/
+# Demo binaries: every test/*.cu builds an executable next to its source, so
+# ignore the extensionless build products rather than listing each new one.
 test/vecadd
+test/pipeline
+test/pipeline_coz
+test/multigpu_coz
+test/parallel_coz
+test/eventpipe_coz
+test/fa_transformer
+test/pm_workload
+test/pc_workload
+*.cubin
 outputs/
 *.svg
 *.folded
