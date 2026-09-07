@@ -20,7 +20,10 @@
 #include <cuda.h>
 #include <cupti.h>  // pulls in generated_cuda_meta.h (launch param structs)
 
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -69,6 +72,31 @@ struct Progress {
   std::atomic<uint64_t> count{0};
 };
 
+// Progress points and GPU work often live in different processes — vLLM counts
+// requests in the APIServer but runs kernels in EngineCore, and a per-process
+// counter leaves the scheduler with progress=0 forever. So the counters live in
+// a small mmap'd file under $GPUPERF_OUT that every process in the job shares.
+struct SharedProgress {
+  std::atomic<int> n;
+  Progress slot[8];
+};
+SharedProgress* g_shared = nullptr;
+
+void openSharedProgress() {
+  const char* outEnv = getenv("GPUPERF_OUT");
+  std::string dir = outEnv && *outEnv ? outEnv : "gperf.data";
+  mkdir(dir.c_str(), 0777);
+  std::string path = dir + "/progress.shm";
+  int fd = open(path.c_str(), O_RDWR | O_CREAT, 0666);
+  if (fd < 0) return;
+  if (ftruncate(fd, sizeof(SharedProgress)) == 0) {
+    void* p = mmap(nullptr, sizeof(SharedProgress), PROT_READ | PROT_WRITE,
+                   MAP_SHARED, fd, 0);
+    if (p != MAP_FAILED) g_shared = static_cast<SharedProgress*>(p);
+  }
+  close(fd);
+}
+
 struct Round {
   double p;
   uint64_t startTs, endTs;
@@ -90,6 +118,17 @@ struct State {
   std::atomic<double> curP{0.0};
   std::atomic<uint64_t> actSeen{0}, actTarget{0};  // activity records (debug)
   std::atomic<uint64_t> actTargetInP{0}, lagSum{0}, lagMax{0};
+  // Slow-target mode (GPUPERF_COZ_SLOW=1): instead of delaying every other
+  // executor, make the target itself p% slower by queueing a spin right before
+  // it on its own stream. Delay-everyone-else has nowhere to land when the
+  // workload is one serial stream with few sync points (vLLM decode): the GPU
+  // path is barred by the COZ invariant and the CPU path is forgiven at every
+  // sync. Slowing the target is a real, measurable perturbation, and the
+  // throughput slope it produces is the same sensitivity, read from the other
+  // side (locally linear, so speedup ≈ −slowdown for small p).
+  bool slowTarget = false;
+  std::atomic<uint64_t> targetDurEma{0};
+
   std::atomic<uint64_t> targetBusy{0};   // cumulative ns target executed (p>0 rounds)
   std::atomic<uint64_t> debt{0};         // cumulative delay everyone owes, ns
   std::atomic<uint64_t> injGpu{0}, injCpu{0};
@@ -102,9 +141,6 @@ struct State {
   // delayed (COZ invariant) — a spin queued before a same-stream non-target
   // kernel would push the target itself back
   std::set<uint32_t> targetSids;
-
-  Progress progress[8];
-  std::atomic<int> nProgress{0};
 
   // Delay pacing, two constraints learned the hard way:
   //  * debt arrives in flush-period lumps and app launches come in bursts —
@@ -139,24 +175,27 @@ uint64_t nowTs() {
 
 // ---- progress points (exported; header binds weakly) ----
 extern "C" void gpuperf_progress(const char* name) {
-  if (g == nullptr) return;
-  int n = g->nProgress.load(std::memory_order_acquire);
-  for (int i = 0; i < n; i++)
-    if (strncmp(g->progress[i].name, name, sizeof(g->progress[i].name)) == 0) {
-      g->progress[i].count.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-  std::lock_guard<std::mutex> lk(g->mu);
-  n = g->nProgress.load();
-  for (int i = 0; i < n; i++)
-    if (strncmp(g->progress[i].name, name, sizeof(g->progress[i].name)) == 0) {
-      g->progress[i].count.fetch_add(1);
-      return;
-    }
-  if (n < 8) {
-    strncpy(g->progress[n].name, name, sizeof(g->progress[n].name) - 1);
-    g->progress[n].count.store(1);
-    g->nProgress.store(n + 1, std::memory_order_release);
+  // The counting process may be a sibling that never touches the GPU (no COZ
+  // state of its own), so this must work off the shared region alone.
+  if (g_shared == nullptr) {
+    static std::once_flag once;
+    std::call_once(once, openSharedProgress);
+    if (g_shared == nullptr) return;
+  }
+  SharedProgress& s = *g_shared;
+  for (int pass = 0; pass < 2; pass++) {
+    int n = s.n.load(std::memory_order_acquire);
+    for (int i = 0; i < n && i < 8; i++)
+      if (strncmp(s.slot[i].name, name, sizeof(s.slot[i].name)) == 0) {
+        s.slot[i].count.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    if (pass || n >= 8) return;
+    int idx = s.n.fetch_add(1, std::memory_order_acq_rel);  // claim a slot
+    if (idx >= 8) return;
+    strncpy(s.slot[idx].name, name, sizeof(s.slot[idx].name) - 1);
+    s.slot[idx].count.fetch_add(1, std::memory_order_relaxed);
+    return;
   }
 }
 
@@ -298,6 +337,28 @@ void onCallback(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
   CUstream stream = nullptr;
   if (!launchStreamOf(cbid, cb->functionParams, &stream)) return;
 
+  if (g->slowTarget) {
+    const char* sym = cb->symbolName;
+    if (g->targetIsStream || sym == nullptr ||
+        strstr(sym, g->targetSubstr.c_str()) == nullptr)
+      return;  // only the target is slowed
+    uint64_t ns = (uint64_t)(g->targetDurEma.load(std::memory_order_relaxed) *
+                             g->curP.load(std::memory_order_relaxed) / 100.0);
+    if (ns <= kMinChunkNs) return;
+    CUfunction fn = nullptr;
+    {
+      std::lock_guard<std::mutex> lk(g->mu);
+      fn = delayFnLocked(cb->context);
+    }
+    if (fn == nullptr) return;
+    void* args[] = {&ns};
+    tl_injecting = true;  // the spin is enqueued ahead of the target on its stream
+    cuLaunchKernel(fn, 1, 1, 1, 1, 1, 1, 0, stream, args, nullptr);
+    tl_injecting = false;
+    g->injGpu.fetch_add(ns, std::memory_order_relaxed);
+    return;
+  }
+
   // CPU share: pay while running, right before submitting more work
   {
     uint64_t debt = g->debt.load(std::memory_order_relaxed);
@@ -358,11 +419,14 @@ void onActivity(const char* name, uint32_t streamId, uint64_t start, uint64_t en
     std::lock_guard<std::mutex> lk(g->mu);
     g->targetSids.insert(streamId);
   }
+  uint64_t dur = end - start;
+  uint64_t ema = g->targetDurEma.load(std::memory_order_relaxed);
+  g->targetDurEma.store(ema ? (ema * 7 + dur) / 8 : dur, std::memory_order_relaxed);
   double p = g->curP.load(std::memory_order_relaxed);
   if (p <= 0.0) return;
-  uint64_t dur = end - start;
   g->targetBusy.fetch_add(dur, std::memory_order_relaxed);
-  g->debt.fetch_add((uint64_t)(dur * p / 100.0), std::memory_order_relaxed);
+  if (!g->slowTarget)  // slow mode pays at the launch site instead
+    g->debt.fetch_add((uint64_t)(dur * p / 100.0), std::memory_order_relaxed);
 }
 
 bool isInjecting() { return tl_injecting; }
@@ -383,8 +447,8 @@ void* schedulerMain(void*) {
     uint64_t prog0[8] = {0};
     uint64_t tb0 = g->targetBusy.load();
     uint64_t ig0 = g->injGpu.load(), ic0 = g->injCpu.load();
-    int np = g->nProgress.load();
-    for (int i = 0; i < np && i < 8; i++) prog0[i] = g->progress[i].count.load();
+    int np = g_shared ? g_shared->n.load() : 0;
+    for (int i = 0; i < np && i < 8; i++) prog0[i] = g_shared->slot[i].count.load();
     r.startTs = nowTs();
     g->curP.store(r.p);
 
@@ -408,9 +472,9 @@ void* schedulerMain(void*) {
     r.tbusy = g->targetBusy.load() - tb0;
     r.injGpu = g->injGpu.load() - ig0;
     r.injCpu = g->injCpu.load() - ic0;
-    np = g->nProgress.load();
+    np = g_shared ? g_shared->n.load() : 0;
     for (int i = 0; i < np && i < 8; i++)
-      r.prog[i] = g->progress[i].count.load() - prog0[i];
+      r.prog[i] = g_shared->slot[i].count.load() - prog0[i];
     {
       // forgive unpaid debt so rounds don't bleed into each other
       std::lock_guard<std::mutex> lk(g->mu);
@@ -449,11 +513,14 @@ void init() {
     }
     if (g->ps.empty()) g->ps = {0, 10, 0, 25, 0, 50, 0, 75};
   }
+  if (const char* e = getenv("GPUPERF_COZ_SLOW"))
+    g->slowTarget = *e && strcmp(e, "0") != 0;
   if (const char* e = getenv("GPUPERF_COZ_ROUND_MS"))
     g->roundNs = (uint64_t)atol(e) * 1'000'000;
   if (const char* e = getenv("GPUPERF_COZ_WARMUP_MS"))
     g->warmupNs = (uint64_t)atol(e) * 1'000'000;
   g->enabled = true;
+  openSharedProgress();  // the counting process may be a sibling (see SharedProgress)
   pthread_create(&g->injThread, nullptr, injectorMain, nullptr);
   pthread_create(&g->thread, nullptr, schedulerMain, nullptr);
   fprintf(stderr, "[gpuperf-coz] causal experiments on: target %s, rounds %" PRIu64
@@ -462,25 +529,31 @@ void init() {
   fprintf(stderr, "}\n");
 }
 
-void dump(const std::string& prefix) {
+// final=false snapshots the rounds so far and lets the experiment keep running —
+// that is what the live-flush thread needs on a server that never exits.
+void dump(const std::string& prefix, bool final) {
   if (g == nullptr || !g->enabled) return;
-  g->stop.store(true);
-  g->curP.store(0.0);
-  FILE* f = fopen((prefix + "coz.jsonl").c_str(), "w");
+  if (final) {
+    g->stop.store(true);
+    g->curP.store(0.0);
+  }
+  FILE* f = fopen((prefix + "coz.jsonl.tmp").c_str(), "w");
   if (f == nullptr) return;
   std::lock_guard<std::mutex> lk(g->roundsMu);
   const char* target = getenv("GPUPERF_COZ");
-  int np = g->nProgress.load();
+  int np = g_shared ? g_shared->n.load() : 0;
   for (auto& r : g->rounds) {
     fprintf(f, "{\"target\":\"%s\",\"p\":%g,\"dur\":%" PRIu64 ",\"tbusy\":%" PRIu64
             ",\"inj_gpu\":%" PRIu64 ",\"inj_cpu\":%" PRIu64 ",\"progress\":{",
             target ? target : "?", r.p, r.endTs - r.startTs, r.tbusy, r.injGpu,
             r.injCpu);
     for (int i = 0; i < np; i++)
-      fprintf(f, "%s\"%s\":%" PRIu64, i ? "," : "", g->progress[i].name, r.prog[i]);
+      fprintf(f, "%s\"%s\":%" PRIu64, i ? "," : "", g_shared->slot[i].name, r.prog[i]);
     fprintf(f, "}}\n");
   }
   fclose(f);
+  rename((prefix + "coz.jsonl.tmp").c_str(), (prefix + "coz.jsonl").c_str());
+  if (!final) return;
   uint64_t nt = g->actTarget.load();
   fprintf(stderr, "[gpuperf-coz] wrote %zu experiment rounds "
           "(activity: %" PRIu64 " records, %" PRIu64 " target, %" PRIu64

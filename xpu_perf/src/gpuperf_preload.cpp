@@ -18,18 +18,22 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+#include <atomic>
+#include <chrono>
 #include <cinttypes>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
 namespace gpuperf_coz {  // online causal profiling, gpuperf_coz.cpp
 void init();
-void dump(const std::string& prefix);
+void dump(const std::string& prefix, bool final);
 void onCallback(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
                 const CUpti_CallbackData* cb);
 void onActivity(const char* name, uint32_t streamId, uint64_t start, uint64_t end);
@@ -90,14 +94,41 @@ struct State {
   std::vector<LaunchSite> corr2stack;
   std::vector<std::string> names;                   // nameId -> demangled name
   std::unordered_map<std::string, uint32_t> nameIds;
+  std::unordered_map<std::string, uint32_t> rawNameIds;  // mangled -> id (skips demangle)
   std::vector<GpuRecord> records;
+  std::vector<std::pair<uint64_t, std::string>> marks;  // (CUPTI ts, name) from gpuperf_mark()
   uint64_t dropped = 0;
   uint64_t cbSeen = 0;   // launch-ish API callbacks handled
-  bool dumped = false;
+  // How much of each (append-only) vector has already been written. A server
+  // runs for hours: rewriting the whole dump every flush costs O(trace size)
+  // and, at a few hundred MB, steals enough CPU to visibly slow the workload
+  // being measured. Only the new tail is appended.
+  size_t dRecords = 0, dStacks = 0, dNames = 0, dCorr = 0, dMarks = 0;
+  bool dumpedOnce = false;
 };
 State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
 CUpti_SubscriberHandle g_subscriber = nullptr;
 uint64_t g_clk0_cupti = 0, g_clk0_raw = 0;  // clock-sync pair captured at init
+
+// ---- overhead governor -----------------------------------------------------
+// Capturing a callchain per launch costs a backtrace() plus, on CPython, a GIL
+// acquisition. A vLLM decode issues ~20k launches per request, so paying that
+// every time can dominate the workload we are supposed to be observing. The
+// governor measures the time spent inside our own callback and samples launch
+// sites 1-in-N, adjusting N to keep that under GPUPERF_MAX_OVERHEAD percent.
+// GPU-side records are never dropped, so kernel/GPU-time totals stay exact;
+// only the callchain becomes a sample (which is what a sampling profiler is).
+std::atomic<uint64_t> g_cbNs{0};        // ns spent inside our callback body
+std::atomic<uint64_t> g_launchSeq{0};   // launch-ish callbacks seen
+std::atomic<uint64_t> g_sampled{0};     // of those, ones we captured
+std::atomic<uint32_t> g_sampleN{1};     // capture 1 in N
+double g_overheadPct = 0.0;             // last measured, for meta.json
+
+uint64_t monoNs() {
+  struct timespec ts = {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
+}
 
 // Paired (CUPTI clock, CLOCK_MONOTONIC_RAW) reading so external samplers
 // (perf record -k CLOCK_MONOTONIC_RAW) can be mapped onto the CUPTI timeline.
@@ -195,15 +226,25 @@ std::vector<PythonFrame> capturePythonFrames() {
 // caller must hold g_state->mu
 uint32_t internName(const char* raw) {
   State& s = *g_state;
+  // Demangling a CUDA kernel signature allocates and parses; at a few hundred
+  // thousand activity records per second that alone is a large slice of the
+  // tracer's cost. Unique raw names are few, so memoize on the mangled string
+  // and demangle each one once.
+  auto raws = s.rawNameIds.find(raw);
+  if (raws != s.rawNameIds.end()) return raws->second;
   int status = 0;
   char* dem = abi::__cxa_demangle(raw, nullptr, nullptr, &status);
   std::string name = (status == 0 && dem) ? dem : raw;
   free(dem);
   auto it = s.nameIds.find(name);
-  if (it != s.nameIds.end()) return it->second;
+  if (it != s.nameIds.end()) {
+    s.rawNameIds.emplace(raw, it->second);
+    return it->second;
+  }
   uint32_t id = static_cast<uint32_t>(s.names.size());
   s.names.push_back(name);
   s.nameIds.emplace(std::move(name), id);
+  s.rawNameIds.emplace(raw, id);
   return id;
 }
 
@@ -234,6 +275,13 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
       strstr(fn, "Memset") == nullptr)
     return;
 
+  // sample 1-in-N launch sites; N is steered by the overhead governor
+  const uint64_t seq = g_launchSeq.fetch_add(1, std::memory_order_relaxed);
+  const uint32_t nth = g_sampleN.load(std::memory_order_relaxed);
+  if (nth > 1 && seq % nth != 0) return;
+  const uint64_t cb_t0 = monoNs();
+  g_sampled.fetch_add(1, std::memory_order_relaxed);
+
   uint64_t ts = 0;
   cuptiGetTimestamp(&ts);
   void* frames[kMaxFrames];
@@ -260,6 +308,7 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
     s.stackIds.emplace(h, id);
   }
   s.corr2stack.push_back({cb->correlationId, id, internName(fn), ts});
+  g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
 }
 
 void handleActivity(CUpti_Activity* rec) {
@@ -356,12 +405,21 @@ std::string jsonEscape(const std::string& s) {
   return out;
 }
 
-void dump() {
+// Dump files are written to <name>.tmp then rename()d so concurrent readers
+// (gpuperf CLI while the live flusher is rewriting) never see a torn file.
+FILE* dumpOpen(const std::string& path) { return fopen((path + ".tmp").c_str(), "w"); }
+void dumpCommit(FILE* f, const std::string& path) {
+  fclose(f);
+  rename((path + ".tmp").c_str(), path.c_str());
+}
+
+// Rewrites the full dump every call, so it is safe to call repeatedly from the
+// live-flush thread (long-running servers) and again from the exit handler —
+// state only grows, and the last rewrite wins.
+void dump(bool quiet = false) {
   if (g_state == nullptr) return;
   State& s = *g_state;
   std::lock_guard<std::mutex> lk(s.mu);
-  if (s.dumped) return;
-  s.dumped = true;
 
   const char* outEnv = getenv("GPUPERF_OUT");
   std::string dir = outEnv && *outEnv ? outEnv : "gperf.data";
@@ -369,11 +427,12 @@ void dump() {
   // pid-prefixed so multi-process apps (vLLM MP, DDP) don't clobber each other
   std::string prefix = dir + "/" + std::to_string(getpid()) + ".";
 
-  gpuperf_coz::dump(prefix);
+  gpuperf_coz::dump(prefix, /*final=*/!quiet);  // live flush snapshots, exit finalizes
 
   // meta.json
   {
-    FILE* f = fopen((prefix + "meta.json").c_str(), "w");
+    const std::string path = prefix + "meta.json";
+    FILE* f = dumpOpen(path);
     if (f) {
       char exe[4096] = {0};
       ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
@@ -382,18 +441,22 @@ void dump() {
       clockPair(&c1, &r1);
       fprintf(f,
               "{\"pid\":%d,\"exe\":\"%s\",\"records\":%zu,\"stacks\":%zu,\"dropped\":%" PRIu64
+              ",\"sample_n\":%u,\"launches\":%" PRIu64 ",\"sampled\":%" PRIu64
+              ",\"overhead_pct\":%.2f"
               ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]}\n",
               getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped,
+              g_sampleN.load(), g_launchSeq.load(), g_sampled.load(), g_overheadPct,
               g_clk0_cupti, g_clk0_raw, c1, r1);
-      fclose(f);
+      dumpCommit(f, path);
     }
   }
 
   // stacks.jsonl — frames innermost-first; sym resolved via dladdr on ip-1 (return addrs)
   {
-    FILE* f = fopen((prefix + "stacks.jsonl").c_str(), "w");
+    const std::string path = prefix + "stacks.jsonl";
+    FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
     if (f) {
-      for (size_t i = 0; i < s.stacks.size(); i++) {
+      for (size_t i = s.dStacks; i < s.stacks.size(); i++) {
         fprintf(f, "{\"id\":%zu,\"frames\":[", i);
         bool first = true;
         for (void* ip : s.stacks[i].native) {
@@ -430,43 +493,69 @@ void dump() {
         }
         fprintf(f, "]}\n");
       }
+      s.dStacks = s.stacks.size();
       fclose(f);
     }
   }
 
   // names.jsonl
   {
-    FILE* f = fopen((prefix + "names.jsonl").c_str(), "w");
+    const std::string path = prefix + "names.jsonl";
+    FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
     if (f) {
-      for (size_t i = 0; i < s.names.size(); i++)
+      for (size_t i = s.dNames; i < s.names.size(); i++)
         fprintf(f, "{\"id\":%zu,\"name\":\"%s\"}\n", i, jsonEscape(s.names[i]).c_str());
+      s.dNames = s.names.size();
       fclose(f);
     }
   }
 
   // corr2stack.txt — "corr stackId apiNameId launchTs" per line
   {
-    FILE* f = fopen((prefix + "corr2stack.txt").c_str(), "w");
+    const std::string path = prefix + "corr2stack.txt";
+    FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
     if (f) {
-      for (auto& p : s.corr2stack)
+      for (size_t i = s.dCorr; i < s.corr2stack.size(); i++) {
+        const auto& p = s.corr2stack[i];
         fprintf(f, "%u %u %u %" PRIu64 "\n", p.corr, p.stackId, p.apiNameId, p.ts);
+      }
+      s.dCorr = s.corr2stack.size();
       fclose(f);
     }
   }
 
   // records.jsonl
   {
-    FILE* f = fopen((prefix + "records.jsonl").c_str(), "w");
+    const std::string path = prefix + "records.jsonl";
+    FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
     if (f) {
-      for (auto& r : s.records)
+      for (size_t i = s.dRecords; i < s.records.size(); i++) {
+        const auto& r = s.records[i];
         fprintf(f,
                 "{\"c\":%u,\"k\":%u,\"n\":%u,\"d\":%u,\"s\":%u,\"b\":%" PRIu64
                 ",\"e\":%" PRIu64 ",\"z\":%" PRIu64 "}\n",
                 r.corr, r.kind, r.nameId, r.device, r.stream, r.start, r.end, r.bytes);
+      }
+      s.dRecords = s.records.size();
       fclose(f);
     }
   }
 
+  // marks.jsonl — gpuperf_mark() events (request boundaries etc.), CUPTI clock
+  {
+    const std::string path = prefix + "marks.jsonl";
+    FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
+    if (f) {
+      for (size_t i = s.dMarks; i < s.marks.size(); i++)
+        fprintf(f, "{\"t\":%" PRIu64 ",\"m\":\"%s\"}\n", s.marks[i].first,
+                jsonEscape(s.marks[i].second).c_str());
+      s.dMarks = s.marks.size();
+      fclose(f);
+    }
+  }
+
+  s.dumpedOnce = true;
+  if (quiet) return;
   fprintf(stderr,
           "[gpuperf] wrote %s: %zu GPU records, %zu unique stacks, %zu launches "
           "(%" PRIu64 " API callbacks)",
@@ -478,6 +567,61 @@ void dump() {
 void atExitHandler() {
   cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED);
   dump();
+}
+
+// ---- live mode: periodic dump for servers that never exit -------------------
+// GPUPERF_FLUSH_SEC=N spawns a thread that flushes (non-forced — forced flush
+// emits in-flight kernels with timestamp 0, see README) and rewrites the dump
+// every N seconds. SIGUSR2 forces an immediate dump between intervals.
+std::atomic<bool> g_flushReq{false};
+void sigusr2Handler(int) { g_flushReq.store(true); }
+
+void startLiveFlusher() {
+  const char* fenv = getenv("GPUPERF_FLUSH_SEC");
+  double sec = fenv && *fenv ? atof(fenv) : 0.0;
+  if (sec > 0 && sec < 0.2) sec = 0.2;
+  const char* oenv = getenv("GPUPERF_MAX_OVERHEAD");
+  const double budget = (oenv && *oenv ? atof(oenv) : 20.0) / 100.0;
+  if (sec > 0) signal(SIGUSR2, sigusr2Handler);
+
+  std::thread([sec, budget] {
+    auto last = std::chrono::steady_clock::now();
+    uint64_t lastCb = 0, lastT = monoNs();
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+      // governor: our callback time as a fraction of one thread's wall time.
+      // Multi-threaded launchers make this an over-estimate, which is the safe
+      // direction — it samples harder than strictly necessary.
+      const uint64_t cbNs = g_cbNs.load(std::memory_order_relaxed), t = monoNs();
+      const uint64_t dWall = t - lastT;
+      if (budget > 0 && dWall > 0) {
+        const double ratio = double(cbNs - lastCb) / double(dWall);
+        g_overheadPct = ratio * 100.0;
+        uint32_t n = g_sampleN.load(std::memory_order_relaxed);
+        if (ratio > budget && n < 8192)
+          g_sampleN.store(n * 2, std::memory_order_relaxed);
+        else if (ratio < budget / 4 && n > 1)
+          g_sampleN.store(n / 2, std::memory_order_relaxed);
+      }
+      lastCb = cbNs;
+      lastT = t;
+
+      if (sec <= 0) continue;
+      const bool due = std::chrono::duration<double>(
+                           std::chrono::steady_clock::now() - last).count() >= sec;
+      if (!due && !g_flushReq.load()) continue;
+      g_flushReq.store(false);
+      last = std::chrono::steady_clock::now();
+      cuptiActivityFlushAll(0);  // non-forced
+      dump(/*quiet=*/true);
+    }
+  }).detach();
+
+  if (sec > 0)
+    fprintf(stderr, "[gpuperf] live mode: dump every %.1fs (SIGUSR2 to force)\n", sec);
+  fprintf(stderr, "[gpuperf] overhead budget %.0f%% (callchain sampling adapts)\n",
+          budget * 100.0);
 }
 
 void check(CUptiResult r, const char* what) {
@@ -544,7 +688,20 @@ __attribute__((constructor)) void gpuperfInit() {
   check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET), "enable memset activity");
   check(cuptiActivityRegisterCallbacks(bufferRequested, bufferCompleted), "register buffers");
   atexit(atExitHandler);
+  startLiveFlusher();
   fprintf(stderr, "[gpuperf] tracing enabled (pid %d)\n", getpid());
 }
 
 }  // namespace
+
+// Marker API: timestamped named event on the CUPTI clock, dumped to
+// <pid>.marks.jsonl. Request attribution uses "req:<id>:B[:label]" /
+// "req:<id>:E" pairs (see python/gpuperf_asgi.py and `gpuperf requests`).
+// Callable from any language via dlsym/ctypes; cheap enough for per-request use.
+extern "C" void gpuperf_mark(const char* name) {
+  if (g_state == nullptr || name == nullptr) return;
+  uint64_t ts = 0;
+  cuptiGetTimestamp(&ts);
+  std::lock_guard<std::mutex> lk(g_state->mu);
+  g_state->marks.emplace_back(ts, name);
+}

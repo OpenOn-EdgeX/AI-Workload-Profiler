@@ -52,11 +52,94 @@ gpuperf record -o outputs/torch.data -- python train.py
 gpuperf record --with-perf -- python train.py  # + perf CPU 샘플링 동시 수집(병합 view)
 
 gpuperf report [-c 1000000] [--min-pct 0.5] [--idle]   # flat + 콜체인 트리
+gpuperf tui                            # perf report 스타일 대화형 터미널 브라우저
 gpuperf script [--limit N]             # perf script 스타일 샘플 덤프
 gpuperf folded -o out.folded [--idle]  # flamegraph.pl / speedscope 입력 (값 = ns)
 gpuperf flamegraph -o flame.svg        # 자체 SVG 플레임그래프
 gpuperf view [-p 8123] [-o view.html]  # 인터랙티브 HTML 뷰어 (localhost 서빙)
 ```
+
+`tui`는 `perf report`의 ncurses 브라우저와 같은 조작감이다. 보기 방식이 두 가지:
+
+- **kernel-first** (기본): GPU 커널이 위, 펼치면 그 커널을 부른 **호출자를 거슬러 올라간다**
+- **top-down** (`g` 키 또는 `--topdown`): `_start`부터 호출 순서대로 내려가 커널에 닿는다
+  — `report`가 찍는 트리를 그대로 돌아다니는 것
+
+키: `enter`/`→` 펼치기, `←` 접기, `*` 커서 아래 핫패스 끝까지 펼치기, `g` 보기 전환,
+`s` 정렬 순환(overhead → name → launches), `f` 접기 토글, `/` 검색, `q` 종료.
+`--request <id>`로 요청 하나만 볼 수도 있다.
+
+top-down은 루트가 전부 `_start` 같은 네이티브 프레임이라, 시작할 때 **핫패스를 자동으로
+펼쳐서** GPU 프레임이 바로 보이게 한다. 또 분기 없이 시간이 그대로 통과하는 프레임 구간은
+한 줄로 접는다 (`…13›` = 13개 접힘, `f`로 해제) — 50단 깊이 Python 스택이 심볼 열을
+화면 밖으로 밀어내는 걸 막기 위한 것이다.
+
+Class 열이 프레임의 종류를 구분한다 (색도 같이 다르다):
+`[.]` CPU 네이티브 · `[py]` Python · `[G-k]` GPU 커널 · `[G-io]` memcpy/memset ·
+`[idle]` GPU 유휴. 그래서 한 콜체인 안에서 CPU 코드가 어디서 끝나고 GPU로 넘어가는지
+바로 보인다.
+
+`~/.local/bin/gpuperf` 심링크를 걸어두면 아무 디렉토리에서나 `perf`처럼 쓸 수 있고,
+`-i` 에 트레이스 이름만 주면 (`-i qwen3-1.7b`) `outputs/serving/` 아래에서 찾는다.
+
+## 요청별 프로파일링 (상시 서빙 프로세스)
+
+서버는 종료하지 않으므로 `GPUPERF_FLUSH_SEC=<초>`로 주기 덤프를 켠다 (비강제
+flush라 실행 중 커널의 타임스탬프-0 함정 없음, SIGUSR2로 즉시 덤프).
+요청 경계는 `gpuperf_mark("req:<id>:B[:label]")` / `("req:<id>:E")` 마커 쌍으로
+기록하고 — HTTP 서버는 `python/gpuperf_asgi.py`의 ASGI 미들웨어가 자동 삽입 —
+`gpuperf requests`가 GPU 레코드를 시간축으로 조인해 요청별 GPU 시간을 낸다.
+
+```bash
+# vLLM (PYTHONPATH에 python/ 추가)
+LD_PRELOAD=lib/libgpuperf.so GPUPERF_OUT=out GPUPERF_FLUSH_SEC=5 GPUPERF_TAG=mymodel \
+  vllm serve MODEL --middleware gpuperf_asgi.GpuperfASGI ...
+# FastAPI: app.add_middleware(GpuperfASGI)
+
+gpuperf requests -i out --kernels 3      # 요청별 GPU 시간 + 상위 커널
+gpuperf report   -i out --request <id>   # 한 요청 구간만 콜체인/플레임그래프
+```
+
+- 마커는 CUPTI 클럭이라 **프로세스 간에도 조인됨** — vLLM의 APIServer(마커) ↔
+  EngineCore(GPU 레코드) 분리가 자동으로 이어진다. 단 같은 GPU를 공유하는
+  서버 여러 개는 서버마다 `GPUPERF_OUT`을 분리할 것 (시간축 조인이 섞인다).
+- 두 지표: `gpu-window`(요청 구간과 겹친 GPU 시간 — 배칭 시 중복 계상),
+  `gpu-share`(동시 열린 요청 수로 균등 분할 — 총합이 전체 GPU 시간과 일치).
+  continuous batching에서 커널 하나가 여러 요청을 처리하는 건 원리적 한계로,
+  share는 균등 분할이지 토큰별 비용 모델이 아니다.
+- CUDA Graph 모드에선 커널별 correlation이 뭉개지므로 vLLM은 `--enforce-eager`로.
+- 트레이스는 메모리에 누적된다 — 상시 켜두는 용도가 아니라 세션 단위로.
+- k8s 서빙에 적용하는 법은 아래 "MIG + k8s 서빙" 절 참고 (프로파일링 기본 켜짐).
+
+## MIG + k8s 서빙 (`setup.sh`)
+
+PRO 6000 한 장을 MIG `1g.24gb` x4로 나누고 k3s에 모델 12종(LLM 7 + CV 5 + SDXL)을
+띄운다. 모든 파드에 이 저장소가 마운트되어 **요청별 프로파일링이 기본으로 켜진 채**
+동작한다 — HTTP 요청 하나하나가 자동으로 마킹되고 GPU 커널이 그 요청에 귀속된다.
+
+```bash
+./setup.sh download                  # 모델 가중치 미리 받기 (일반 유저, 최초 1회)
+HF_TOKEN=hf_xxx sudo -E ./setup.sh all   # MIG 분할 → k3s/device plugin → 배포
+./setup.sh status                    # MIG/노드/파드 상태
+./setup.sh off                       # 모델 배포만 내리기 (MIG/k3s 유지)
+sudo ./setup.sh unmig                # GPU를 일반(비-MIG) 모드로 원복
+
+curl localhost:30806/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-1.7b","messages":[{"role":"user","content":"hi"}]}'
+bin/gpuperf requests -i outputs/serving/qwen3-1.7b --kernels 3   # 요청별 GPU 시간
+bin/gpuperf report   -i outputs/serving/qwen3-1.7b --request <id>
+
+./setup.sh profile mig-llm-c off     # 특정 파드만 프로파일링 끄기 (on으로 복구)
+```
+
+- 매니페스트 `k8s/models.yaml`, 트레이스 `outputs/serving/<모델이름>/`
+  (파드가 시작할 때 자기 디렉토리를 비운다).
+- 슬라이스 하나에 파드 하나(k8s의 배타 할당)이므로, 한 파드 안에서 vLLM 프로세스를
+  여러 개 띄워 슬라이스를 공유한다. 이때 vLLM 함정 둘: 엔진을 **순차 기동**해야 하고
+  (동시 기동은 메모리 프로파일링이 충돌), `--gpu-memory-utilization`은 누적이 아니라
+  **각자의 몫**으로 줘야 한다 (vLLM은 기동 시 여유 ≥ 전체×util 을 요구).
+- 디스크가 90%+ 인 노드에서는 kubelet 기본값이 DiskPressure taint(파드 스케줄 거부)와
+  이미지 GC(vLLM 이미지 삭제)를 유발한다 → `setup.sh k8s`가 완화값을 설정한다.
 
 ## CPU+GPU 통합 샘플링 (`record --with-perf`)
 
@@ -75,6 +158,17 @@ gpuperf view [-p 8123] [-o view.html]  # 인터랙티브 HTML 뷰어 (localhost 
   `[G-io]` memcpy·memset / `[G-w]` GPU-wait
 - callgraph 기본 fp — frame pointer 없는 바이너리(conda python 등)는 스택이 얕게
   나올 수 있고, `--call-graph dwarf`로 개선 가능 (오버헤드·용량 증가)
+
+오버헤드 비교 실험 (baseline / gpuperf / --with-perf / nsys 풀트레이스):
+
+```bash
+python test/bench_overhead.py --iters 2000 --reps 3   # torch 있는 python으로 실행
+```
+
+L40S 실측 (2000 iters, ~26만 launch): gpuperf +1.5% (노이즈 수준), --with-perf
+end-to-end +27% (실행 중 ~+10%, 나머지는 종료 후 perf script 변환), nsys +45%
+(리포트 생성 포함). 짧은 워크로드에선 고정 후처리 비용이 지배하므로 iters를 충분히
+키워서 측정할 것.
 
 gpuperf whatif                         # COZ 스타일 causal what-if (전 타깃 랭킹)
 gpuperf whatif --target kernel:cutlass # 특정 타깃의 virtual speedup 곡선

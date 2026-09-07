@@ -27,9 +27,12 @@ import shutil
 import struct
 import subprocess
 import sys
+import bisect
 from collections import defaultdict
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# realpath, not abspath: the CLI is usually run through a symlink on PATH
+# (~/.local/bin/gpuperf), and lib/libgpuperf.so must resolve to the real repo.
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PRELOAD_LIB = os.path.join(REPO, "lib", "libgpuperf.so")
 DEFAULT_PERIOD = 1_000_000  # 1ms of GPU time per sample, like -c 1000000 w/ task-clock
 DEFAULT_DATA = os.path.join("outputs", "gperf.data")
@@ -54,9 +57,20 @@ class Profile:
         self.names = []     # nameId -> str
         self.corr = {}      # (pid, corrId) -> (stackId, apiNameId)
         self.metas = []
+        self.marks = []     # (cupti_ts, name, pid) from gpuperf_mark()
+
+
+def resolve_input(indir):
+    """Allow a bare trace name from any cwd: `-i qwen3-1.7b` finds
+    <repo>/outputs/serving/qwen3-1.7b (where the k8s serving pods write)."""
+    if os.path.isdir(indir):
+        return indir
+    cand = os.path.join(REPO, "outputs", "serving", indir)
+    return cand if os.path.isdir(cand) else indir
 
 
 def load(indir):
+    indir = resolve_input(indir)
     prof = Profile()
     metas = sorted(glob.glob(os.path.join(indir, "*.meta.json")))
     if not metas:
@@ -81,7 +95,10 @@ def load(indir):
         stack_off = len(prof.stacks)
         with open(prefix + "stacks.jsonl") as f:
             for line in f:
-                prof.stacks.append(json.loads(line)["frames"])
+                try:
+                    prof.stacks.append(json.loads(line)["frames"])
+                except json.JSONDecodeError:
+                    continue
 
         with open(prefix + "corr2stack.txt") as f:
             for line in f:
@@ -93,11 +110,21 @@ def load(indir):
 
         with open(prefix + "records.jsonl") as f:
             for line in f:
-                r = json.loads(line)
+                try:  # the tracer appends live; the last line can be partial
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
                 r["pid"] = pid
                 r["n"] += name_off
                 prof.records.append(r)
+
+        if os.path.exists(prefix + "marks.jsonl"):
+            with open(prefix + "marks.jsonl") as f:
+                for line in f:
+                    m = json.loads(line)
+                    prof.marks.append((m["t"], m["m"], pid))
     prof.records.sort(key=lambda r: r["b"])
+    prof.marks.sort()
     return prof
 
 
@@ -251,6 +278,134 @@ def weighted_samples(prof, period, idle=False, full_names=False, show_loc=False)
             gap = wall - busy
             if gap > 0:
                 yield (f"[GPU {dev} idle]",), gap / period, gap
+
+
+# ------------------------------------------------- per-request attribution
+#
+# gpuperf_mark("req:<id>:B[:label]") / gpuperf_mark("req:<id>:E") pairs define
+# request windows on the CUPTI clock (global across processes, so marks from an
+# API-server process join cleanly with GPU records from its engine subprocess —
+# vLLM's APIServer/EngineCore split). GPU records are attributed to every window
+# they overlap:
+#   gpu_window = sum of record∩window     (double-counts under batching)
+#   gpu_share  = each overlap segment split evenly among concurrently
+#                open windows             (sums to total GPU time; fair share)
+# Caveat: with continuous batching one kernel genuinely serves many requests;
+# "share" is an even split, not a per-token cost model.
+
+def request_windows(prof):
+    """[{id, pid, b, e, label}] sorted by begin ts; unclosed windows end at the
+    last GPU record."""
+    open_, wins = {}, []
+    for t, name, pid in prof.marks:
+        if not name.startswith("req:"):
+            continue
+        parts = name.split(":", 3)
+        if len(parts) < 3:
+            continue
+        rid, kind = parts[1], parts[2]
+        label = parts[3] if len(parts) > 3 else ""
+        if kind == "B":
+            open_[(pid, rid)] = {"id": rid, "pid": pid, "b": t, "e": None,
+                                 "label": label}
+        elif kind == "E":
+            w = open_.pop((pid, rid), None)
+            if w:
+                w["e"] = t
+                wins.append(w)
+    if open_:
+        last = max((r["e"] for r in prof.records), default=0)
+        for w in open_.values():
+            if last > w["b"]:
+                w["e"] = last
+                w["label"] = (w["label"] + " " if w["label"] else "") + "(unclosed)"
+                wins.append(w)
+    wins.sort(key=lambda w: w["b"])
+    return wins
+
+
+def gpu_by_request(prof, wins):
+    """(pid,id) -> {window_ns, share_ns, kernels: name->share_ns, launches}."""
+    stats = {(w["pid"], w["id"]): {"window_ns": 0.0, "share_ns": 0.0,
+                                   "kernels": defaultdict(float), "launches": 0}
+             for w in wins}
+    starts = [w["b"] for w in wins]
+    for r in prof.records:
+        if r["e"] <= r["b"]:
+            continue
+        cand = [w for w in wins[:bisect.bisect_right(starts, r["e"])]
+                if w["e"] > r["b"]]
+        if not cand:
+            continue
+        name = prof.names[r["n"]]
+        for w in cand:
+            st = stats[(w["pid"], w["id"])]
+            st["window_ns"] += min(r["e"], w["e"]) - max(r["b"], w["b"])
+            st["launches"] += 1
+        # fair-share: split the record at window boundaries, divide each
+        # segment among the windows open during it
+        bounds = sorted({r["b"], r["e"]}
+                        | {max(r["b"], w["b"]) for w in cand}
+                        | {min(r["e"], w["e"]) for w in cand})
+        for lo, hi in zip(bounds, bounds[1:]):
+            if hi <= lo:
+                continue
+            act = [w for w in cand if w["b"] <= lo and w["e"] >= hi]
+            if not act:
+                continue
+            piece = (hi - lo) / len(act)
+            for w in act:
+                st = stats[(w["pid"], w["id"])]
+                st["share_ns"] += piece
+                st["kernels"][name] += piece
+    return stats
+
+
+def filter_to_request(prof, rid):
+    """Keep only GPU records overlapping request `rid`'s window(s)."""
+    wins = [w for w in request_windows(prof) if w["id"] == rid]
+    if not wins:
+        sys.exit(f"gpuperf: request {rid!r} not found "
+                 f"(try `gpuperf requests` to list them)")
+    prof.records = [r for r in prof.records
+                    if any(r["e"] > w["b"] and r["b"] < w["e"] for w in wins)]
+
+
+def cmd_requests(args):
+    prof = load(args.input)
+    wins = request_windows(prof)
+    if not wins:
+        sys.exit("gpuperf: no request marks in the trace — instrument the app "
+                 "with gpuperf_mark(\"req:<id>:B\")/(\"...:E\") "
+                 "(HTTP servers: python/gpuperf_asgi.py middleware)")
+    stats = gpu_by_request(prof, wins)
+    total_gpu = sum(max(r["e"] - r["b"], 0) for r in prof.records)
+    attributed = sum(st["share_ns"] for st in stats.values())
+    t0 = wins[0]["b"]
+
+    print(f"# {len(wins)} requests, GPU time attributed "
+          f"{attributed / 1e6:.2f} / {total_gpu / 1e6:.2f} ms "
+          f"({100.0 * attributed / total_gpu if total_gpu else 0:.1f}% — "
+          f"rest ran outside request windows)")
+    print(f"# {'id':>8}  {'start(s)':>9}  {'wall(ms)':>9}  {'gpu-share':>9}  "
+          f"{'gpu-window':>10}  {'launches':>8}  label")
+    rows = wins
+    if args.sort == "gpu":
+        rows = sorted(wins, key=lambda w: -stats[(w['pid'], w['id'])]["share_ns"])
+    for w in rows[:args.top]:
+        st = stats[(w["pid"], w["id"])]
+        print(f"  {w['id']:>8}  {(w['b'] - t0) / 1e9:9.3f}  "
+              f"{(w['e'] - w['b']) / 1e6:9.2f}  {st['share_ns'] / 1e6:9.2f}  "
+              f"{st['window_ns'] / 1e6:10.2f}  {st['launches']:8d}  {w['label']}")
+        if args.kernels:
+            top = sorted(st["kernels"].items(), key=lambda kv: -kv[1])
+            for name, ns in top[:args.kernels]:
+                if len(name) > 100:
+                    name = name[:97] + "..."
+                pct = 100.0 * ns / st["share_ns"] if st["share_ns"] else 0
+                print(f"           {pct:5.1f}%  {ns / 1e6:9.2f} ms  {name}")
+    if len(rows) > args.top:
+        print(f"# ... {len(rows) - args.top} more (--top)")
 
 
 # --------------------------------------------------------- what-if (COZ-style)
@@ -532,6 +687,14 @@ def print_header(prof, period, total_ns, nsamples):
     for dev, (wall, busy) in sorted(device_windows(prof).items()):
         print(f"# GPU {dev}: busy {busy / 1e6:.2f} ms / window {wall / 1e6:.2f} ms "
               f"({100.0 * busy / wall if wall else 0:.1f}% util)")
+    ns = [m.get("sample_n", 1) for m in prof.metas if m.get("sample_n", 1) > 1]
+    if ns:
+        launched = sum(m.get("launches", 0) for m in prof.metas)
+        got = sum(m.get("sampled", 0) for m in prof.metas)
+        print(f"# callchains sampled 1-in-{max(ns)} to stay inside the overhead "
+              f"budget ({got}/{launched} launch sites captured, "
+              f"tracer ~{max(m.get('overhead_pct', 0) for m in prof.metas):.1f}%) "
+              f"— GPU times are exact, callchains are a sample")
     dropped = sum(m.get("dropped", 0) for m in prof.metas)
     if dropped:
         print(f"# WARNING: {dropped} activity records dropped (buffer overflow)")
@@ -540,6 +703,8 @@ def print_header(prof, period, total_ns, nsamples):
 
 def cmd_report(args):
     prof = load(args.input)
+    if getattr(args, "request", None):
+        filter_to_request(prof, args.request)
     symbolize(prof)
     samples = list(weighted_samples(prof, args.period, args.idle, args.full_names,
                                     show_loc=not args.no_lines))
@@ -586,8 +751,266 @@ def cmd_report(args):
     walk(tree, 0)
 
 
+# ------------------------------------------------------- interactive TUI
+#
+# `perf report`-style curses browser: flat list of GPU symbols, expand one to
+# walk its callers (bottom-up, immediate caller first).
+
+def tui_samples(prof, args):
+    """(frames, dur) with per-frame symbol classes kept, unlike weighted_samples
+    which flattens to label strings."""
+    for r in prof.records:
+        dur = r["e"] - r["b"]
+        if dur > 0:
+            yield build_frames(prof, r, args.full_names,
+                               show_loc=not args.no_lines), dur
+    if args.idle:
+        for dev, (wall, busy) in device_windows(prof).items():
+            if wall - busy > 0:
+                yield [{"l": f"[GPU {dev} idle]", "m": f"GPU{dev}", "t": "G-idle"}], \
+                      wall - busy
+
+
+def kernel_roots(samples):
+    """kernel-first: GPU symbols on top, expanding walks UP to the callers
+    (immediate caller first), like `perf report -g caller`."""
+    leaves = {}
+    for frames, dur in samples:
+        leaf = frames[-1]
+        ent = leaves.setdefault(leaf["l"], [0.0, 0, leaf["t"], {}])
+        ent[0] += dur
+        ent[1] += 1
+        level = ent[3]
+        for fr in reversed(frames[:-1]):
+            node = level.setdefault(fr["l"], [0.0, fr["t"], {}])
+            node[0] += dur
+            level = node[2]
+    return [(n, v[0], v[1], v[2], v[3]) for n, v in leaves.items()]
+
+
+def topdown_roots(samples):
+    """top-down: entry point on top, expanding follows the call order DOWN to the
+    GPU kernel — the same tree `gpuperf report` prints, but navigable."""
+    tree = {}
+    for frames, dur in samples:
+        level = tree
+        for fr in frames:
+            node = level.setdefault(fr["l"], [0.0, fr["t"], {}])
+            node[0] += dur
+            level = node[2]
+    return [(n, v[0], None, v[1], v[2]) for n, v in tree.items()]
+
+
+SORTS = ("overhead", "name", "launches")
+
+
+def sort_key(sort):
+    if sort == "name":
+        return lambda item: item[0].lower()
+    if sort == "launches":
+        return lambda item: -(item[2] or 0)
+    return lambda item: -item[1]
+
+
+def subtree_at(roots, path):
+    """Children dict at `path` (a tuple of frame labels), or None."""
+    node = None
+    for name, _ns, _cnt, _tag, sub in roots:
+        if name == path[0]:
+            node = sub
+            break
+    if node is None:
+        return None
+    for name in path[1:]:
+        if name not in node:
+            return None
+        node = node[name][2]
+    return node
+
+
+def tui_rows(roots, expanded, needle, sort="overhead", fold=True):
+    """Flatten to visible (depth, label, ns, launches, has_kids, path, tag, folded).
+
+    With fold=True a run of single-child frames collapses into one row (all the
+    time passes straight through them anyway) — otherwise a 50-deep Python stack
+    scrolls the symbol column off the screen before reaching the GPU frame.
+    """
+    rows = []
+    key = sort_key(sort)
+
+    def emit(name, ns, cnt, tag, sub, depth, path):
+        folded = 0
+        while fold and len(sub) == 1:
+            (cname, (cns, ctag, csub)), = sub.items()
+            name, ns, tag, sub = cname, cns, ctag, csub
+            path = path + (cname,)
+            folded += 1
+        rows.append((depth, name, ns, cnt, bool(sub), path, tag, folded))
+        if path in expanded:
+            walk(sub, depth + 1, path)
+
+    def walk(level, depth, path):
+        kids = [(n, v[0], None, v[1], v[2]) for n, v in level.items()]
+        for name, ns, cnt, tag, sub in sorted(kids, key=key):
+            emit(name, ns, cnt, tag, sub, depth, path + (name,))
+
+    for name, ns, cnt, tag, sub in sorted(roots, key=key):
+        if needle and needle.lower() not in name.lower():
+            continue
+        emit(name, ns, cnt, tag, sub, 0, (name,))
+    return rows
+
+
+def cmd_tui(args):
+    import curses
+
+    prof = load(args.input)
+    if getattr(args, "request", None):
+        filter_to_request(prof, args.request)
+    symbolize(prof)
+    samples = list(tui_samples(prof, args))
+    if not samples:
+        sys.exit("gpuperf: no GPU activity recorded")
+    total_ns = sum(d for _, d in samples)
+    roots = {"kernel": kernel_roots(samples), "topdown": topdown_roots(samples)}
+    title = (f"{len(prof.records)} GPU records, {len(prof.stacks)} stacks, "
+             f"{total_ns / 1e6:.2f} ms GPU time"
+             + (f"  [request {args.request}]" if getattr(args, "request", None) else ""))
+    devs = "  ".join(f"GPU{d}: {100.0 * b / w if w else 0:.1f}% util"
+                     for d, (w, b) in sorted(device_windows(prof).items()))
+
+    def run(scr):
+        curses.curs_set(0)
+        curses.use_default_colors()
+        for i, fg in enumerate((curses.COLOR_RED, curses.COLOR_YELLOW,
+                                curses.COLOR_CYAN, curses.COLOR_GREEN,
+                                curses.COLOR_MAGENTA, curses.COLOR_WHITE), start=1):
+            curses.init_pair(i, fg, -1)
+        RED, YELLOW, CYAN, GREEN, MAGENTA, WHITE = (curses.color_pair(i)
+                                                    for i in range(1, 7))
+        # symbol classes, same convention as `gpuperf view` / perf:
+        #   [.] CPU native   [py] Python   [G-k] GPU kernel   [G-io] memcpy/memset
+        CLASS = {"G-k": ("[G-k] ", RED), "G-io": ("[G-io]", YELLOW),
+                 "G-idle": ("[idle]", GREEN), "py": ("[py]  ", CYAN),
+                 "k": ("[k]   ", MAGENTA)}
+        DEFAULT_CLASS = ("[.]   ", WHITE)
+        HEAD = CYAN
+
+        expanded, needle, sel, top = set(), "", 0, 0
+        mode = "topdown" if args.topdown else "kernel"
+        sort = args.sort
+        fold = not args.no_fold
+
+        def expand_hot(path):
+            """Follow the heaviest child down to the leaf, expanding as we go."""
+            for _ in range(512):
+                expanded.add(path)
+                sub = subtree_at(roots[mode], path)
+                if not sub:
+                    return
+                path = path + (max(sub.items(), key=lambda kv: kv[1][0])[0],)
+
+        def open_hottest():
+            """Top-down roots are all native entry frames, so an unexpanded tree
+            shows no Python/GPU frames at all — open the hot path for the user."""
+            top_rows = tui_rows(roots[mode], set(), needle, sort, fold)
+            if top_rows:
+                expand_hot(max(top_rows, key=lambda r: r[2])[5])
+
+        if mode == "topdown":
+            open_hottest()
+        while True:
+            rows = tui_rows(roots[mode], expanded, needle, sort, fold)
+            h, w = scr.getmaxyx()
+            body = max(1, h - 5)
+            sel = max(0, min(sel, len(rows) - 1))
+            top = max(min(top, sel), sel - body + 1, 0)
+            scr.erase()
+            scr.addnstr(0, 0, f" gpuperf report — {title}", w - 1, HEAD | curses.A_BOLD)
+            scr.addnstr(1, 0, f" {devs}   period {args.period} ns", w - 1, HEAD)
+            scr.addnstr(2, 0,
+                        f"{'Overhead':>9}  {'Time(ms)':>9}  {'Launches':>8}  Class   Symbol",
+                        w - 1, curses.A_BOLD | curses.A_UNDERLINE)
+            for i in range(top, min(len(rows), top + body)):
+                depth, name, ns, cnt, kids, path, tag, folded = rows[i]
+                pct = 100.0 * ns / total_ns if total_ns else 0
+                mark = ("-" if path in expanded else "+") if kids else " "
+                cls, color = CLASS.get(tag, DEFAULT_CLASS)
+                label = name[6:] if name.startswith("[GPU] ") else name  # class column says it
+                if folded:
+                    label = f"…{folded}› {label}"  # N pass-through frames collapsed
+                text = (f"{pct:8.2f}%  {ns / 1e6:9.3f}  "
+                        f"{(str(cnt) if cnt is not None else ''):>8}  {cls}  "
+                        f"{'  ' * min(depth, 12)}{mark} {label}")
+                attr = color | (curses.A_BOLD if pct >= 10 else 0)
+                if i == sel:
+                    attr = curses.A_REVERSE | curses.A_BOLD
+                scr.addnstr(3 + i - top, 0, text.ljust(w - 1)[:w - 1], w - 1, attr)
+            status = (f" {sel + 1}/{len(rows)}  "
+                      f"[g] {'top-down' if mode == 'topdown' else 'kernel-first'}  "
+                      f"[s] sort:{sort}  [f] fold:{'on' if fold else 'off'}  "
+                      f"[enter/→] expand  [←] collapse  [*] hot-path  "
+                      f"[/] search{'=' + needle if needle else ''}  [q] quit")
+            scr.addnstr(h - 1, 0, status.ljust(w - 1)[:w - 1], w - 1, curses.A_REVERSE)
+            scr.refresh()
+
+            k = scr.getch()
+            if k in (ord("q"), 27):
+                return
+            if k in (curses.KEY_DOWN, ord("j")):
+                sel += 1
+            elif k in (curses.KEY_UP, ord("k")):
+                sel -= 1
+            elif k in (curses.KEY_NPAGE, ord(" ")):
+                sel += body
+            elif k == curses.KEY_PPAGE:
+                sel -= body
+            elif k == curses.KEY_HOME:
+                sel = 0
+            elif k == curses.KEY_END:
+                sel = len(rows) - 1
+            elif k in (curses.KEY_RIGHT, 10, 13, ord("+")):
+                if rows and rows[sel][4]:
+                    expanded.add(rows[sel][5])
+            elif k in (curses.KEY_LEFT, ord("-")):
+                if rows:
+                    path = rows[sel][5]
+                    if path in expanded:
+                        expanded.discard(path)
+                    elif len(path) > 1 and path[:-1] in expanded:  # jump to parent
+                        expanded.discard(path[:-1])
+                        sel = next((i for i, r in enumerate(rows) if r[5] == path[:-1]), sel)
+            elif k == ord("g"):  # kernel-first (callers up) <-> top-down (call order)
+                mode = "kernel" if mode == "topdown" else "topdown"
+                expanded.clear()
+                sel = top = 0
+                if mode == "topdown":
+                    open_hottest()
+            elif k == ord("s"):
+                sort = SORTS[(SORTS.index(sort) + 1) % len(SORTS)]
+            elif k == ord("f"):  # fold single-child chains into one row
+                fold = not fold
+            elif k == ord("*"):  # expand the hot path under the cursor to the end
+                if rows:
+                    expand_hot(rows[sel][5])
+            elif k == ord("/"):
+                curses.echo()
+                scr.addnstr(h - 1, 0, " search: ".ljust(w - 1), w - 1)
+                scr.move(h - 1, 9)
+                needle = scr.getstr().decode(errors="replace").strip()
+                curses.noecho()
+                expanded.clear()
+                sel = top = 0
+
+    if not sys.stdout.isatty():
+        sys.exit("gpuperf tui: needs a terminal (use `gpuperf report` for plain text)")
+    curses.wrapper(run)
+
+
 def cmd_script(args):
     prof = load(args.input)
+    if getattr(args, "request", None):
+        filter_to_request(prof, args.request)
     symbolize(prof)
     period = args.period
     emitted = 0
@@ -621,6 +1044,8 @@ def folded_lines(prof, args):
 
 def cmd_folded(args):
     prof = load(args.input)
+    if getattr(args, "request", None):
+        filter_to_request(prof, args.request)
     symbolize(prof)
     if args.output:
         ensure_parent(args.output)
@@ -636,6 +1061,8 @@ def cmd_folded(args):
 
 def cmd_flamegraph(args):
     prof = load(args.input)
+    if getattr(args, "request", None):
+        filter_to_request(prof, args.request)
     symbolize(prof)
     lines = folded_lines(prof, args)
     if not lines:
@@ -1226,6 +1653,8 @@ addEventListener('resize', () => {
 
 def cmd_view(args):
     prof = load(args.input)
+    if getattr(args, "request", None):
+        filter_to_request(prof, args.request)
     symbolize(prof)
     cmdmap = {str(m.get("pid")): (os.path.basename(m.get("exe") or "") or "?")
               for m in prof.metas}
@@ -1343,6 +1772,9 @@ def main():
                         help="do not truncate long kernel names")
         sp.add_argument("--no-lines", action="store_true",
                         help="omit file:line annotations on CPU frames")
+        sp.add_argument("--request", default=None, metavar="ID",
+                        help="restrict to GPU records overlapping request ID "
+                             "(ids from `gpuperf requests`)")
         if output is not None:
             sp.add_argument("-o", "--output", default=output)
 
@@ -1350,6 +1782,16 @@ def main():
     common(pp)
     pp.add_argument("--min-pct", type=float, default=0.5)
     pp.set_defaults(func=cmd_report)
+
+    pt = sub.add_parser("tui", help="perf-report-style interactive terminal browser")
+    common(pt)
+    pt.add_argument("--topdown", action="store_true",
+                    help="start in top-down call-order view (toggle with 'g')")
+    pt.add_argument("--sort", choices=SORTS, default="overhead",
+                    help="row order within each level (cycle with 's')")
+    pt.add_argument("--no-fold", action="store_true",
+                    help="show every pass-through frame on its own row (toggle 'f')")
+    pt.set_defaults(func=cmd_tui)
 
     ps = sub.add_parser("script", help="perf-script-style per-sample dump")
     common(ps)
@@ -1372,6 +1814,17 @@ def main():
     pv.add_argument("-o", "--output", default=None,
                     help="write standalone HTML file instead of serving")
     pv.set_defaults(func=cmd_view)
+
+    pq = sub.add_parser("requests",
+                        help="per-request GPU time table from req:* marks")
+    pq.add_argument("-i", "--input", default=DEFAULT_DATA)
+    pq.add_argument("--kernels", type=int, default=0, metavar="N",
+                    help="also show top-N kernels per request (share-weighted)")
+    pq.add_argument("--sort", choices=["time", "gpu"], default="time",
+                    help="row order: arrival time (default) or gpu-share")
+    pq.add_argument("--top", type=int, default=50,
+                    help="max rows (default 50)")
+    pq.set_defaults(func=cmd_requests)
 
     pw = sub.add_parser("whatif", help="COZ-style virtual-speedup what-if analysis")
     pw.add_argument("-i", "--input", default=DEFAULT_DATA)
