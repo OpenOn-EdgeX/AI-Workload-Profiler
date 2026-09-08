@@ -236,10 +236,11 @@ static int cmdScript(const Args& a) {
   static const std::map<int64_t, const char*> kindNames = {
       {0, "kernel"}, {1, "memcpy"}, {2, "memset"}};
   long emitted = 0;
+  FrameCache cache;
   for (const Record& r : prof.records) {
     int64_t t = ((r.b + a.period - 1) / a.period) * a.period;
     if (t >= r.e) continue;  // short kernel between ticks; report weighs these
-    std::vector<std::string> stack = buildStack(prof, r, a.fullNames, !a.noLines);
+    std::vector<std::string> stack = buildStack(prof, r, a.fullNames, !a.noLines, &cache);
     while (t < r.e) {
       auto kn = kindNames.find(r.k);
       printf("gpu-sample  dev %ld stream %ld pid %s time %.6fs  %s\n",

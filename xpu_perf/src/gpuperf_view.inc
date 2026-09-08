@@ -144,11 +144,12 @@ static int cmdView(const Args& a) {
   };
 
   ViewAgg va;
+  FrameCache fcache;
   for (const Record& r : prof.records) {
     int64_t dur = r.e - r.b;
     if (dur <= 0) continue;
     std::vector<int64_t> ids;
-    for (const OutFrame& f : buildFrames(prof, r, true, !a.noLines))
+    for (const OutFrame& f : buildFrames(prof, r, true, !a.noLines, &fcache))
       ids.push_back(fid({f.l, f.m, f.t}));
     auto cit = cmdmap.find(r.pid);
     std::string cmd = cit != cmdmap.end() ? cit->second : "?";

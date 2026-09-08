@@ -19,7 +19,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <thread>
+#include <poll.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -288,72 +288,153 @@ static bool haveTool(const char* name) {
   return system(cmd.c_str()) == 0;
 }
 
-// Run addr2line for one module, feeding addresses on stdin. Addresses go over a
-// pipe rather than argv: a large trace has tens of thousands of them and argv
-// would hit ARG_MAX, which the Python version can also hit.
-static std::vector<std::string> addr2line(const std::string& mod,
-                                          const std::vector<uint64_t>& addrs) {
+// Run one addr2line per module, all at once.
+//
+// Two things this must not do. It must not pass addresses on argv: a large
+// trace has tens of thousands and that hits ARG_MAX. And it must not fork from
+// a worker thread -- the first version ran a thread pool here and hung forever,
+// because fork() gives the child only the calling thread, so a child that
+// inherits a malloc lock held by some other thread deadlocks before it reaches
+// exec and the parent waits in waitpid. So: fork every child up front, while
+// the process is still single-threaded, then drive all the pipes from one
+// poll() loop. The modules are independent and the slowest (a 448 MB
+// libtorch_cpu.so, or the interpreter with full debug info) is several times
+// the rest put together, so overlapping them is most of the win.
+struct A2LJob {
+  std::string mod;
+  std::vector<uint64_t> addrs;
+  std::vector<std::string> lines;
+  pid_t pid = -1;
+  int inFd = -1, outFd = -1;
+  std::string toWrite, out;
+  size_t written = 0;
+};
+
+static void a2lSpawn(A2LJob& j) {
   int in[2], out[2];
-  if (pipe(in) || pipe(out)) return {};
-  pid_t pid = fork();
-  if (pid < 0) return {};
-  if (pid == 0) {
-    dup2(in[0], 0); dup2(out[1], 1);
+  if (pipe(in)) return;
+  if (pipe(out)) { close(in[0]); close(in[1]); return; }
+  j.pid = fork();
+  if (j.pid < 0) {
+    close(in[0]); close(in[1]); close(out[0]); close(out[1]);
+    return;
+  }
+  if (j.pid == 0) {
+    dup2(in[0], 0);
+    dup2(out[1], 1);
     close(in[0]); close(in[1]); close(out[0]); close(out[1]);
     int devnull = open("/dev/null", O_WRONLY);
     if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
-    execlp("addr2line", "addr2line", "-f", "-C", "-e", mod.c_str(), (char*)nullptr);
+    execlp("addr2line", "addr2line", "-f", "-C", "-e", j.mod.c_str(), (char*)nullptr);
     _exit(127);
   }
   close(in[0]);
   close(out[1]);
-  std::thread writer([&] {
-    std::string buf;
-    for (uint64_t a : addrs) buf += fmt("0x%lx\n", (unsigned long)a);
-    size_t off = 0;
-    while (off < buf.size()) {
-      ssize_t w = write(in[1], buf.data() + off, buf.size() - off);
-      if (w <= 0) break;
-      off += w;
+  j.inFd = in[1];
+  j.outFd = out[0];
+  for (uint64_t a : j.addrs) j.toWrite += fmt("0x%lx\n", (unsigned long)a);
+  fcntl(j.inFd, F_SETFL, O_NONBLOCK);
+  fcntl(j.outFd, F_SETFL, O_NONBLOCK);
+}
+
+static void a2lPump(std::vector<A2LJob*>& live) {
+  while (true) {
+    std::vector<pollfd> pfds;
+    std::vector<std::pair<A2LJob*, bool>> owner;  // job, isWrite
+    for (A2LJob* j : live) {
+      if (j->inFd >= 0) {
+        pfds.push_back({j->inFd, POLLOUT, 0});
+        owner.push_back({j, true});
+      }
+      if (j->outFd >= 0) {
+        pfds.push_back({j->outFd, POLLIN, 0});
+        owner.push_back({j, false});
+      }
     }
-    close(in[1]);
-  });
-  std::string result;
-  char buf[65536];
-  ssize_t n;
-  while ((n = read(out[0], buf, sizeof buf)) > 0) result.append(buf, n);
-  close(out[0]);
-  writer.join();
-  int status = 0;
-  waitpid(pid, &status, 0);
-  std::vector<std::string> lines;
-  size_t i = 0;
-  while (i < result.size()) {
-    size_t j = result.find('\n', i);
-    if (j == std::string::npos) j = result.size();
-    lines.push_back(result.substr(i, j - i));
-    i = j + 1;
+    if (pfds.empty()) return;
+    if (poll(pfds.data(), pfds.size(), -1) < 0) return;
+    for (size_t i = 0; i < pfds.size(); i++) {
+      A2LJob* j = owner[i].first;
+      if (owner[i].second) {
+        if (!(pfds[i].revents & (POLLOUT | POLLERR | POLLHUP))) continue;
+        ssize_t w = write(j->inFd, j->toWrite.data() + j->written,
+                          j->toWrite.size() - j->written);
+        if (w > 0) j->written += (size_t)w;
+        if (w <= 0 || j->written >= j->toWrite.size()) {
+          close(j->inFd);   // EOF tells addr2line to finish and exit
+          j->inFd = -1;
+        }
+      } else {
+        if (!(pfds[i].revents & (POLLIN | POLLERR | POLLHUP))) continue;
+        char buf[65536];
+        ssize_t n = read(j->outFd, buf, sizeof buf);
+        if (n > 0) j->out.append(buf, (size_t)n);
+        else if (n == 0) { close(j->outFd); j->outFd = -1; }
+      }
+    }
   }
-  return lines;
+}
+
+static void addr2lineBatch(std::vector<A2LJob>& jobs) {
+  const size_t kWave = 16;   // bounded so a many-module trace cannot exhaust fds
+  for (size_t base = 0; base < jobs.size(); base += kWave) {
+    size_t end = std::min(base + kWave, jobs.size());
+    std::vector<A2LJob*> live;
+    for (size_t i = base; i < end; i++) {
+      a2lSpawn(jobs[i]);
+      if (jobs[i].pid > 0) live.push_back(&jobs[i]);
+    }
+    a2lPump(live);
+    for (A2LJob* j : live) {
+      int status = 0;
+      waitpid(j->pid, &status, 0);
+      size_t i = 0;
+      while (i < j->out.size()) {
+        size_t k = j->out.find('\n', i);
+        if (k == std::string::npos) k = j->out.size();
+        j->lines.push_back(j->out.substr(i, k - i));
+        i = k + 1;
+      }
+    }
+  }
+}
+
+// True for frames build_frames() drops, so symbolize() need not pay for them.
+// The cost of addr2line is dominated by loading a module's debug info, not by
+// the number of addresses -- 164 addresses across 11 modules took 0.58 s, of
+// which two modules were 0.48 s -- so a module that contributes no visible
+// frame is pure waste.
+static bool skippedModule(const Frame& fr) {
+  if (fr.python) return false;   // interpreted frames are labelled either way
+  std::string mod = basename_(fr.mod);
+  for (const char* m : kSkipModules)
+    if (mod.find(m) != std::string::npos) return true;
+  return false;
 }
 
 static void symbolize(Profile& prof) {
   if (!haveTool("addr2line")) return;
-  std::map<std::string, std::set<uint64_t>> want;
   auto lookupAddr = [](const Frame& fr) -> uint64_t {
     // frames hold return addresses; look up addr-1 to land inside the call
     const std::string& s = elfIsDyn(fr.mod) ? fr.off : fr.ip;
     return strtoull(s.c_str(), nullptr, 16) - 1;
   };
+  std::map<std::string, std::set<uint64_t>> want;
   for (const auto& frames : prof.stacks)
     for (const Frame& fr : frames) {
-      if (fr.mod.empty() || !exists(fr.mod)) continue;
+      if (fr.mod.empty() || skippedModule(fr) || !exists(fr.mod)) continue;
       want[fr.mod].insert(lookupAddr(fr));
     }
+
+  std::vector<A2LJob> jobs;
+  for (const auto& kv : want)
+    jobs.push_back({kv.first, std::vector<uint64_t>(kv.second.begin(), kv.second.end())});
+  addr2lineBatch(jobs);
+
   std::map<std::pair<std::string, uint64_t>, std::pair<std::string, std::string>> resolved;
-  for (const auto& kv : want) {
-    std::vector<uint64_t> addrs(kv.second.begin(), kv.second.end());
-    std::vector<std::string> out = addr2line(kv.first, addrs);
+  for (size_t ji = 0; ji < jobs.size(); ji++) {
+    const std::vector<uint64_t>& addrs = jobs[ji].addrs;
+    const std::vector<std::string>& out = jobs[ji].lines;
     for (size_t k = 0; k < addrs.size(); k++) {
       size_t i = k * 2;
       if (i >= out.size()) break;
@@ -368,7 +449,7 @@ static void symbolize(Profile& prof) {
       if (!path.empty() && path.rfind("??", 0) != 0 && lineno != "?" &&
           lineno != "0" && !lineno.empty())
         locOut = basename_(path) + ":" + lineno;
-      resolved[{kv.first, addrs[k]}] = {func == "??" ? "" : func, locOut};
+      resolved[{jobs[ji].mod, addrs[k]}] = {func == "??" ? "" : func, locOut};
     }
   }
   for (auto& frames : prof.stacks)
@@ -380,6 +461,7 @@ static void symbolize(Profile& prof) {
       if (!it->second.second.empty()) fr.loc = it->second.second;
     }
 }
+
 
 // ------------------------------------------------------------- frame building
 
@@ -398,14 +480,37 @@ static std::string frameLabel(const Frame& fr, bool showLoc) {
   return label;
 }
 
+// A trace has orders of magnitude more records than launch stacks -- 4701
+// records over 38 stacks in a typical run -- and every record with the same
+// (stack, api) pair produces the same frames above the leaf. Rebuilding that
+// prefix per record is ~100x redundant string work; callers that loop over
+// records pass a cache. Keyed on showLoc too, since it changes the labels.
+struct FrameCache {
+  std::unordered_map<uint64_t, std::vector<OutFrame>> prefix;
+  bool showLoc = false, primed = false;
+};
+
 static std::vector<OutFrame> buildFrames(const Profile& prof, const Record& rec,
-                                         bool fullNames, bool showLoc) {
+                                         bool fullNames, bool showLoc,
+                                         FrameCache* cache = nullptr) {
   std::string leafName = prof.names[(size_t)rec.n];
   if (!fullNames && leafName.size() > 120) leafName = leafName.substr(0, 117) + "...";
   OutFrame leaf{"[GPU] " + leafName, "GPU" + std::to_string(rec.d),
                 rec.k == 0 ? "G-k" : "G-io"};
   auto it = prof.corr.find({rec.pid, rec.c});
   if (it == prof.corr.end()) return {{"[unknown launch site]", "?", "."}, leaf};
+
+  if (cache) {
+    if (!cache->primed) { cache->showLoc = showLoc; cache->primed = true; }
+    if (cache->showLoc != showLoc) { cache->prefix.clear(); cache->showLoc = showLoc; }
+    uint64_t key = (uint64_t)it->second.stackId << 32 | (uint32_t)it->second.apiId;
+    auto cit = cache->prefix.find(key);
+    if (cit != cache->prefix.end()) {
+      std::vector<OutFrame> out = cit->second;
+      out.push_back(leaf);
+      return out;
+    }
+  }
 
   const std::vector<Frame>& frames = prof.stacks[(size_t)it->second.stackId];
   std::vector<OutFrame> out, pyOut;
@@ -434,14 +539,20 @@ static std::vector<OutFrame> buildFrames(const Profile& prof, const Record& rec,
     out.insert(out.begin() + insertAt, pyOut.begin(), pyOut.end());
   }
   out.push_back({prof.names[(size_t)it->second.apiId], "cuda-api", "."});
+  if (cache) {
+    uint64_t key = (uint64_t)it->second.stackId << 32 | (uint32_t)it->second.apiId;
+    cache->prefix.emplace(key, out);
+  }
   out.push_back(leaf);
   return out;
 }
 
 static std::vector<std::string> buildStack(const Profile& prof, const Record& rec,
-                                           bool fullNames, bool showLoc) {
+                                           bool fullNames, bool showLoc,
+                                           FrameCache* cache = nullptr) {
   std::vector<std::string> out;
-  for (const OutFrame& f : buildFrames(prof, rec, fullNames, showLoc)) out.push_back(f.l);
+  for (const OutFrame& f : buildFrames(prof, rec, fullNames, showLoc, cache))
+    out.push_back(f.l);
   return out;
 }
 
@@ -482,10 +593,12 @@ static std::vector<Sample> weightedSamples(const Profile& prof, int64_t period,
                                            bool idle, bool fullNames, bool showLoc) {
   std::vector<Sample> out;
   out.reserve(prof.records.size());
+  FrameCache cache;
   for (const Record& r : prof.records) {
     int64_t dur = r.e - r.b;
     if (dur <= 0) continue;
-    out.push_back({buildStack(prof, r, fullNames, showLoc), (double)dur / period, dur});
+    out.push_back({buildStack(prof, r, fullNames, showLoc, &cache),
+                   (double)dur / period, dur});
   }
   if (idle)
     for (const auto& kv : deviceWindows(prof)) {

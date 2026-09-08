@@ -14,9 +14,11 @@ struct TuiSample { std::vector<OutFrame> frames; int64_t dur = 0; };
 
 static std::vector<TuiSample> tuiSamples(const Profile& prof, const Args& a) {
   std::vector<TuiSample> out;
+  FrameCache cache;
   for (const Record& r : prof.records) {
     int64_t dur = r.e - r.b;
-    if (dur > 0) out.push_back({buildFrames(prof, r, a.fullNames, !a.noLines), dur});
+    if (dur > 0)
+      out.push_back({buildFrames(prof, r, a.fullNames, !a.noLines, &cache), dur});
   }
   if (a.idle)
     for (const auto& kv : deviceWindows(prof)) {
