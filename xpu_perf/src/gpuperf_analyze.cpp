@@ -1,0 +1,509 @@
+// gpuperf analyzer — the reading half of the profiler, in C++.
+//
+// Reads what libgpuperf.so wrote (records, launch stacks, names, marks) and
+// projects the GPU timeline into perf-style samples. This replaces the Python
+// implementation so the tool ships as one executable plus one shared library,
+// with no interpreter on the analysis path.
+//
+// Output is kept byte-identical to the Python version: the two are diffed
+// against the same traces, so any divergence is a bug in this file.
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <unordered_map>
+#include <vector>
+
+#include "json.hpp"
+
+// ------------------------------------------------------------------ utilities
+
+static std::string gRepo;  // <repo>, from the executable's real path
+
+static std::string fmt(const char* f, ...) {
+  va_list ap;
+  va_start(ap, f);
+  char buf[8192];
+  int n = vsnprintf(buf, sizeof buf, f, ap);
+  va_end(ap);
+  if (n < (int)sizeof buf) return std::string(buf, n < 0 ? 0 : n);
+  std::string big((size_t)n + 1, '\0');
+  va_start(ap, f);
+  vsnprintf(&big[0], big.size(), f, ap);
+  va_end(ap);
+  big.resize(n);
+  return big;
+}
+
+static bool exists(const std::string& p) { struct stat st; return stat(p.c_str(), &st) == 0; }
+static bool isDir(const std::string& p) {
+  struct stat st;
+  return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+static std::string basename_(const std::string& p) {
+  size_t s = p.rfind('/');
+  return s == std::string::npos ? p : p.substr(s + 1);
+}
+static std::string dirname_(const std::string& p) {
+  size_t s = p.rfind('/');
+  return s == std::string::npos ? std::string(".") : p.substr(0, s);
+}
+static bool readFile(const std::string& path, std::string& out) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return false;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  out.resize(n > 0 ? n : 0);
+  if (n > 0 && fread(&out[0], 1, n, f) != (size_t)n) { fclose(f); return false; }
+  fclose(f);
+  return true;
+}
+static std::vector<std::string> glob_(const std::string& dir, const std::string& suffix);
+
+// each line of a .jsonl is one object; a torn last line is skipped, because the
+// tracer appends while the program runs and may be cut mid-write
+static void forEachJsonLine(const std::string& path,
+                            const std::function<void(const gj::Value&)>& fn) {
+  std::string text;
+  if (!readFile(path, text)) return;
+  size_t i = 0;
+  while (i < text.size()) {
+    size_t j = text.find('\n', i);
+    if (j == std::string::npos) j = text.size();
+    if (j > i) {
+      gj::Parser p(text.data() + i, text.data() + j);
+      gj::Value v;
+      if (p.parse(v)) fn(v);
+    }
+    i = j + 1;
+  }
+}
+
+// ------------------------------------------------------------------ profile
+
+struct Frame {
+  std::string ip, mod, off, sym, loc;
+  bool python = false;
+};
+
+struct Record {
+  int64_t c = 0, k = 0, n = 0, d = 0, s = 0, b = 0, e = 0, z = 0;
+  std::string pid;
+};
+
+struct CorrEntry { int64_t stackId = -1, apiId = -1, ts = -1; };
+
+struct Profile {
+  std::vector<Record> records;
+  std::vector<std::vector<Frame>> stacks;
+  std::vector<std::string> names;
+  std::map<std::pair<std::string, int64_t>, CorrEntry> corr;
+  std::vector<gj::Value> metas;
+  std::vector<std::tuple<int64_t, std::string, std::string>> marks;  // ts, name, pid
+};
+
+static const char* kSkipModules[] = {"libgpuperf", "libcupti", "libcuda.so",
+                                     "libcudart", "libnvperf"};
+
+static std::string resolveInput(const std::string& indir) {
+  if (isDir(indir)) return indir;
+  std::string cand = gRepo + "/outputs/serving/" + indir;
+  return isDir(cand) ? cand : indir;
+}
+
+static void loadPerfMap(const std::string& path, Profile& prof, size_t from);
+
+static Profile load(const std::string& indirRaw) {
+  std::string indir = resolveInput(indirRaw);
+  Profile prof;
+  std::vector<std::string> metas = glob_(indir, ".meta.json");
+  std::sort(metas.begin(), metas.end());
+  if (metas.empty()) {
+    fprintf(stderr, "gpuperf: no *.meta.json in '%s' — did the traced program run "
+                    "any CUDA work? (run `gpuperf record -- <cmd>` first)\n",
+            indir.c_str());
+    exit(1);
+  }
+  for (const std::string& metapath : metas) {
+    std::string base = basename_(metapath);
+    std::string pid = base.substr(0, base.find('.'));
+    std::string prefix = indir + "/" + pid + ".";
+    bool complete = true;
+    for (const char* s : {"names.jsonl", "stacks.jsonl", "corr2stack.txt",
+                          "records.jsonl"})
+      if (!exists(prefix + s)) complete = false;
+    if (!complete) {
+      fprintf(stderr, "gpuperf: skipping incomplete data for pid %s\n", pid.c_str());
+      continue;
+    }
+    std::string metaText;
+    gj::Value meta;
+    if (readFile(metapath, metaText) && gj::parse(metaText, meta))
+      prof.metas.push_back(meta);
+
+    size_t nameOff = prof.names.size();
+    forEachJsonLine(prefix + "names.jsonl", [&](const gj::Value& v) {
+      prof.names.push_back(v["name"].asStr(""));
+    });
+
+    size_t stackOff = prof.stacks.size();
+    forEachJsonLine(prefix + "stacks.jsonl", [&](const gj::Value& v) {
+      std::vector<Frame> frames;
+      for (const gj::Value& f : v["frames"].items()) {
+        Frame fr;
+        fr.ip = f["ip"].asStr("");
+        fr.mod = f["mod"].asStr("");
+        fr.off = f["off"].asStr("");
+        fr.sym = f["sym"].asStr("");
+        fr.loc = f["loc"].asStr("");
+        fr.python = f["python"].type == gj::Value::BOOL && f["python"].b;
+        frames.push_back(std::move(fr));
+      }
+      prof.stacks.push_back(std::move(frames));
+    });
+
+    if (exists(indir + "/perf.map")) loadPerfMap(indir + "/perf.map", prof, stackOff);
+
+    {
+      std::string text;
+      if (readFile(prefix + "corr2stack.txt", text)) {
+        size_t i = 0;
+        while (i < text.size()) {
+          size_t j = text.find('\n', i);
+          if (j == std::string::npos) j = text.size();
+          long long c, s, a, ts = -1;
+          int got = sscanf(text.c_str() + i, "%lld %lld %lld %lld", &c, &s, &a, &ts);
+          if (got >= 3)
+            prof.corr[{pid, c}] = {(int64_t)s + (int64_t)stackOff,
+                                   (int64_t)a + (int64_t)nameOff,
+                                   got > 3 ? (int64_t)ts : -1};
+          i = j + 1;
+        }
+      }
+    }
+
+    forEachJsonLine(prefix + "records.jsonl", [&](const gj::Value& v) {
+      Record r;
+      r.c = v["c"].asInt(); r.k = v["k"].asInt();
+      r.n = v["n"].asInt() + (int64_t)nameOff;
+      r.d = v["d"].asInt(); r.s = v["s"].asInt();
+      r.b = v["b"].asInt(); r.e = v["e"].asInt(); r.z = v["z"].asInt();
+      r.pid = pid;
+      prof.records.push_back(std::move(r));
+    });
+
+    if (exists(prefix + "marks.jsonl"))
+      forEachJsonLine(prefix + "marks.jsonl", [&](const gj::Value& v) {
+        prof.marks.emplace_back(v["t"].asInt(), v["m"].asStr(""), pid);
+      });
+  }
+  std::stable_sort(prof.records.begin(), prof.records.end(),
+                   [](const Record& a, const Record& b) { return a.b < b.b; });
+  std::sort(prof.marks.begin(), prof.marks.end());
+  return prof;
+}
+
+// --------------------------------------------------------------- perf JIT map
+
+static void loadPerfMap(const std::string& path, Profile& prof, size_t from) {
+  struct R { uint64_t lo, hi; std::string name, loc; };
+  std::vector<R> ranges;
+  std::string text;
+  if (!readFile(path, text)) return;
+  size_t i = 0;
+  while (i < text.size()) {
+    size_t j = text.find('\n', i);
+    if (j == std::string::npos) j = text.size();
+    std::string line = text.substr(i, j - i);
+    i = j + 1;
+    char* endp = nullptr;
+    uint64_t start = strtoull(line.c_str(), &endp, 16);
+    if (!endp || *endp != ' ') continue;
+    uint64_t size = strtoull(endp, &endp, 16);
+    if (!endp) continue;
+    while (*endp == ' ') endp++;
+    std::string name(endp);
+    while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+    std::string loc;
+    // CPython writes `py::<func>:<file>`; shorten to the shape the tracer's own
+    // interpreted frames already use
+    if (name.rfind("py::", 0) == 0) {
+      size_t colon = name.find(':', 4);
+      if (colon != std::string::npos) {
+        loc = name.substr(colon + 1);
+        name = name.substr(4, colon - 4);
+      }
+    }
+    ranges.push_back({start, start + size, name, loc});
+  }
+  if (ranges.empty()) return;
+  std::sort(ranges.begin(), ranges.end(),
+            [](const R& a, const R& b) { return a.lo < b.lo; });
+  for (size_t si = from; si < prof.stacks.size(); si++)
+    for (Frame& fr : prof.stacks[si]) {
+      if (!fr.sym.empty() || fr.ip.empty()) continue;
+      uint64_t ip = strtoull(fr.ip.c_str(), nullptr, 16);
+      auto it = std::upper_bound(ranges.begin(), ranges.end(), ip,
+                                 [](uint64_t v, const R& r) { return v < r.lo; });
+      if (it == ranges.begin()) continue;
+      --it;
+      if (ip < it->lo || ip >= it->hi) continue;
+      fr.sym = it->name;
+      fr.python = true;
+      if (!it->loc.empty()) fr.loc = basename_(it->loc);
+    }
+}
+
+// --------------------------------------------------------------- symbolization
+
+static bool elfIsDyn(const std::string& path) {
+  static std::unordered_map<std::string, bool> cache;
+  auto it = cache.find(path);
+  if (it != cache.end()) return it->second;
+  bool dyn = true;
+  FILE* f = fopen(path.c_str(), "rb");
+  if (f) {
+    unsigned char hdr[18];
+    if (fread(hdr, 1, 18, f) == 18 && memcmp(hdr, "\x7f" "ELF", 4) == 0)
+      dyn = (hdr[16] | (hdr[17] << 8)) == 3;  // ET_DYN
+    fclose(f);
+  }
+  cache[path] = dyn;
+  return dyn;
+}
+
+static bool haveTool(const char* name) {
+  std::string cmd = std::string("command -v ") + name + " >/dev/null 2>&1";
+  return system(cmd.c_str()) == 0;
+}
+
+// Run addr2line for one module, feeding addresses on stdin. Addresses go over a
+// pipe rather than argv: a large trace has tens of thousands of them and argv
+// would hit ARG_MAX, which the Python version can also hit.
+static std::vector<std::string> addr2line(const std::string& mod,
+                                          const std::vector<uint64_t>& addrs) {
+  int in[2], out[2];
+  if (pipe(in) || pipe(out)) return {};
+  pid_t pid = fork();
+  if (pid < 0) return {};
+  if (pid == 0) {
+    dup2(in[0], 0); dup2(out[1], 1);
+    close(in[0]); close(in[1]); close(out[0]); close(out[1]);
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
+    execlp("addr2line", "addr2line", "-f", "-C", "-e", mod.c_str(), (char*)nullptr);
+    _exit(127);
+  }
+  close(in[0]);
+  close(out[1]);
+  std::thread writer([&] {
+    std::string buf;
+    for (uint64_t a : addrs) buf += fmt("0x%lx\n", (unsigned long)a);
+    size_t off = 0;
+    while (off < buf.size()) {
+      ssize_t w = write(in[1], buf.data() + off, buf.size() - off);
+      if (w <= 0) break;
+      off += w;
+    }
+    close(in[1]);
+  });
+  std::string result;
+  char buf[65536];
+  ssize_t n;
+  while ((n = read(out[0], buf, sizeof buf)) > 0) result.append(buf, n);
+  close(out[0]);
+  writer.join();
+  int status = 0;
+  waitpid(pid, &status, 0);
+  std::vector<std::string> lines;
+  size_t i = 0;
+  while (i < result.size()) {
+    size_t j = result.find('\n', i);
+    if (j == std::string::npos) j = result.size();
+    lines.push_back(result.substr(i, j - i));
+    i = j + 1;
+  }
+  return lines;
+}
+
+static void symbolize(Profile& prof) {
+  if (!haveTool("addr2line")) return;
+  std::map<std::string, std::set<uint64_t>> want;
+  auto lookupAddr = [](const Frame& fr) -> uint64_t {
+    // frames hold return addresses; look up addr-1 to land inside the call
+    const std::string& s = elfIsDyn(fr.mod) ? fr.off : fr.ip;
+    return strtoull(s.c_str(), nullptr, 16) - 1;
+  };
+  for (const auto& frames : prof.stacks)
+    for (const Frame& fr : frames) {
+      if (fr.mod.empty() || !exists(fr.mod)) continue;
+      want[fr.mod].insert(lookupAddr(fr));
+    }
+  std::map<std::pair<std::string, uint64_t>, std::pair<std::string, std::string>> resolved;
+  for (const auto& kv : want) {
+    std::vector<uint64_t> addrs(kv.second.begin(), kv.second.end());
+    std::vector<std::string> out = addr2line(kv.first, addrs);
+    for (size_t k = 0; k < addrs.size(); k++) {
+      size_t i = k * 2;
+      if (i >= out.size()) break;
+      std::string func = out[i];
+      std::string loc = (i + 1 < out.size()) ? out[i + 1] : "??";
+      while (!func.empty() && isspace((unsigned char)func.back())) func.pop_back();
+      while (!loc.empty() && isspace((unsigned char)loc.back())) loc.pop_back();
+      size_t colon = loc.rfind(':');
+      std::string path = colon == std::string::npos ? "" : loc.substr(0, colon);
+      std::string lineno = colon == std::string::npos ? "" : loc.substr(colon + 1);
+      std::string locOut;
+      if (!path.empty() && path.rfind("??", 0) != 0 && lineno != "?" &&
+          lineno != "0" && !lineno.empty())
+        locOut = basename_(path) + ":" + lineno;
+      resolved[{kv.first, addrs[k]}] = {func == "??" ? "" : func, locOut};
+    }
+  }
+  for (auto& frames : prof.stacks)
+    for (Frame& fr : frames) {
+      if (fr.mod.empty()) continue;
+      auto it = resolved.find({fr.mod, lookupAddr(fr)});
+      if (it == resolved.end()) continue;
+      if (!it->second.first.empty() && fr.sym.empty()) fr.sym = it->second.first;
+      if (!it->second.second.empty()) fr.loc = it->second.second;
+    }
+}
+
+// ------------------------------------------------------------- frame building
+
+struct OutFrame { std::string l, m, t; };
+
+static std::string frameLabel(const Frame& fr, bool showLoc) {
+  std::string label;
+  if (!fr.sym.empty()) {
+    label = fr.sym;
+  } else {
+    std::string mod = basename_(fr.mod);
+    if (mod.empty()) mod = "?";
+    label = mod + "+" + (fr.off.empty() ? "?" : fr.off);
+  }
+  if (showLoc && !fr.loc.empty()) label += "  (" + fr.loc + ")";
+  return label;
+}
+
+static std::vector<OutFrame> buildFrames(const Profile& prof, const Record& rec,
+                                         bool fullNames, bool showLoc) {
+  std::string leafName = prof.names[(size_t)rec.n];
+  if (!fullNames && leafName.size() > 120) leafName = leafName.substr(0, 117) + "...";
+  OutFrame leaf{"[GPU] " + leafName, "GPU" + std::to_string(rec.d),
+                rec.k == 0 ? "G-k" : "G-io"};
+  auto it = prof.corr.find({rec.pid, rec.c});
+  if (it == prof.corr.end()) return {{"[unknown launch site]", "?", "."}, leaf};
+
+  const std::vector<Frame>& frames = prof.stacks[(size_t)it->second.stackId];
+  std::vector<OutFrame> out, pyOut;
+  for (auto f = frames.rbegin(); f != frames.rend(); ++f) {
+    if (f->python) {
+      pyOut.push_back({frameLabel(*f, showLoc), "python", "py"});
+      continue;
+    }
+    std::string mod = basename_(f->mod);
+    bool skip = false;
+    for (const char* m : kSkipModules)
+      if (mod.find(m) != std::string::npos) skip = true;
+    if (skip) continue;
+    out.push_back({frameLabel(*f, showLoc), mod.empty() ? "?" : mod, "."});
+  }
+  if (!pyOut.empty()) {
+    // The native unwind contains CPython's evaluator but cannot describe
+    // interpreted frames. Insert the Python chain at the transition from the
+    // evaluator to the native operator implementation.
+    size_t insertAt = 0;
+    for (size_t i = 0; i < out.size(); i++)
+      if (out[i].l.find("PyEval_EvalFrame") != std::string::npos ||
+          out[i].l.find("_PyFunction_Vectorcall") != std::string::npos ||
+          out[i].l.find("PyEval_EvalCode") != std::string::npos)
+        insertAt = i + 1;
+    out.insert(out.begin() + insertAt, pyOut.begin(), pyOut.end());
+  }
+  out.push_back({prof.names[(size_t)it->second.apiId], "cuda-api", "."});
+  out.push_back(leaf);
+  return out;
+}
+
+static std::vector<std::string> buildStack(const Profile& prof, const Record& rec,
+                                           bool fullNames, bool showLoc) {
+  std::vector<std::string> out;
+  for (const OutFrame& f : buildFrames(prof, rec, fullNames, showLoc)) out.push_back(f.l);
+  return out;
+}
+
+// ------------------------------------------------------------------ timeline
+
+struct DevWindow { int64_t wall = 0, busy = 0; };
+
+static std::map<int64_t, DevWindow> deviceWindows(const Profile& prof) {
+  std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>> perDev;
+  for (const Record& r : prof.records) perDev[r.d].push_back({r.b, r.e});
+  std::map<int64_t, DevWindow> out;
+  for (auto& kv : perDev) {
+    auto& iv = kv.second;
+    std::sort(iv.begin(), iv.end());
+    int64_t busy = 0, curB = iv[0].first, curE = iv[0].second;
+    for (size_t i = 1; i < iv.size(); i++) {
+      if (iv[i].first <= curE) {
+        curE = std::max(curE, iv[i].second);
+      } else {
+        busy += curE - curB;
+        curB = iv[i].first;
+        curE = iv[i].second;
+      }
+    }
+    busy += curE - curB;
+    out[kv.first] = {iv.back().second - iv[0].first, busy};
+  }
+  return out;
+}
+
+struct Sample {
+  std::vector<std::string> stack;
+  double w = 0;
+  int64_t dur = 0;
+};
+
+static std::vector<Sample> weightedSamples(const Profile& prof, int64_t period,
+                                           bool idle, bool fullNames, bool showLoc) {
+  std::vector<Sample> out;
+  out.reserve(prof.records.size());
+  for (const Record& r : prof.records) {
+    int64_t dur = r.e - r.b;
+    if (dur <= 0) continue;
+    out.push_back({buildStack(prof, r, fullNames, showLoc), (double)dur / period, dur});
+  }
+  if (idle)
+    for (const auto& kv : deviceWindows(prof)) {
+      int64_t gap = kv.second.wall - kv.second.busy;
+      if (gap > 0)
+        out.push_back({{fmt("[GPU %ld idle]", (long)kv.first)},
+                       (double)gap / period, gap});
+    }
+  return out;
+}
+
+#include "gpuperf_cmds.inc"
+
+// ----------------------------------------------------------------------- main
+
+int main(int argc, char** argv) {
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+  if (n > 0) { self[n] = 0; gRepo = dirname_(dirname_(self)); }
+  return dispatch(argc, argv);
+}

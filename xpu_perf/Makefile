@@ -4,7 +4,19 @@ CXX  ?= g++
 DEMOS := test/vecadd test/pipeline test/pipeline_coz \
          test/fa_transformer test/pm_workload test/pc_workload
 
-all: lib/libgpuperf.so $(DEMOS)
+all: bin/gpuperf lib/libgpuperf.so $(DEMOS)
+
+# The analyzer. One executable, no interpreter on the analysis path; the only
+# runtime dependencies are ncursesw (for `tui`) and, when present, addr2line /
+# perf / py-spy, each of which only disables the feature that needs it.
+ANALYZER_SRC := src/gpuperf_analyze.cpp
+ANALYZER_DEPS := src/json.hpp src/gpuperf_cmds.inc src/gpuperf_more.inc \
+                 src/gpuperf_record.inc src/gpuperf_grid.inc \
+                 src/gpuperf_view.inc src/gpuperf_tui.inc src/view_html.inc
+
+bin/gpuperf: $(ANALYZER_SRC) $(ANALYZER_DEPS)
+	@mkdir -p bin
+	$(CXX) -O2 -g -std=c++17 -Wall -Isrc $(ANALYZER_SRC) -o $@ -lncursesw -lpthread
 
 lib/libgpuperf.so: src/gpuperf_preload.cpp src/gpuperf_coz.cpp
 	@mkdir -p lib
@@ -40,6 +52,6 @@ test/pm_workload test/pc_workload: test/%: test/%.cu include/gpuperf.h
 	    -Xlinker -rpath -Xlinker $(CUDA)/lib64
 
 clean:
-	rm -rf lib $(DEMOS)
+	rm -rf lib bin/gpuperf $(DEMOS)
 
 .PHONY: all clean

@@ -416,13 +416,46 @@ activity 레코드로 spin별 실효 변위(뒤에 실제 커널이 붙었는지
          39.75%  [GPU] vec_add(...)
 ```
 
+## 실행 파일 하나
+
+분석기는 C++ 실행 파일이다. `make` 가 `bin/gpuperf` 를 빌드하며, 분석 경로에 인터프리터가
+끼지 않는다. 링크 의존은 ncursesw(`tui` 전용) 하나뿐이고, `addr2line` / `perf` / `py-spy` 는
+있으면 쓰고 없으면 그 기능만 빠진다.
+
+파이썬 구현은 `bin/gpuperf.py` 로 남겨두었다. 지우지 않은 이유는 **이식 대조의 기준**이기
+때문이다 — 두 구현을 같은 트레이스에 돌려 출력을 바이트 단위로 비교하는 것이 이 포팅의
+검증 방법이었고, 앞으로 분석기를 고칠 때도 같은 방법을 쓸 수 있다.
+
+```bash
+for c in "report --min-pct 0.2" "folded" "grid -c 1000000" "whatif"; do
+    ./bin/gpuperf.py $c -i DATA > /tmp/py.out
+    ./bin/gpuperf    $c -i DATA > /tmp/cc.out
+    diff -q /tmp/py.out /tmp/cc.out || echo "DIFF in $c"
+done
+```
+
+포팅 중 이 대조가 잡아낸 것들 — 파이썬 딕셔너리는 삽입 순서인데 `std::map` 은 정렬 순서라
+`--with-perf` 로 프로세스가 여럿일 때 격자가 다른 스레드의 스택을 집었고, HTML 템플릿을
+파이썬 *소스 텍스트*에서 잘라내면 `\u25be` 같은 이스케이프가 풀리지 않은 채 들어갔다.
+둘 다 육안으로는 그럴듯한 출력이 나오는 종류의 오류다.
+
 ## 파일 구조
 
 ```
 src/gpuperf_preload.cpp   CUPTI 트레이서 (LD_PRELOAD): Activity + 콜백 + PC 샘플링
 src/gpuperf_coz.cpp       온라인 causal profiling (지연 주입)
-bin/gpuperf               CLI (record/report/tui/script/folded/flamegraph/view/
-                               requests/whatif/coz)
+src/gpuperf_analyze.cpp   분석기 본체 — 아래 .inc 들을 include 하는 단일 번역 단위
+src/json.hpp              JSON 리더 (정수를 int64 로 유지: CUPTI 타임스탬프는
+                          1.79e18 이라 double 로 받으면 정밀도가 깨진다)
+src/gpuperf_cmds.inc      report / folded / script + 인자 파싱 + 디스패치
+src/gpuperf_more.inc      requests / whatif / coz / flamegraph
+src/gpuperf_record.inc    record + perf script -> cpu_samples.jsonl 변환
+src/gpuperf_grid.inc      공통 시점 격자 + py-spy 정합
+src/gpuperf_view.inc      HTML 뷰어와 localhost 서버
+src/gpuperf_tui.inc       curses 브라우저
+src/view_html.inc         뷰어 페이지 템플릿
+bin/gpuperf               CLI 실행 파일 (make 로 빌드)
+bin/gpuperf.py            같은 CLI 의 파이썬 구현 — 이식 대조용 기준으로만 남겨둠
 include/gpuperf.h         앱이 쓰는 매크로 (GPUPERF_MARK / GPUPERF_PROGRESS)
 python/                   서비스 단위 causal profiling (freezer, service_coz)
 k8s/, setup.sh            MIG + k3s 서빙 배치

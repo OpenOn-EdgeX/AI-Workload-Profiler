@@ -15,3 +15,7 @@ outputs/
 *.svg
 *.folded
 __pycache__/
+
+# built by `make` from src/gpuperf_analyze.cpp
+bin/gpuperf
+bin/__pycache__/
