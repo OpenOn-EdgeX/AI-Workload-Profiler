@@ -554,7 +554,11 @@ def parse_target(prof, spec):
     if kind == "gpu" and rest:
         d = int(rest)
         return f"gpu: dev{d}", lambda r: r["d"] == d
-    sys.exit("gpuperf: --target must be kernel:<substr> | stream:<dev>:<id> | gpu:<dev>")
+    if kind == "kernels" and rest:
+        # every kernel on the device, copies excluded (what a bigger GPU speeds up)
+        d = int(rest)
+        return f"kernels: dev{d}", lambda r: r["d"] == d and r["k"] == 0
+    sys.exit("gpuperf: --target must be kernel:<substr> | stream:<dev>:<id> | gpu:<dev> | kernels:<dev>")
 
 
 def cmd_whatif(args):

@@ -96,6 +96,10 @@ struct State {
   std::vector<Stack> stacks;                        // stackId -> frames
   std::unordered_map<uint64_t, uint32_t> stackIds;  // frame-hash -> stackId
   std::vector<LaunchSite> corr2stack;
+  // every launch's (correlation id, CPU-side CUPTI timestamp), sampled or not:
+  // corr2stack only holds the 1-in-N launches the governor lets through, and a
+  // timeline replay needs to know when *each* op was issued
+  std::vector<std::pair<uint32_t, uint64_t>> launches;
   std::vector<std::string> names;                   // nameId -> demangled name
   std::unordered_map<std::string, uint32_t> nameIds;
   std::unordered_map<std::string, uint32_t> rawNameIds;  // mangled -> id (skips demangle)
@@ -107,7 +111,7 @@ struct State {
   // runs for hours: rewriting the whole dump every flush costs O(trace size)
   // and, at a few hundred MB, steals enough CPU to visibly slow the workload
   // being measured. Only the new tail is appended.
-  size_t dRecords = 0, dStacks = 0, dNames = 0, dCorr = 0, dMarks = 0;
+  size_t dRecords = 0, dStacks = 0, dNames = 0, dCorr = 0, dMarks = 0, dLaunches = 0;
   bool dumpedOnce = false;
 };
 State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
@@ -326,6 +330,15 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
   if (strstr(fn, "Launch") == nullptr && strstr(fn, "Memcpy") == nullptr &&
       strstr(fn, "Memset") == nullptr)
     return;
+
+  // the launch time is kept for every launch (one timestamp read and an
+  // append); only the callchain below is sampled
+  {
+    uint64_t lts = 0;
+    cuptiGetTimestamp(&lts);
+    std::lock_guard<std::mutex> lk(g_state->mu);
+    g_state->launches.emplace_back(cb->correlationId, lts);
+  }
 
   // sample 1-in-N launch sites; N is steered by the overhead governor
   const uint64_t seq = g_launchSeq.fetch_add(1, std::memory_order_relaxed);
@@ -590,6 +603,18 @@ void dump(bool quiet = false) {
         fprintf(f, "%u %u %u %" PRIu64 "\n", p.corr, p.stackId, p.apiNameId, p.ts);
       }
       s.dCorr = s.corr2stack.size();
+      fclose(f);
+    }
+  }
+
+  // launches.txt — "corr launchTs" for every launch (corr2stack has 1-in-N)
+  {
+    const std::string path = prefix + "launches.txt";
+    FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
+    if (f) {
+      for (size_t i = s.dLaunches; i < s.launches.size(); i++)
+        fprintf(f, "%u %" PRIu64 "\n", s.launches[i].first, s.launches[i].second);
+      s.dLaunches = s.launches.size();
       fclose(f);
     }
   }

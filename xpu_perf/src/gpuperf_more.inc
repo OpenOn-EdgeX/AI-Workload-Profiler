@@ -273,9 +273,15 @@ static int cmdWhatif(const Args& a) {
       long d = strtol(rest.c_str(), nullptr, 10);
       label = fmt("gpu: dev%ld", d);
       match = [d](const Record& r) { return r.d == d; };
+    } else if (kind == "kernels" && !rest.empty()) {
+      // every kernel on the device, copies excluded: what a larger GPU (more SMs,
+      // e.g. a bigger MIG slice) speeds up, while host-bound memcpy stays put
+      long d = strtol(rest.c_str(), nullptr, 10);
+      label = fmt("kernels: dev%ld", d);
+      match = [d](const Record& r) { return r.d == d && r.k == 0; };
     } else {
       fprintf(stderr, "gpuperf: --target must be kernel:<substr> | "
-                      "stream:<dev>:<id> | gpu:<dev>\n");
+                      "stream:<dev>:<id> | gpu:<dev> | kernels:<dev>\n");
       return 1;
     }
     printf("# target %s — COZ-style virtual speedup curve\n\n", label.c_str());
