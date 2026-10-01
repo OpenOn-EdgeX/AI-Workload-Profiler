@@ -200,9 +200,21 @@ class Store:
             data = data.replace(b'<p id="minpoints_display" class="slider-value">10</p>',
                                 b'<p id="minpoints_display" class="slider-value">3</p>')
         if rel == "js/profile.js":
-            data = data.replace(b".text('Line speedup')",
-                                ".text('GPU 연산 가속 (커널 시간 감소율)')".encode())
-            data = data.replace(b".text('Program Speedup')", ".text('성능 향상')".encode())
+            # x 축 = 추가로 할당한 GPU 자원 (GPU 전체 대비, MIG 슬라이스 1개 = 25%) — 눈금도 슬라이스 단위로
+            ticks = "[0, 0.25, 0.5, 0.75]"
+            fmt = ("function (v) { return {0: '1g (+0%)', 0.25: '2g (+25%)', 0.5: '3슬라이스 (+50%)', "
+                   "0.75: '4g (+75%)'}[v] || ''; }")
+            for old, new in (
+                (".text('Line speedup')", ".text('추가 자원 할당 (GPU 전체 대비, MIG 슬라이스 1개 = 25%)')"),
+                (".text('Program Speedup')", ".text('성능 향상')"),
+                ("let xscale = d3.scale.linear().domain([0, 1]);", "let xscale = d3.scale.linear().domain([0, 0.75]);"),
+                (".orient('bottom')\n            .ticks(5)\n            .tickSize(tick_size)\n            .tickFormat(axisFormat);",
+                 f".orient('bottom')\n            .tickValues({ticks})\n            .tickSize(tick_size)\n            .tickFormat({fmt});"),
+                ("let xgrid = d3.svg.axis().scale(xscale).orient('bottom').tickFormat('');",
+                 f"let xgrid = d3.svg.axis().scale(xscale).orient('bottom').tickValues({ticks}).tickFormat('');"),
+            ):
+                assert old.encode() in data, old   # COZ 뷰어가 바뀌면 바로 알 수 있게
+                data = data.replace(old.encode(), new.encode())
         return data
 
     # ------------------------------------------------------------ 요청 1건
@@ -346,8 +358,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/util":
                 return self._send(200, json.dumps(self.store.util(q["run"])))
             if u.path == "/api/coz":
+                import causal as causal_mod
                 text, _ = self.store.causal([r for r in q["runs"].split(",") if r])
-                return self._send(200, text, "text/plain; charset=utf-8")
+                return self._send(200, causal_mod.select_points(text, q.get("y", "req")), "text/plain; charset=utf-8")
             if u.path == "/api/causal":
                 _, summary = self.store.causal([r for r in q["runs"].split(",") if r])
                 return self._send(200, json.dumps(summary))

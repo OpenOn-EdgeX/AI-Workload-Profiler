@@ -1,6 +1,7 @@
 """MIG 를 더 주면 얼마나 빨라지나 — COZ 형식 인과 프로파일 만들기.
 
-모델 하나 = COZ 그래프 하나. x = GPU 연산 가속(커널 시간이 줄어든 비율), y = 성능 향상. 선 여러 개를 겹친다.
+모델 하나 = COZ 그래프 하나. x = 추가로 할당한 GPU 자원(GPU 전체 대비, MIG 슬라이스 1개 = 25%:
+1g → 0, 2g → +25%, 슬라이스 3개 → +50%, 4g → +75%), y = 성능 향상.
 
   예측(replay) : `--profiler sampling` 1g 트레이스(launches.txt 가 있는 새 트레이서)를 coupled replay 로 다시 돌려
                  "커널이 x 만큼 빨라졌다면" 추론/요청이 얼마나 줄어드나 — MIG 를 바꾸지 않고 얻는 virtual speedup.
@@ -34,7 +35,49 @@ PT_REPLAY_REQ = "예측: 요청 전체 (coupled replay)"
 PT_TRUTH_INFER = "실측: 추론 (MIG 1g→2g→4g)"
 PT_TRUTH_REQ = "실측: 요청 전체 (MIG 1g→2g→4g)"
 PT_SYS = "시나리오: 평균 응답시간 (FIFO 재시뮬레이션)"
-XS = [round(0.05 * i, 2) for i in range(21)]   # COZ 처럼 5% 간격
+SLICES = (1, 2, 3, 4)          # 요청 하나가 받는 MIG 슬라이스 수
+FEASIBLE = (1, 2, 4)           # PRO 6000 의 MIG 프로파일은 1g/2g/4g 뿐 (3 슬라이스짜리 없음 → 예측만)
+SIZE_SLICES = {"1g.24gb": 1, "2g.48gb": 2, "4g.96gb": 4}
+
+
+def x_of(k):
+    """COZ x 축 값 = 추가 할당 자원 (GPU 전체 대비)."""
+    return (k - 1) / 4
+
+
+def cut_of(k):
+    """슬라이스 k 개면 커널 시간이 1/k 로 준다고 가정 (자원에 비례) → replay 에 넣는 커널 시간 감소율."""
+    return round(1 - 1 / k, 4)
+
+
+XS = sorted({cut_of(k) for k in SLICES})
+
+# COZ 그래프는 "빠르게 만든 대상"(여기선 모델) 하나에 "잰 성능"(progress point) 하나가 기본이다.
+# y 를 하나 골라 그것만 남기면 모델마다 선이 1개가 된다. check 만 검증용으로 2개(예측 vs 실측).
+Y_POINTS = {
+    "req": [PT_REPLAY_REQ],                       # 그 모델 요청 1건이 얼마나 빨라지나 (로드 포함)
+    "infer": [PT_REPLAY_INFER],                   # 추론 구간만
+    "system": [PT_SYS],                           # 시나리오 전체(다른 요청 포함) 평균 응답시간
+    "check": [PT_REPLAY_INFER, PT_TRUTH_INFER],   # 검증: 예측 vs 실측
+    "all": None,
+}
+
+
+def select_points(text, y):
+    """COZ 텍스트에서 고른 progress point 의 (experiment, progress-point) 쌍만 남긴다."""
+    keep = Y_POINTS.get(y, Y_POINTS["req"])
+    if keep is None:
+        return text
+    lines, out = text.splitlines(), []
+    for i, l in enumerate(lines):
+        if l.startswith("experiment\t"):
+            continue                      # 짝인 progress-point 줄에서 같이 넣는다
+        if l.startswith("progress-point\t"):
+            if l.split("name=", 1)[1].split("\t", 1)[0] in keep:
+                out += [lines[i - 1], l]
+        else:
+            out.append(l)
+    return "\n".join(out) + "\n"
 SIZE_ORDER = {"1g.24gb": 0, "2g.48gb": 1, "4g.96gb": 2}
 
 
@@ -237,12 +280,11 @@ def truth_lines(run, reqs):
                 s["x"] = None
             s["y_infer"] = 1 - s["infer_s"] / base["infer_s"]
             s["y_req"] = 1 - s["total_s"] / base["total_s"]
-            if s["x"] is None:
-                continue
+            s["slices"] = SIZE_SLICES[size]
             n = s["n"]
             for pt, dur in ((PT_TRUTH_INFER, s["infer_s"]), (PT_TRUTH_REQ, s["total_s"])):
-                lines.append(f"experiment\tselected={model}\tspeedup={s['x']:.3f}\tduration={int(dur * n * 1e9)}"
-                             f"\tselected-samples={n}")
+                lines.append(f"experiment\tselected={model}\tspeedup={x_of(s['slices']):.2f}"
+                             f"\tduration={int(dur * n * 1e9)}\tselected-samples={n}")
                 lines.append(f"progress-point\tname={pt}\ttype=source\tdelta={u * n}")
         summary[model] = stats
     return lines, summary
@@ -292,32 +334,48 @@ def replay_curves(run, reqs):
     return models
 
 
+def by_slices(m):
+    """replay 결과를 슬라이스 수 기준으로: {k: {save_s, y_infer, y_req}}."""
+    return {k: {"save_s": m["save_s"][str(cut_of(k))], "y_infer": m["y_infer"][str(cut_of(k))],
+                "y_req": m["y_req"][str(cut_of(k))]} for k in SLICES}
+
+
 def replay_lines(models):
     lines = []
     for model, m in models.items():
         u, n = units_per_request(model), m["n"]
-        for x in XS:
-            sv = m["save_s"][str(x)]
+        for k in SLICES:
+            sv = m["save_s"][str(cut_of(k))]
             for pt, dur in ((PT_REPLAY_INFER, m["infer_s"] - sv), (PT_REPLAY_REQ, m["total_s"] - sv)):
-                lines.append(f"experiment\tselected={model}\tspeedup={x:.2f}\tduration={int(dur * n * 1e9)}"
+                lines.append(f"experiment\tselected={model}\tspeedup={x_of(k):.2f}\tduration={int(dur * n * 1e9)}"
                              f"\tselected-samples={n}")
                 lines.append(f"progress-point\tname={pt}\ttype=source\tdelta={u * n}")
     return lines
 
 
 # ---------------------------------------------------------------- 시나리오 (FIFO 재시뮬레이션)
-def fifo_sim(reqs, slots, saving, handoff=0.0):
-    """도착 순서 FIFO + 슬롯 slots 개. 요청 r 의 서비스 시간에서 saving[r] 초를 뺀다 → (평균 응답시간, makespan).
-    handoff = 슬롯이 빈 뒤 디스패처가 다음 파드를 만들기까지 걸리는 시간 (실측 평균)."""
-    import heapq
-    free = [0.0] * slots
+def fifo_sim(reqs, saving, need=None, handoff=0.0, nslices=4):
+    """도착 순서 FIFO + MIG 슬라이스 nslices 개 → (평균 응답시간, makespan).
+
+    need[id] = 그 요청이 차지하는 슬라이스 수(1/2/4) — 자원을 더 주면 그만큼 다른 요청이 못 쓴다.
+    배치는 PRO 6000 MIG 와 같게: 2g 는 {0,1} 또는 {2,3}, 4g 는 전부, 1g 는 아무 칸(짝이 이미 쓰이는 칸 먼저).
+    saving[id] = 서비스 시간에서 빠지는 초. handoff = 슬롯이 빈 뒤 디스패처가 다음 파드를 만들기까지 (실측 평균).
+    큐 맨 앞이 들어갈 자리가 없으면 뒤도 기다린다 (strict FIFO)."""
+    need = need or {}
+    free = [0.0] * nslices
+    groups = {1: [[i] for i in range(nslices)], 2: [[0, 1], [2, 3]], 4: [list(range(nslices))]}
     t_first = min(r["arrive"] for r in reqs)
-    turn, last = 0.0, 0.0
+    turn, last, prev = 0.0, 0.0, float("-inf")
     for r in reqs:
-        start = max(r["arrive"], heapq.heappop(free))
+        k = need.get(r["id"], 1)
+        ready = lambda g: max(free[i] for i in g)  # noqa: E731
+        g = min(groups[k], key=lambda g: (ready(g), 0 if k == 1 and free[g[0] ^ 1] > ready(g) else 1))
+        start = max(r["arrive"], ready(g), prev)
+        prev = start
         sv = saving.get(r["id"], 0.0)
         end = start + r["hold"] - sv           # 파드 생성 → 컨테이너 종료
-        heapq.heappush(free, start + r["occ"] - sv + handoff)  # 디스패처가 파드를 지우고 다음을 만들 때까지
+        for i in g:                            # 디스패처가 파드를 지우고 다음을 만들 때까지 잡혀 있다
+            free[i] = start + r["occ"] - sv + handoff
         turn += end - r["arrive"]
         last = max(last, end)
     return turn / len(reqs), last - t_first
@@ -338,7 +396,7 @@ def system_lines(run, reqs, meta, models):
         lags += [float(b["admit_t"]) - float(a["done_t"]) for a, b in zip(v, v[1:])
                  if float(b["arrive_t"]) < float(a["done_t"])]
     handoff = sum(lags) / len(lags) if lags else 0.0
-    base_turn, base_span = fifo_sim(rs, slots, {}, handoff)
+    base_turn, base_span = fifo_sim(rs, {}, None, handoff, slots)
     meas_turn = sum(float(r["turnaround_s"]) for r in reqs) / len(reqs)
     meas_span = max(float(r["end_t"]) for r in reqs) - min(float(r["arrive_t"]) for r in reqs)
     lines, summary = [], {"slots": slots, "n": len(rs), "handoff_s": handoff,
@@ -348,11 +406,12 @@ def system_lines(run, reqs, meta, models):
     n = len(rs)
     for name, ms in targets:
         curve = {}
-        for x in XS:
-            saving = {r["id"]: models[r["model"]]["save_s"][str(x)] for r in rs if r["model"] in ms}
-            turn, span = fifo_sim(rs, slots, saving, handoff)
-            curve[str(x)] = {"turn_s": turn, "y": 1 - turn / base_turn, "makespan_s": span}
-            lines.append(f"experiment\tselected={name}\tspeedup={x:.2f}\tduration={int(turn * n * 1e9)}"
+        for k in FEASIBLE:   # 그 모델 요청만 슬라이스 k 개를 받는다 (빨라지는 대신 자리를 더 차지)
+            ids = [r["id"] for r in rs if r["model"] in ms]
+            saving = {r["id"]: models[r["model"]]["save_s"][str(cut_of(k))] for r in rs if r["model"] in ms}
+            turn, span = fifo_sim(rs, saving, {i: k for i in ids}, handoff, slots)
+            curve[str(k)] = {"turn_s": turn, "y": 1 - turn / base_turn, "makespan_s": span}
+            lines.append(f"experiment\tselected={name}\tspeedup={x_of(k):.2f}\tduration={int(turn * n * 1e9)}"
                          f"\tselected-samples={n}")
             lines.append(f"progress-point\tname={PT_SYS}\ttype=source\tdelta={n}")
         summary["targets"][name] = curve

@@ -122,15 +122,25 @@ pre.summary { font-size: 11.5px; overflow: auto; color: var(--text-secondary); m
 
   <section class="card" id="causalCard">
     <h2>MIG 를 더 주면 얼마나 빨라지나 — virtual speedup vs 실측</h2>
-    <p class="sub">x = GPU 연산 가속(커널 시간이 줄어든 비율), y = 성능 향상.
-      <b>예측</b> = 1g 트레이스를 coupled replay 로 다시 돌린 virtual speedup (MIG 를 안 바꾸고 얻음).
-      <b>실측</b> = 같은 모델을 실제로 2g.48gb / 4g.96gb 에 돌린 결과 — 실측 x 는 그 MIG 에서 커널 시간이 실제로 줄어든 비율.
-      <b>시나리오</b> = 그 모델만 빨라졌을 때 FIFO 시나리오 전체(다른 요청 포함) 평균 응답시간 개선 (재시뮬레이션).</p>
+    <p class="sub">x = 추가로 할당한 GPU 자원 (MIG 슬라이스 1개 = GPU 의 25%: 1g → 2g 는 +25%, 4g 는 +75%), y = 성능 향상.
+      <b>예측</b> = MIG 를 바꾸지 않고 1g 트레이스만으로 계산한 virtual speedup (슬라이스 k 개 = 커널 k 배 빠름 가정, coupled replay).
+      <b>실측</b> = 같은 모델을 실제로 2g.48gb / 4g.96gb 에 돌린 결과.
+      <b>시나리오</b> = 그 모델 요청이 슬라이스를 더 차지하게 하고 FIFO 시나리오를 다시 돌린 전체(다른 요청 포함) 평균 응답시간 변화.</p>
     <div class="row" style="margin-bottom:8px">
       <label class="row" style="gap:6px">예측 트레이스 run <select id="replayRunSel"></select></label>
       <label class="row" style="gap:6px">실측 run <select id="truthRunSel"></select></label>
       <label class="row" style="gap:6px">시나리오 run <select id="scenRunSel"></select></label>
       <label class="row" style="gap:6px">online COZ run <select id="cozRunSel"></select></label>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <label class="row" style="gap:6px">COZ 그래프 y (모델마다 선 1개, x = 추가 자원 할당)
+        <select id="cozYSel">
+          <option value="req">그 모델 요청 시간 (로드 포함)</option>
+          <option value="infer">그 모델 추론 시간</option>
+          <option value="system">시나리오 전체 평균 응답시간 (다른 요청 포함)</option>
+          <option value="check">검증: 예측 vs 실측 (추론, 선 2개)</option>
+          <option value="all">전부 겹쳐 보기</option>
+        </select></label>
       <a id="cozLink" target="_blank" rel="noopener"><button type="button">COZ 뷰어로 보기 ↗</button></a>
     </div>
     <div class="tiles" id="causalTiles" style="margin-bottom:8px"></div>
@@ -509,51 +519,54 @@ async function loadCausal() {
   const th = $("causalTable").tHead, tb = $("causalTable").tBodies[0];
   th.replaceChildren(); tb.replaceChildren(); $("causalTiles").replaceChildren();
   if (!runs.length) { $("causalNote").textContent = "예측(새 트레이서 sampling run) / 실측(GPUMEM_CYCLE run) 이 아직 없다."; $("cozLink").removeAttribute("href"); return; }
-  $("cozLink").href = "/coz/index.htm?load=" + encodeURIComponent("/api/coz?runs=" + runs.join(","));
+  const setLink = () => { $("cozLink").href = "/coz/index.htm?load=" + encodeURIComponent(
+    "/api/coz?runs=" + runs.join(",") + "&y=" + $("cozYSel").value); };
+  setLink();
+  $("cozYSel").onchange = setLink;
   $("causalNote").textContent = "계산 중 … (처음 한 번은 트레이스 replay 로 수십 초)";
   let d;
   try { d = await getJSON("/api/causal?runs=" + encodeURIComponent(runs.join(","))); }
   catch (e) { $("causalNote").textContent = "실패: " + e.message; return; }
   const pc = (v) => v == null || Number.isNaN(v) ? "–" : (v >= 0 ? "+" : "") + (100 * v).toFixed(1) + "%";
+  const cut = (k) => String(Math.round((1 - 1 / k) * 1e4) / 1e4);   // causal.py 의 cut_of 와 같은 키
   const R = d.replay || {}, T = d.truth || {}, SY = d.system;
-  // 예측 정확도 (실측 x 에서 읽은 예측 vs 실측 추론 y)
+  const pred = (m, k, f) => R[m] ? R[m][f][cut(k) === "0" ? "0.0" : cut(k)] ?? R[m][f][cut(k)] : null;
   const errs = [];
-  for (const m of Object.keys(T)) for (const size of ["2g.48gb", "4g.96gb"]) {
-    const t = T[m][size];
-    if (R[m] && t && t.x != null) errs.push(Math.abs(curveAt(R[m].y_infer, t.x) - t.y_infer));
+  for (const m of Object.keys(T)) for (const [size, k] of [["2g.48gb", 2], ["4g.96gb", 4]]) {
+    const t = T[m][size], p = pred(m, k, "y_infer");
+    if (t && p != null) errs.push(Math.abs(p - t.y_infer));
   }
   const tiles = [];
-  if (errs.length) tiles.push(["예측 오차 (실측 x 에서, 추론)", `평균 ${(100 * errs.reduce((a, b) => a + b, 0) / errs.length).toFixed(1)}%p · 최대 ${(100 * Math.max(...errs)).toFixed(1)}%p (${errs.length}점)`]);
+  if (errs.length) tiles.push(["예측 vs 실측 (2g·4g 추론)", `평균 ${(100 * errs.reduce((a, b) => a + b, 0) / errs.length).toFixed(1)}%p · 최대 ${(100 * Math.max(...errs)).toFixed(1)}%p (${errs.length}점)`]);
   if (SY) {
     tiles.push(["시나리오 재시뮬레이션 자기검증", `응답시간 ${SY.sim_turn_s.toFixed(1)} s vs 실측 ${SY.measured_turn_s.toFixed(1)} s`]);
     const all = SY.targets["모든 모델"];
-    if (all) tiles.push(["모든 모델 GPU 가속 시 평균 응답시간", `x=50% ${pc(all["0.5"].y)} · 75% ${pc(all["0.75"].y)} · 100% ${pc(all["1.0"].y)}`]);
+    if (all) tiles.push(["모든 요청에 2g / 4g 를 주면 평균 응답시간", `${pc(all["2"].y)} / ${pc(all["4"].y)}`]);
   }
   renderTiles($("causalTiles"), tiles);
-  const heads = ["모델", "1g 추론", "예측 x=25%", "50%", "75%",
-                 "2g 실측 x", "실측 y", "예측 y", "4g 실측 x", "실측 y", "예측 y",
-                 "요청 전체 예측 y@75%", "시나리오 응답시간 @50%", "@75%"];
+  const heads = ["모델", "1g 요청", "예측 2g (+25%)", "예측 3슬라이스 (+50%)", "예측 4g (+75%)",
+                 "실측 2g", "실측 4g", "추론 예측 2g/4g", "추론 실측 2g/4g", "시나리오 응답시간 2g", "4g"];
   const hr = document.createElement("tr");
   heads.forEach((h, i) => { const c = document.createElement("th"); c.textContent = h; c.style.cursor = "default"; if (!i) c.className = "l"; hr.appendChild(c); });
   th.appendChild(hr);
   const order = (S.run ? S.run.meta.models : []).concat(Object.keys(R), Object.keys(T)).filter((m, i, a) => a.indexOf(m) === i && (R[m] || T[m]));
   for (const m of order) {
     const r = R[m], t = T[m] || {}, sy = SY && SY.targets[m];
-    const cells = [m, r ? r.infer_s.toFixed(2) + " s" : (t["1g.24gb"] ? t["1g.24gb"].infer_s.toFixed(2) + " s" : "–"),
-                   pc(r && r.y_infer["0.25"]), pc(r && r.y_infer["0.5"]), pc(r && r.y_infer["0.75"])];
-    for (const size of ["2g.48gb", "4g.96gb"]) {
-      const s = t[size];
-      cells.push(s && s.x != null ? (100 * s.x).toFixed(0) + "%" : "–", pc(s && s.y_infer),
-                 pc(r && s && s.x != null ? curveAt(r.y_infer, s.x) : null));
-    }
-    cells.push(pc(r && r.y_req["0.75"]), pc(sy && sy["0.5"].y), pc(sy && sy["0.75"].y));
+    const t2 = t["2g.48gb"], t4 = t["4g.96gb"];
+    const cells = [m, r ? r.total_s.toFixed(2) + " s" : (t["1g.24gb"] ? t["1g.24gb"].total_s.toFixed(2) + " s" : "–"),
+                   pc(pred(m, 2, "y_req")), pc(pred(m, 3, "y_req")), pc(pred(m, 4, "y_req")),
+                   pc(t2 && t2.y_req), pc(t4 && t4.y_req),
+                   `${pc(pred(m, 2, "y_infer"))} / ${pc(pred(m, 4, "y_infer"))}`,
+                   `${pc(t2 && t2.y_infer)} / ${pc(t4 && t4.y_infer)}`,
+                   pc(sy && sy["2"] && sy["2"].y), pc(sy && sy["4"] && sy["4"].y)];
     const tr = document.createElement("tr"); tr.style.cursor = "default";
     cells.forEach((c, i) => { const td = document.createElement("td"); td.textContent = c; if (!i) td.className = "l"; tr.appendChild(td); });
     tb.appendChild(tr);
   }
-  $("causalNote").textContent = "추론 y = 1 − 추론시간(Ng)/추론시간(1g). 예측 y 는 실측 x 에서 읽은 replay 곡선 값 — 실측 y 와 가까우면 예측이 맞은 것. "
-    + "LLM·MusicGen·CV 는 batch 1 이라 CPU 가 launch 하는 속도가 병목(launch-bound)이어서 커널이 빨라져도 거의 안 빨라진다. "
-    + "SDXL 만 GPU-bound (launch 큐가 꽉 참) 라 MIG 를 키우면 빨라진다. COZ 뷰어 링크는 같은 데이터를 공식 COZ 뷰어 형식으로 그린다.";
+  $("causalNote").textContent = "x = 추가로 할당한 GPU 자원 (MIG 슬라이스 1개 = GPU 의 25%). 예측은 슬라이스 k 개면 커널이 k 배 빨라진다고 보고 1g 트레이스를 "
+    + "coupled replay 로 다시 돌린 값 (3 슬라이스는 PRO 6000 에 없는 크기라 예측만). 실측은 실제 2g.48gb / 4g.96gb 에서 잰 값. "
+    + "시나리오는 그 모델 요청이 슬라이스를 그만큼 더 차지하게 하고 750건 FIFO 를 다시 돌린 전체 평균 응답시간 변화 — "
+    + "큐가 밀린 상태라 자원을 더 준 요청이 자리를 오래 차지해 다른 요청이 더 기다리므로 음수가 된다.";
 }
 
 // ---------------------------------------------------------------- MIG 분배
