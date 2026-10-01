@@ -57,3 +57,7 @@ binary_bundle.zip
 *.nsys-rep
 *.qdrep
 *.sqlite
+
+# k8s 시나리오 결과 / 머신별 생성 파일 (scripts/k8s_setup.sh)
+outputs/k8s_scenario/
+scripts/k8s/hami-values.generated.yaml

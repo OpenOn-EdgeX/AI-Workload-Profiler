@@ -1,0 +1,817 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnEdgeX 시나리오 뷰어</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface-1: #fcfcfb;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100;
+  --series-5: #e87ba4; --series-6: #008300; --series-7: #4a3aa7; --other: #b5b3ab;
+  --hover: rgba(11,11,11,0.05); --sel: rgba(42,120,214,0.10);
+  --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface-1: #1a1a19;
+    --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
+    --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --other: #5f5e5a;
+    --hover: rgba(255,255,255,0.06); --sel: rgba(57,135,229,0.18);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface-1: #1a1a19;
+  --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
+  --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --other: #5f5e5a;
+  --hover: rgba(255,255,255,0.06); --sel: rgba(57,135,229,0.18);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text-primary);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+         padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface-1); }
+header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+main { padding: 16px 20px 40px; display: grid; gap: 16px; max-width: 1500px; margin: 0 auto; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.card h2 { font-size: 15px; margin: 0 0 4px; font-weight: 650; }
+.card h3 { font-size: 13px; margin: 16px 0 6px; font-weight: 600; color: var(--text-secondary); }
+.sub { color: var(--text-secondary); font-size: 12.5px; margin: 0 0 10px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+select, button { font: inherit; color: var(--text-primary); background: var(--surface-1);
+                 border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; }
+button { cursor: pointer; }
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.tile { border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; min-width: 110px; }
+.tile .k { font-size: 11.5px; color: var(--text-secondary); }
+.tile .v { font-size: 17px; font-weight: 650; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-secondary); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+canvas { display: block; width: 100%; }
+.split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+@media (max-width: 1100px) { .split { grid-template-columns: minmax(0, 1fr); } }
+.tablebox { max-height: 520px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--grid); }
+th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary);
+     font-weight: 600; cursor: pointer; user-select: none; z-index: 1; }
+td.l, th.l { text-align: left; }
+td.name { max-width: 560px; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--hover); }
+tbody tr.sel { background: var(--sel); }
+.fail { color: var(--critical); }
+.muted { color: var(--text-muted); }
+.hint { font-size: 12px; color: var(--text-muted); }
+.empty { padding: 40px 0; text-align: center; color: var(--text-muted); }
+#tip { position: fixed; pointer-events: none; z-index: 10; display: none; max-width: 520px;
+       background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+       box-shadow: 0 4px 16px rgba(0,0,0,0.15); padding: 8px 10px; font-size: 12.5px; }
+#tip .t { color: var(--text-secondary); margin-bottom: 4px; }
+#tip .r { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+#tip .r b { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+#tip .key { width: 12px; height: 2px; display: inline-block; flex: none; }
+#tip .nm { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; max-width: 400px; }
+pre.summary { font-size: 11.5px; overflow: auto; color: var(--text-secondary); margin: 0; max-height: 300px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OnEdgeX 시나리오 뷰어</h1>
+  <label class="row" style="gap:6px">run <select id="runSel"></select></label>
+  <div class="tiles" id="runTiles"></div>
+  <span style="flex:1"></span>
+  <button id="themeBtn" title="테마">테마: 자동</button>
+</header>
+<main>
+  <section class="card">
+    <h2>MIG 슬롯별 요청 배치</h2>
+    <p class="sub">한 칸 = 요청 1건(파드 1개). 옅은 앞부분은 파드 생성→컨테이너 시작(HAMi 스케줄 + MIG 인스턴스 생성), 진한 부분은 실행.
+      휠로 확대, 드래그로 이동, 더블클릭으로 전체 보기. 클릭하면 아래에 그 요청의 샘플이 열린다.</p>
+    <div class="row" style="margin-bottom:8px">
+      <div class="legend" id="kindLegend"></div>
+      <label class="row" style="gap:6px">모델 강조 <select id="modelSel"><option value="">전체</option></select></label>
+    </div>
+    <canvas id="gantt"></canvas>
+    <h3>큐 길이 (FIFO 대기 요청 수)</h3>
+    <canvas id="queue" style="height:120px"></canvas>
+  </section>
+
+  <div class="split">
+    <section class="card">
+      <h2>요청 목록</h2>
+      <p class="sub" id="reqCount"></p>
+      <div class="tablebox"><table id="reqTable"><thead></thead><tbody></tbody></table></div>
+    </section>
+    <section class="card">
+      <h2>시나리오 요약</h2>
+      <pre class="summary" id="summary"></pre>
+    </section>
+  </div>
+
+  <section class="card" id="detail">
+    <h2 id="dTitle">요청을 선택하세요</h2>
+    <p class="sub" id="dMeta">간트 막대나 요청 목록의 행을 누르면 그 요청의 GPU 샘플이 나온다.</p>
+    <div id="dBody" style="display:none">
+      <div class="row" style="margin-bottom:10px">
+        <label class="row" style="gap:6px">샘플 주기
+          <select id="periodSel">
+            <option value="1000">1 us</option><option value="10000">10 us</option>
+            <option value="100000">100 us</option><option value="1000000">1 ms</option>
+            <option value="10000000">10 ms</option><option value="100000000">100 ms</option>
+            <option value="1000000000">1 s</option>
+          </select></label>
+        <span class="hint">주기를 바꾸면 raw 트레이스에서 다시 샘플링한다 (재실행 불필요). GPU 시간은 전수 기록이라 주기와 무관.</span>
+      </div>
+      <div class="tiles" id="dTiles"></div>
+      <h3>샘플 타임라인 — 주기마다 GPU 에 상주한 커널</h3>
+      <div class="legend" id="kLegend" style="margin-bottom:6px"></div>
+      <p class="hint" id="spAxis" style="margin:0 0 4px"></p>
+      <canvas id="samples" style="height:220px"></canvas>
+      <h3>커널별 샘플</h3>
+      <div class="tablebox" style="max-height:340px"><table id="kTable"><thead></thead><tbody></tbody></table></div>
+      <h3>플레임그래프 — launch 콜체인 → GPU 커널 (GPU 시간 가중, gpuperf folded)</h3>
+      <div class="row" style="margin-bottom:6px">
+        <div class="legend" id="fLegend"></div>
+        <label class="row" style="gap:6px"><input type="checkbox" id="hideInterp" checked> CPython 인터프리터 프레임 숨기기</label>
+        <span class="hint">클릭 = 확대, 맨 위 줄 클릭 = 한 단계 위로</span>
+      </div>
+      <canvas id="flame"></canvas>
+    </div>
+  </section>
+</main>
+<div id="tip"></div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- 공통
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const SERIES = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6", "--series-7"];
+const KIND_SLOT = { cv: 0, llm: 1, diffusion: 2, audio: 3 };   // 종류 4개 = 범주색 1~4
+const KIND_NAME = { cv: "CV", llm: "LLM", diffusion: "Diffusion", audio: "Audio" };
+const fmtS = (s) => s == null ? "–" : (s >= 100 ? s.toFixed(0) : s.toFixed(1)) + " s";
+const fmtMs = (ns) => ns >= 1e9 ? (ns / 1e9).toFixed(2) + " s" : ns >= 1e6 ? (ns / 1e6).toFixed(1) + " ms"
+  : ns >= 1e3 ? (ns / 1e3).toFixed(1) + " us" : ns + " ns";
+const fmtN = (n) => n == null ? "–" : n.toLocaleString("en-US");
+const periodLabel = (ns) => ns >= 1e9 ? ns / 1e9 + " s" : ns >= 1e6 ? ns / 1e6 + " ms" : ns >= 1e3 ? ns / 1e3 + " us" : ns + " ns";
+
+function setupCanvas(cv, h) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth;
+  if (h != null) cv.style.height = h + "px";
+  const hh = cv.clientHeight;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(hh * dpr);
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, hh);
+  return { g, w, h: hh };
+}
+function niceTicks(lo, hi, n) {
+  const span = Math.max(hi - lo, 1e-9), raw = span / n;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw) || 10 * p;
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+function rrect(g, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+}
+function withAlpha(hex, a) {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+}
+
+// 툴팁: 값이 앞, 이름이 뒤. 이름은 untrusted → textContent
+const tip = $("tip");
+function showTip(ev, title, rows) {
+  tip.replaceChildren();
+  const t = document.createElement("div"); t.className = "t"; t.textContent = title; tip.appendChild(t);
+  for (const [color, value, name] of rows) {
+    const r = document.createElement("div"); r.className = "r";
+    const k = document.createElement("span"); k.className = "key"; k.style.background = color || "transparent";
+    const b = document.createElement("b"); b.textContent = value;
+    const n = document.createElement("span"); n.className = "nm"; n.textContent = name;
+    r.append(k, b, n); tip.appendChild(r);
+  }
+  tip.style.display = "block";
+  const pad = 14, tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + tw > innerWidth - 8) x = ev.clientX - tw - pad;
+  if (y + th > innerHeight - 8) y = ev.clientY - th - pad;
+  tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+// ---------------------------------------------------------------- 상태
+const S = { run: null, reqs: [], byPod: {}, rows: [], view: [0, 1], full: [0, 1], model: "",
+            sel: null, detail: null, flame: null, flameRoot: null, sort: ["id", 1], period: 1000000 };
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// ---------------------------------------------------------------- run 로드
+async function loadRuns() {
+  const runs = await getJSON("/api/runs");
+  const sel = $("runSel");
+  sel.replaceChildren();
+  for (const r of runs) {
+    const o = document.createElement("option");
+    o.value = r.id;
+    o.textContent = `${r.id} · ${r.n}건${r.profiled ? " · 프로파일 " + (r.period_ns ? periodLabel(r.period_ns) : "") : ""}`;
+    sel.appendChild(o);
+  }
+  const want = new URLSearchParams(location.search).get("run");
+  const first = runs.find((r) => r.id === want) || runs.find((r) => r.profiled) || runs[0];
+  if (!first) { $("summary").textContent = "outputs/k8s_scenario 에 run 이 없다"; return; }
+  sel.value = first.id;
+  await loadRun(first.id);
+  const pod = new URLSearchParams(location.search).get("pod");
+  if (pod && S.byPod[pod]) select(pod);
+}
+
+async function loadRun(id) {
+  const d = await getJSON("/api/run?run=" + encodeURIComponent(id));
+  S.run = d; S.reqs = d.requests; S.byPod = {};
+  for (const r of S.reqs) S.byPod[r.pod] = r;
+  S.period = d.meta.period_ns || 1000000;
+  $("periodSel").value = String(S.period);
+  if (!$("periodSel").value) $("periodSel").value = "1000000";
+  const ok = S.reqs.filter((r) => r.status === "ok");
+  const end = Math.max(...ok.map((r) => r.end_t || 0), ...d.timeline.map((t) => t[0]), 1);
+  S.full = [0, end * 1.01]; S.view = S.full.slice();
+  // 슬롯 행: HAMi 가 고른 profile@placement
+  const place = (k) => { const v = parseInt(k.split("@")[1], 10); return Number.isNaN(v) ? 1e9 : v; };
+  S.rows = [...new Set(S.reqs.map(slotKey))].sort((a, b) => place(a) - place(b));
+  const span = ok.length ? Math.max(...ok.map((r) => r.end_t)) - Math.min(...S.reqs.map((r) => r.arrive_t)) : 0;
+  const tiles = [["요청", fmtN(S.reqs.length)], ["완료 / 실패", `${ok.length} / ${S.reqs.length - ok.length}`],
+                 ["makespan", fmtS(span)], ["처리율", span ? (ok.length / span * 60).toFixed(1) + " req/min" : "–"],
+                 ["프로파일러", d.meta.profiler === "sampling" ? "sampling · " + periodLabel(d.meta.period_ns)
+                   : S.reqs.some((r) => r.profiled) ? "sampling" : "없음"]];
+  renderTiles($("runTiles"), tiles);
+  $("summary").textContent = d.summary || "(summary.txt 없음 — 실행 중이거나 중단된 run)";
+  const ms = $("modelSel");
+  ms.replaceChildren(new Option("전체", ""));
+  for (const m of d.meta.models) ms.appendChild(new Option(m, m));
+  S.model = ""; S.sel = null; S.detail = null;
+  $("dBody").style.display = "none"; $("dTitle").textContent = "요청을 선택하세요";
+  renderKindLegend(); renderTable(); drawGantt(); drawQueue();
+}
+const slotKey = (r) => r.mig_profile ? `${r.mig_profile}@${r.mig_start}` : "(배치 없음)";
+
+function renderTiles(el, tiles) {
+  el.replaceChildren();
+  for (const [k, v] of tiles) {
+    const t = document.createElement("div"); t.className = "tile";
+    const a = document.createElement("div"); a.className = "k"; a.textContent = k;
+    const b = document.createElement("div"); b.className = "v"; b.textContent = v;
+    t.append(a, b); el.appendChild(t);
+  }
+}
+function renderKindLegend() {
+  const el = $("kindLegend"); el.replaceChildren();
+  const kinds = [...new Set(S.reqs.map((r) => r.kind))].sort((a, b) => KIND_SLOT[a] - KIND_SLOT[b]);
+  for (const k of kinds) {
+    const s = document.createElement("span");
+    const sw = document.createElement("i"); sw.className = "sw"; sw.style.background = css(SERIES[KIND_SLOT[k]]);
+    s.append(sw, document.createTextNode(KIND_NAME[k] || k)); el.appendChild(s);
+  }
+}
+
+// ---------------------------------------------------------------- 간트
+const G = { padL: 92, padR: 14, rowH: 28, barH: 16, axisH: 26, hits: [] };
+const xOf = (t, w) => G.padL + (t - S.view[0]) / (S.view[1] - S.view[0]) * (w - G.padL - G.padR);
+const tOf = (x, w) => S.view[0] + (x - G.padL) / (w - G.padL - G.padR) * (S.view[1] - S.view[0]);
+
+function drawAxis(g, w, y, h) {
+  g.strokeStyle = css("--grid"); g.fillStyle = css("--text-muted"); g.lineWidth = 1;
+  g.font = "11.5px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "top";
+  for (const t of niceTicks(S.view[0], S.view[1], Math.max(3, Math.floor((w - G.padL) / 110)))) {
+    const x = Math.round(xOf(t, w)) + 0.5;
+    if (x < G.padL || x > w - G.padR) continue;
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, y); g.stroke();
+    g.fillText(t + " s", x, y + 6);
+  }
+  g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(G.padL, y + 0.5); g.lineTo(w - G.padR, y + 0.5); g.stroke();
+}
+
+function drawGantt() {
+  const cv = $("gantt");
+  const H = S.rows.length * G.rowH + G.axisH + 6;
+  const { g, w } = setupCanvas(cv, H);
+  const plotH = S.rows.length * G.rowH;
+  drawAxis(g, w, plotH, H);
+  g.font = "12px system-ui, sans-serif"; g.textAlign = "right"; g.textBaseline = "middle";
+  g.fillStyle = css("--text-secondary");
+  S.rows.forEach((k, i) => g.fillText(k, G.padL - 8, i * G.rowH + G.rowH / 2));
+  G.hits = [];
+  const surface = css("--surface-1");
+  g.save(); g.beginPath(); g.rect(G.padL, 0, w - G.padL - G.padR, plotH); g.clip();
+  for (const r of S.reqs) {
+    if (r.admit_t == null || r.end_t == null) continue;
+    const row = S.rows.indexOf(slotKey(r));
+    const y = row * G.rowH + (G.rowH - G.barH) / 2;
+    const x0 = xOf(r.admit_t, w), xs = xOf(r.start_t ?? r.admit_t, w), x1 = xOf(r.end_t, w);
+    if (x1 < G.padL || x0 > w - G.padR) continue;
+    const col = r.status === "ok" ? css(SERIES[KIND_SLOT[r.kind] ?? 0]) : css("--critical");
+    const dim = S.model && r.model !== S.model;
+    g.globalAlpha = dim ? 0.15 : 1;
+    const gap = x1 - x0 > 4 ? 1 : 0;   // 이웃 막대와 표면색 간격
+    g.fillStyle = withAlpha(col, 0.28);
+    if (xs - x0 > 0.5) { rrect(g, x0 + gap, y, Math.max(0.5, xs - x0), G.barH, 2); g.fill(); }
+    g.fillStyle = col;
+    rrect(g, Math.max(x0 + gap, xs), y, Math.max(1, x1 - Math.max(x0 + gap, xs) - gap), G.barH, 2); g.fill();
+    g.globalAlpha = 1;
+    G.hits.push([Math.max(G.padL, x0), y - 4, Math.min(w - G.padR, x1), y + G.barH + 4, r]);  // 잘린 막대는 보이는 부분만
+  }
+  // 선택된 요청: 테두리 + 실제 GPU 활동 구간(트레이스 기준)을 막대 아래에 표시
+  if (S.sel) {
+    const r = S.byPod[S.sel];
+    if (r && r.admit_t != null) {
+      const row = S.rows.indexOf(slotKey(r));
+      const y = row * G.rowH + (G.rowH - G.barH) / 2;
+      const x0 = xOf(r.admit_t, w), x1 = xOf(r.end_t, w);
+      g.strokeStyle = surface; g.lineWidth = 4; rrect(g, x0 - 1, y - 1, Math.max(3, x1 - x0 + 2), G.barH + 2, 3); g.stroke();
+      g.strokeStyle = css("--text-primary"); g.lineWidth = 2; rrect(g, x0 - 1, y - 1, Math.max(3, x1 - x0 + 2), G.barH + 2, 3); g.stroke();
+      const d = S.detail;
+      if (d && d.pod === r.pod && d.offset_s != null) {
+        const a = xOf(d.offset_s, w), b = xOf(d.offset_s + d.window_ns / 1e9, w);
+        g.fillStyle = css("--text-primary");
+        g.fillRect(a, y + G.barH + 3, Math.max(2, b - a), 2);
+      }
+    }
+  }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- 큐 길이
+function drawQueue() {
+  const cv = $("queue");
+  const { g, w, h } = setupCanvas(cv);
+  const tl = S.run.timeline;
+  const plotH = h - G.axisH;
+  drawAxis(g, w, plotH, h);
+  if (!tl.length) return;
+  const qmax = Math.max(1, ...tl.map((p) => p[1]));
+  const yOf = (q) => plotH - 4 - q / qmax * (plotH - 12);
+  g.fillStyle = css("--text-muted"); g.font = "11.5px system-ui, sans-serif"; g.textAlign = "right"; g.textBaseline = "middle";
+  for (const q of niceTicks(0, qmax, 3)) {
+    const y = Math.round(yOf(q)) + 0.5;
+    g.strokeStyle = css("--grid"); g.beginPath(); g.moveTo(G.padL, y); g.lineTo(w - G.padR, y); g.stroke();
+    g.fillText(q, G.padL - 8, y);
+  }
+  const col = css("--series-1");
+  g.save(); g.beginPath(); g.rect(G.padL, 0, w - G.padL - G.padR, plotH); g.clip();
+  g.beginPath();
+  let started = false, lastY = yOf(0);
+  for (const [t, q] of tl) {                       // 계단형: 값은 다음 점까지 유지
+    const x = xOf(t, w), y = yOf(q);
+    if (!started) { g.moveTo(x, y); started = true; } else { g.lineTo(x, lastY); g.lineTo(x, y); }
+    lastY = y;
+  }
+  g.lineTo(xOf(S.full[1], w), lastY);
+  g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+  g.lineTo(xOf(S.full[1], w), yOf(0)); g.lineTo(xOf(tl[0][0], w), yOf(0)); g.closePath();
+  g.fillStyle = withAlpha(col, 0.10); g.fill();
+  if (S.qx != null) {                              // 크로스헤어
+    g.strokeStyle = css("--axis"); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(S.qx + 0.5, 0); g.lineTo(S.qx + 0.5, plotH); g.stroke();
+  }
+  g.restore();
+}
+function queueAt(t) {
+  const tl = S.run.timeline; let lo = 0, hi = tl.length - 1, ans = tl[0];
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (tl[m][0] <= t) { ans = tl[m]; lo = m + 1; } else hi = m - 1; }
+  return ans;
+}
+
+// 간트·큐 공통 확대/이동
+function bindZoom(cv) {
+  let drag = null;
+  cv.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const w = cv.clientWidth, t = tOf(ev.offsetX, w);
+    const k = Math.exp(ev.deltaY * 0.0015);
+    let a = t - (t - S.view[0]) * k, b = t + (S.view[1] - t) * k;
+    const minSpan = 2;
+    if (b - a < minSpan) { a = t - minSpan / 2; b = t + minSpan / 2; }
+    S.view = [Math.max(S.full[0], a), Math.min(S.full[1], b)];
+    drawGantt(); drawQueue();
+  }, { passive: false });
+  cv.addEventListener("pointerdown", (ev) => { drag = { x: ev.clientX, v: S.view.slice(), moved: false }; cv.setPointerCapture(ev.pointerId); });
+  cv.addEventListener("pointerup", (ev) => { const d = drag; drag = null; if (d && !d.moved) cv.dispatchEvent(new CustomEvent("pick", { detail: ev })); });
+  cv.addEventListener("pointermove", (ev) => {
+    if (drag) {
+      const dx = ev.clientX - drag.x;
+      if (Math.abs(dx) > 3) drag.moved = true;
+      if (drag.moved) {
+        const span = drag.v[1] - drag.v[0], dt = -dx / (cv.clientWidth - G.padL - G.padR) * span;
+        let a = drag.v[0] + dt, b = drag.v[1] + dt;
+        if (a < S.full[0]) { b += S.full[0] - a; a = S.full[0]; }
+        if (b > S.full[1]) { a -= b - S.full[1]; b = S.full[1]; }
+        S.view = [a, b]; drawGantt(); drawQueue(); hideTip(); return;
+      }
+    }
+    cv.dispatchEvent(new CustomEvent("hover", { detail: ev }));
+  });
+  cv.addEventListener("dblclick", () => { S.view = S.full.slice(); drawGantt(); drawQueue(); });
+  cv.addEventListener("pointerleave", () => { hideTip(); if (cv.id === "queue") { S.qx = null; drawQueue(); } });
+}
+function ganttHit(ev) {
+  const x = ev.offsetX, y = ev.offsetY;
+  let best = null;
+  for (const h of G.hits) if (y >= h[1] && y <= h[3] && x >= h[0] - 3 && x <= h[2] + 3) {
+    const r = h[4];
+    if (S.model && r.model !== S.model) continue;
+    if (!best || Math.abs((h[0] + h[2]) / 2 - x) < Math.abs((best[0] + best[2]) / 2 - x)) best = h;
+  }
+  return best && best[4];
+}
+
+// ---------------------------------------------------------------- 요청 목록
+const COLS = [["id", "#", 1], ["model", "모델", 0], ["arrive_t", "도착", 1], ["wait_s", "대기", 1], ["startup_s", "시작지연", 1],
+              ["run_s", "실행", 1], ["gpu_ms", "GPU ms", 1], ["gpu_samples", "샘플", 1], ["mig", "MIG", 0], ["status", "상태", 0]];
+function renderTable() {
+  const thead = $("reqTable").tHead; thead.replaceChildren();
+  const tr = document.createElement("tr");
+  for (const [k, label, num] of COLS) {
+    const th = document.createElement("th"); th.textContent = label + (S.sort[0] === k ? (S.sort[1] > 0 ? " ▴" : " ▾") : "");
+    if (!num) th.className = "l";
+    th.onclick = () => { S.sort = [k, S.sort[0] === k ? -S.sort[1] : 1]; renderTable(); };
+    tr.appendChild(th);
+  }
+  thead.appendChild(tr);
+  const rows = S.reqs.filter((r) => !S.model || r.model === S.model);
+  const [sk, sd] = S.sort;
+  const val = (r) => sk === "mig" ? slotKey(r) : r[sk];
+  rows.sort((a, b) => { const x = val(a), y = val(b); return (x == null) - (y == null) || (x < y ? -sd : x > y ? sd : 0); });
+  const tb = $("reqTable").tBodies[0]; tb.replaceChildren();
+  for (const r of rows) {
+    const tr = document.createElement("tr"); tr.dataset.pod = r.pod;
+    if (r.pod === S.sel) tr.className = "sel";
+    const cells = [r.id, r.model, fmtS(r.arrive_t), fmtS(r.wait_s), fmtS(r.startup_s), fmtS(r.run_s),
+                   r.gpu_ms != null ? r.gpu_ms.toFixed(1) : "–", fmtN(r.gpu_samples), slotKey(r), r.status];
+    cells.forEach((c, i) => {
+      const td = document.createElement("td"); td.textContent = c;
+      if (!COLS[i][2]) td.className = "l";
+      if (i === 9 && r.status !== "ok") td.classList.add("fail");
+      tr.appendChild(td);
+    });
+    tr.onclick = () => select(r.pod);
+    tb.appendChild(tr);
+  }
+  $("reqCount").textContent = `${rows.length}건${S.model ? " (" + S.model + ")" : ""} · 열 머리를 누르면 정렬`;
+}
+
+// ---------------------------------------------------------------- 요청 상세
+async function select(pod) {
+  S.sel = pod;
+  for (const tr of $("reqTable").tBodies[0].rows) tr.classList.toggle("sel", tr.dataset.pod === pod);
+  const row = [...$("reqTable").tBodies[0].rows].find((tr) => tr.dataset.pod === pod);
+  if (row) row.scrollIntoView({ block: "nearest" });
+  drawGantt();
+  const r = S.byPod[pod];
+  $("dTitle").textContent = `#${r.id} ${r.model}  (${r.pod})`;
+  $("dMeta").textContent = `${KIND_NAME[r.kind] || r.kind} · ${slotKey(r)} ${r.mig_uuid || ""} · 도착 ${fmtS(r.arrive_t)} → 대기 ${fmtS(r.wait_s)}`
+    + ` → 시작지연 ${fmtS(r.startup_s)} → 실행 ${fmtS(r.run_s)} (모델 로드 ${fmtS(r.load_s)}, 추론 ${fmtS(r.infer_s)})`;
+  if (!r.profiled) {
+    $("dBody").style.display = "none";
+    $("dMeta").textContent += " — 이 run 은 프로파일링 없이 돌았다 (--profiler sampling 으로 실행해야 샘플이 생긴다)";
+    return;
+  }
+  $("dBody").style.display = "block";
+  S.flame = null; S.flameRoot = null;
+  await Promise.all([loadSamples(), loadFlame()]);
+}
+
+async function loadSamples() {
+  const pod = S.sel, P = +$("periodSel").value;
+  const bins = Math.max(20, Math.min(600, Math.floor(($("samples").clientWidth - 60) / 8)));
+  try {
+    const d = await getJSON(`/api/req?run=${encodeURIComponent(S.run.id)}&pod=${encodeURIComponent(pod)}&period=${P}&bins=${bins}`);
+    if (S.sel !== pod) return;
+    S.detail = d;
+  } catch (e) { S.detail = null; $("dTiles").textContent = "트레이스를 못 읽음: " + e.message; return; }
+  const d = S.detail;
+  renderTiles($("dTiles"), [
+    ["GPU 시간 (정확)", fmtMs(d.gpu_ns)],
+    [`샘플 수 @ ${periodLabel(d.period_ns)}`, fmtN(d.samples)],
+    ["GPU 활동 구간", fmtMs(d.window_ns)],
+    ["구간 중 GPU 바쁨", (100 * d.busy_ns / d.window_ns).toFixed(1) + " %"],
+    ["레코드 / 커널 종류", `${fmtN(d.n_records)} / ${d.n_kernels}`],
+  ]);
+  renderKLegend(); drawSamples(); renderKTable(); drawGantt();
+}
+const kColor = (slot) => slot < SERIES.length ? css(SERIES[slot]) : css("--other");
+// 커널 이름 줄이기: 반환형("void ", "std::enable_if<…>::type ") 과 인자 목록을 떼고 길이를 자른다
+function shortName(s, n = 60) {
+  s = s.replace(/^\[GPU\] /, "");
+  if (/^Mem(cpy|set) /.test(s)) return s;                       // "Memcpy HtoD" 그대로
+  s = s.replace(/\(anonymous namespace\)/g, "{anon}");
+  let depth = 0, cut = s.length, lastSpace = -1;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "<" || c === "(" && depth > 0) depth++;
+    else if (c === ">" || c === ")" && depth > 0) depth--;
+    else if (c === " " && depth === 0) lastSpace = i;          // 최상위 공백 = 반환형 경계
+    else if (c === "(" && depth === 0 && i > 0) { cut = i; break; }
+  }
+  s = s.slice(lastSpace + 1, cut);
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+const kTag = (slot) => slot < SERIES.length ? "K" + (slot + 1) : "";
+function renderKLegend() {
+  const el = $("kLegend"); el.replaceChildren();
+  const d = S.detail;
+  d.top.forEach((name, i) => {
+    const s = document.createElement("span"); s.title = name;
+    const sw = document.createElement("i"); sw.className = "sw"; sw.style.background = kColor(i);
+    s.append(sw, document.createTextNode(`${kTag(i)} ${shortName(name, 42)}`)); el.appendChild(s);
+  });
+  if (d.n_kernels > d.top.length) {
+    const s = document.createElement("span");
+    const sw = document.createElement("i"); sw.className = "sw"; sw.style.background = kColor(99);
+    s.append(sw, document.createTextNode(`그 외 ${d.n_kernels - d.top.length}종`)); el.appendChild(s);
+  }
+}
+
+const SP = { padL: 56, padR: 14, axisH: 26 };
+function drawSamples() {
+  const cv = $("samples"), d = S.detail;
+  const { g, w, h } = setupCanvas(cv);
+  const plotH = h - SP.axisH, n = d.bins.length;
+  const tot = d.bins.map((b) => b.reduce((a, c) => a + c, 0));
+  const ymax = Math.max(1, ...tot);
+  const bw = (w - SP.padL - SP.padR) / n;
+  const yOf = (v) => plotH - v / ymax * (plotH - 10);
+  g.font = "11.5px system-ui, sans-serif"; g.fillStyle = css("--text-muted"); g.lineWidth = 1;
+  g.textAlign = "right"; g.textBaseline = "middle";
+  for (const v of niceTicks(0, ymax, 4)) {
+    if (v !== Math.round(v)) continue;
+    const y = Math.round(yOf(v)) + 0.5;
+    g.strokeStyle = css("--grid"); g.beginPath(); g.moveTo(SP.padL, y); g.lineTo(w - SP.padR, y); g.stroke();
+    g.fillText(fmtN(v), SP.padL - 6, y);
+  }
+  const spanMs = d.bin_ns * n / 1e6;
+  g.textAlign = "center"; g.textBaseline = "top";
+  for (const t of niceTicks(0, spanMs, Math.max(3, Math.floor(w / 110)))) {
+    const x = SP.padL + t / spanMs * (w - SP.padL - SP.padR);
+    if (x > w - SP.padR + 1) continue;
+    g.fillText(t >= 1000 ? (t / 1000) + " s" : t + " ms", x, plotH + 6);
+  }
+  g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(SP.padL, plotH + 0.5); g.lineTo(w - SP.padR, plotH + 0.5); g.stroke();
+  const gap = bw >= 5 ? 2 : bw >= 3 ? 1 : 0;
+  for (let i = 0; i < n; i++) {
+    let y = plotH;
+    const x = SP.padL + i * bw + gap / 2, cw = Math.max(1, bw - gap);
+    const segs = d.bins[i].map((c, j) => [c, j]).filter((s) => s[0] > 0);
+    segs.forEach(([c, j], k) => {
+      const hh = c / ymax * (plotH - 10);
+      const top = k === segs.length - 1;
+      const sep = !top && hh > 4 ? 2 : 0;           // 쌓인 조각 사이 표면색 간격
+      g.fillStyle = kColor(j);
+      if (top && hh > 4 && cw > 6) { rrect(g, x, y - hh, cw, hh, 2); g.fill(); g.fillRect(x, y - 2, cw, 2); }
+      else g.fillRect(x, y - hh + sep, cw, hh - sep);
+      y -= hh;
+    });
+  }
+  if (d.samples < 5) {
+    g.fillStyle = css("--text-secondary"); g.font = "13px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(`주기 ${periodLabel(d.period_ns)} 가 이 요청의 GPU 활동(${fmtMs(d.gpu_ns)})에 비해 길어 샘플이 ${d.samples}개뿐`, w / 2, plotH / 2);
+  }
+  S.spGeom = { bw, n };
+  $("spAxis").textContent = `세로 = 막대 하나(${fmtMs(d.bin_ns)} 구간)에 든 샘플 수 · 가로 = 이 요청의 첫 GPU 활동부터 경과 시간`
+    + (d.offset_s != null ? ` (시나리오 t = ${d.offset_s.toFixed(1)} s 에서 시작)` : "");
+}
+$("samples").addEventListener("pointermove", (ev) => {
+  const d = S.detail; if (!d || !S.spGeom) return;
+  const i = Math.floor((ev.offsetX - SP.padL) / S.spGeom.bw);
+  if (i < 0 || i >= S.spGeom.n) return hideTip();
+  const b = d.bins[i], total = b.reduce((a, c) => a + c, 0);
+  const t0 = i * d.bin_ns, t1 = t0 + d.bin_ns;
+  const rows = [[null, fmtN(total), "샘플 합계"]];
+  b.forEach((c, j) => { if (c) rows.push([kColor(j), fmtN(c), j < d.top.length ? `${kTag(j)} ${shortName(d.top[j], 70)}` : "그 외"]); });
+  showTip(ev, `${fmtMs(t0)} – ${fmtMs(t1)}  (구간 ${fmtMs(d.bin_ns)}, 주기 ${periodLabel(d.period_ns)})`, rows);
+});
+$("samples").addEventListener("pointerleave", hideTip);
+
+function renderKTable() {
+  const d = S.detail, th = $("kTable").tHead, tb = $("kTable").tBodies[0];
+  th.replaceChildren(); tb.replaceChildren();
+  const tr = document.createElement("tr");
+  for (const [l, left] of [["", 1], ["커널 / 복사", 1], ["샘플", 0], ["샘플 %", 0], ["GPU 시간", 0], ["GPU %", 0], ["launch", 0]]) {
+    const c = document.createElement("th"); c.textContent = l; if (left) c.className = "l"; c.style.cursor = "default"; tr.appendChild(c);
+  }
+  th.appendChild(tr);
+  for (const k of d.kernels.slice(0, 60)) {
+    const r = document.createElement("tr"); r.style.cursor = "default";
+    const sw = document.createElement("td"); sw.className = "l";
+    const i = document.createElement("i"); i.className = "sw"; i.style.background = kColor(k.slot); sw.appendChild(i);
+    if (kTag(k.slot)) sw.appendChild(document.createTextNode(" " + kTag(k.slot)));
+    const nm = document.createElement("td"); nm.className = "name"; nm.textContent = shortName(k.name, 110); nm.title = k.name;
+    r.append(sw, nm);
+    for (const v of [fmtN(k.samples), d.samples ? (100 * k.samples / d.samples).toFixed(1) : "–", fmtMs(k.gpu_ns),
+                     (100 * k.gpu_ns / d.gpu_ns).toFixed(1), fmtN(k.launches)]) {
+      const td = document.createElement("td"); td.textContent = v; r.appendChild(td);
+    }
+    tb.appendChild(r);
+  }
+  if (d.n_kernels > 60) {
+    const r = document.createElement("tr"); const td = document.createElement("td");
+    td.colSpan = 7; td.className = "l muted"; td.textContent = `… 외 ${d.n_kernels - 60}종`; r.appendChild(td); tb.appendChild(r);
+  }
+}
+
+// ---------------------------------------------------------------- 플레임그래프
+const FCLASS = {
+  py:     ["Python", "--series-1"],
+  native: ["C/C++", "--series-7"],
+  gpu:    ["GPU 커널", "--series-2"],
+  io:     ["GPU 복사", "--series-4"],
+  interp: ["CPython 인터프리터", "--other"],
+  unk:    ["launch site 미수집", "--other"],
+};
+function fclass(n) {
+  if (n.startsWith("[GPU] Memcpy") || n.startsWith("[GPU] Memset")) return "io";
+  if (n.startsWith("[GPU]")) return "gpu";
+  if (n.startsWith("[unknown")) return "unk";
+  if (/^(_?Py|_PyEval|_PyObject|_PyFunction|PyObject|PyEval|slot_tp|method_vectorcall|cfunction_|vectorcall|__libc|_start$|pyrun_|run_mod|run_eval)/.test(n)) return "interp";
+  if (/^(<module>|[A-Za-z_][A-Za-z0-9_]*)$/.test(n)) return "py";
+  return "native";
+}
+function collapseInterp(node) {           // 인터프리터 프레임을 지우고 자식을 부모에 합친다
+  const kids = new Map();
+  const add = (k) => {
+    if (fclass(k[0]) === "interp") { for (const kk of k[2]) add(kk); return; }
+    const c = collapseInterp(k), ex = kids.get(c[0]);
+    if (!ex) kids.set(c[0], c);
+    else { ex[1] += c[1]; for (const kk of c[2]) mergeInto(ex, kk); }
+  };
+  for (const k of node[2]) add(k);
+  return [node[0], node[1], [...kids.values()].sort((a, b) => b[1] - a[1])];
+}
+function mergeInto(parent, k) {
+  const ex = parent[2].find((x) => x[0] === k[0]);
+  if (!ex) { parent[2].push(k); return; }
+  ex[1] += k[1];
+  for (const kk of k[2]) mergeInto(ex, kk);
+}
+async function loadFlame() {
+  const pod = S.sel;
+  try {
+    const t = await getJSON(`/api/flame?run=${encodeURIComponent(S.run.id)}&pod=${encodeURIComponent(pod)}`);
+    if (S.sel !== pod) return;
+    S.flameRaw = t;
+  } catch (e) { S.flameRaw = null; }
+  buildFlame();
+}
+function buildFlame() {
+  if (!S.flameRaw) { setupCanvas($("flame"), 40); return; }
+  S.flame = $("hideInterp").checked ? collapseInterp(S.flameRaw) : S.flameRaw;
+  S.flameRoot = [S.flame];               // 확대 경로 (루트 → 현재)
+  renderFLegend(); drawFlame();
+}
+function renderFLegend() {
+  const el = $("fLegend"); el.replaceChildren();
+  const seen = new Set();
+  (function walk(n, d) { if (d > 0) seen.add(fclass(n[0])); if (d < 60) for (const k of n[2]) walk(k, d + 1); })(S.flame, 0);
+  for (const [k, [label, v]] of Object.entries(FCLASS)) {
+    if (!seen.has(k) || (k === "interp" && $("hideInterp").checked)) continue;
+    const s = document.createElement("span");
+    const sw = document.createElement("i"); sw.className = "sw"; sw.style.background = css(v);
+    s.append(sw, document.createTextNode(label)); el.appendChild(s);
+  }
+}
+const FL = { rowH: 18, hits: [] };
+function drawFlame() {
+  const cv = $("flame");
+  const path = S.flameRoot, focus = path[path.length - 1];
+  let depth = 0;
+  (function d(n, k) { depth = Math.max(depth, k); for (const c of n[2]) if (c[1] / focus[1] > 0.001) d(c, k + 1); })(focus, 0);
+  const rows = path.length - 1 + depth + 1;
+  const { g, w } = setupCanvas(cv, rows * FL.rowH + 4);
+  FL.hits = [];
+  const total = S.flame[1], P = S.detail ? S.detail.period_ns : S.period;
+  g.font = "11.5px system-ui, sans-serif"; g.textBaseline = "middle";
+  const surface = css("--surface-1"), ink = css("--text-primary");
+  const box = (n, x, y, bw, isPath) => {
+    const cls = fclass(n[0]);
+    const col = n[0] === "all" ? css("--other") : css(FCLASS[cls][1]);
+    g.fillStyle = withAlpha(col, cls === "gpu" || cls === "io" ? 0.75 : isPath ? 0.22 : 0.4);
+    g.fillRect(x, y, Math.max(0.5, bw - 1), FL.rowH - 2);        // 1px 표면 간격
+    if (bw > 36) {
+      g.fillStyle = ink; g.textAlign = "left";
+      const label = n[0] === "all" ? `전체 (${fmtMs(n[1])})` : n[0];
+      let s = label, max = Math.floor((bw - 8) / 6.2);
+      if (s.length > max) s = s.slice(0, Math.max(1, max - 1)) + "…";
+      g.save(); g.beginPath(); g.rect(x, y, bw - 1, FL.rowH); g.clip(); g.fillText(s, x + 4, y + FL.rowH / 2 - 1); g.restore();
+    }
+    FL.hits.push([x, y, x + bw, y + FL.rowH, n, isPath]);
+  };
+  // 확대 경로(조상)는 폭 전체로
+  path.slice(0, -1).forEach((n, i) => box(n, 0, i * FL.rowH, w, true));
+  const base = (path.length - 1) * FL.rowH;
+  (function lay(n, x, bw, k) {
+    box(n, x, base + k * FL.rowH, bw, false);
+    let cx = x;
+    for (const c of n[2]) {
+      const cw = bw * c[1] / n[1];
+      if (cw >= 0.5) lay(c, cx, cw, k + 1);
+      cx += cw;
+    }
+  })(focus, 0, w, 0);
+  S.flameP = P; S.flameTotal = total;
+}
+$("flame").addEventListener("pointermove", (ev) => {
+  const h = FL.hits.find((h) => ev.offsetX >= h[0] && ev.offsetX < h[2] && ev.offsetY >= h[1] && ev.offsetY < h[3]);
+  if (!h) return hideTip();
+  const n = h[4], P = S.flameP;
+  showTip(ev, FCLASS[fclass(n[0])] ? FCLASS[fclass(n[0])][0] : "", [
+    [null, (100 * n[1] / S.flameTotal).toFixed(2) + " %", n[0] === "all" ? "전체" : n[0]],
+    [null, fmtMs(n[1]), "GPU 시간"],
+    [null, "≈ " + fmtN(Math.round(n[1] / P)), `샘플 (주기 ${periodLabel(P)})`],
+  ]);
+});
+$("flame").addEventListener("pointerleave", hideTip);
+$("flame").addEventListener("click", (ev) => {
+  const h = FL.hits.find((h) => ev.offsetX >= h[0] && ev.offsetX < h[2] && ev.offsetY >= h[1] && ev.offsetY < h[3]);
+  if (!h) return;
+  const [, , , , n, isPath] = h, path = S.flameRoot;
+  if (isPath) S.flameRoot = path.slice(0, path.indexOf(n) + 1);
+  else if (n === path[path.length - 1]) { if (path.length > 1) path.pop(); }
+  else {                                   // 조상 경로를 이어 붙인다
+    const chain = [];
+    (function find(x, acc) { if (x === n) { chain.push(...acc); return true; } for (const c of x[2]) if (find(c, [...acc, c])) return true; return false; })(path[path.length - 1], []);
+    S.flameRoot = path.concat(chain);
+  }
+  hideTip(); drawFlame();
+});
+
+// ---------------------------------------------------------------- 이벤트
+bindZoom($("gantt")); bindZoom($("queue"));
+$("gantt").addEventListener("hover", (e) => {
+  const ev = e.detail, r = ganttHit(ev);
+  if (!r) return hideTip();
+  showTip(ev, `#${r.id} ${r.model} · ${slotKey(r)}`, [
+    [css(SERIES[KIND_SLOT[r.kind] ?? 0]), fmtS(r.run_s), "실행"],
+    [null, fmtS(r.wait_s), "큐 대기"],
+    [null, fmtS(r.startup_s), "시작 지연 (스케줄 + MIG 생성)"],
+    [null, r.gpu_ms != null ? r.gpu_ms.toFixed(1) + " ms" : "–", "GPU 시간"],
+    [null, r.status, "상태"],
+  ]);
+});
+$("gantt").addEventListener("pick", (e) => { const r = ganttHit(e.detail); if (r) select(r.pod); });
+$("queue").addEventListener("hover", (e) => {
+  const ev = e.detail, t = tOf(ev.offsetX, $("queue").clientWidth);
+  if (t < S.view[0] || t > S.view[1] || !S.run.timeline.length) return hideTip();
+  const p = queueAt(t);
+  S.qx = ev.offsetX; drawQueue();
+  showTip(ev, `t = ${t.toFixed(1)} s`, [[css("--series-1"), String(p[1]), "큐 대기"], [null, String(p[2]), "실행 중"]]);
+});
+$("runSel").onchange = () => loadRun($("runSel").value);
+$("modelSel").onchange = () => { S.model = $("modelSel").value; renderTable(); drawGantt(); };
+$("periodSel").onchange = () => { if (S.sel) loadSamples().then(() => S.flame && drawFlame()); };
+$("hideInterp").onchange = buildFlame;
+const THEMES = ["auto", "light", "dark"];
+$("themeBtn").onclick = () => {
+  const cur = document.documentElement.dataset.theme || "auto";
+  const nxt = THEMES[(THEMES.indexOf(cur) + 1) % 3];
+  if (nxt === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = nxt;
+  $("themeBtn").textContent = "테마: " + { auto: "자동", light: "밝게", dark: "어둡게" }[nxt];
+  redrawAll();
+};
+function redrawAll() {
+  if (!S.run) return;
+  renderKindLegend(); drawGantt(); drawQueue();
+  if (S.detail) { renderKLegend(); drawSamples(); renderKTable(); }
+  if (S.flame) { renderFLegend(); drawFlame(); }
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redrawAll);
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(redrawAll, 120); });
+{ const t = new URLSearchParams(location.search).get("theme");
+  if (t === "light" || t === "dark") { document.documentElement.dataset.theme = t;
+    $("themeBtn").textContent = "테마: " + (t === "light" ? "밝게" : "어둡게"); } }
+loadRuns().catch((e) => { $("summary").textContent = "로드 실패: " + e.message; });
+</script>
+</body>
+</html>
