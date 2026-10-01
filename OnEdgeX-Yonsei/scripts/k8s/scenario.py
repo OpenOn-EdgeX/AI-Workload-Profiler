@@ -49,7 +49,7 @@ def pod_manifest(a, req):
     mounts = [  # 호스트 경로를 같은 경로로 (읽기 전용)
         ("pyenv", a.pyenv), ("scripts", a.scripts_dir), ("hf", a.hf_home), ("torch", a.torch_home)]
     rw_mounts, prof_env = [], {}
-    if a.profiler == "sampling":
+    if a.profiler in ("sampling", "coz"):
         # gpu_perf 트레이서를 LD_PRELOAD 로 붙인다. 호스트 빌드 .so 가 ubuntu 이미지에서 그대로
         # 로드되고(glibc 동일), libcupti 는 edge env 의 pip 휠(cu12.8, 호스트 CUDA 와 같은 버전).
         # 파드마다 python 이 같은 pid 라 <pid>.* 파일이 겹치므로 출력 디렉토리를 파드별로 나눈다.
@@ -60,6 +60,11 @@ def pod_manifest(a, req):
             "LD_LIBRARY_PATH": f"{a.pyenv}/lib/python3.10/site-packages/nvidia/cuda_cupti/lib",
             "GPUPERF_OUT": f"{a.profile_dir}/{req['pod']}",
         }
+        if a.profiler == "coz":
+            # online COZ: GPU stream(커널의 99.7~100% 가 도는 7번)을 p% 빠르게 한 것처럼 나머지를 늦추는
+            # 라운드를 p 를 바꿔 가며 돌린다. 진행은 job.py 의 progress point(토큰 / UNet 블록)로 잰다.
+            prof_env.update({"GPUPERF_COZ": a.coz_target, "GPUPERF_COZ_PS": a.coz_ps,
+                             "GPUPERF_COZ_ROUND_MS": str(a.coz_round_ms), "GPUPERF_COZ_WARMUP_MS": "0"})
     return {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {
@@ -91,7 +96,8 @@ def pod_manifest(a, req):
                     **prof_env,
                 }.items()],
                 "resources": {
-                    "limits": {"nvidia.com/gpu": "1", "nvidia.com/gpumem": str(a.gpumem), "memory": "64Gi"},
+                    "limits": {"nvidia.com/gpu": "1", "nvidia.com/gpumem": str(req.get("gpumem", a.gpumem)),
+                               "memory": "64Gi"},
                     "requests": {"cpu": "2", "memory": "8Gi"},
                 },
                 "volumeMounts": [{"name": n, "mountPath": p, "readOnly": True} for n, p in mounts]
@@ -107,11 +113,14 @@ def make_requests(a):
     rng = random.Random(a.seed)
     order = [m for m in a.models for _ in range(a.reqs_per_model)]
     rng.shuffle(order)
-    t, reqs = 0.0, []
+    t, reqs, seen = 0.0, [], {}
     for i, m in enumerate(order):
         t += rng.expovariate(a.arrival_rate)
-        reqs.append({"id": i, "model": m, "kind": MODELS[m][0], "pod": f"r{i:04d}-{dns_name(m)}",
-                     "arrive_t": round(t, 3)})
+        r = {"id": i, "model": m, "kind": MODELS[m][0], "pod": f"r{i:04d}-{dns_name(m)}", "arrive_t": round(t, 3)}
+        if a.gpumem_cycle:  # 모델마다 k 번째 요청은 cycle[k % n] 크기 → MIG 크기를 시간상 교차해서 섞는다
+            k = seen[m] = seen.get(m, -1) + 1
+            r["gpumem"] = a.gpumem_cycle[k % len(a.gpumem_cycle)]
+        reqs.append(r)
     return reqs
 
 
@@ -221,6 +230,19 @@ def summarize(a, reqs, t0, timeline):
             w(f"  트레이스 분석 실패 {len(nerr)}건 (예: {nerr[0]['pod']}: {nerr[0]['prof_error']})")
         w("  gpu_ms/samples 는 요청 1건 평균. 커널 시간은 전수 기록이라 주기와 무관하고,")
         w("  주기는 샘플 수(gpu_ms/주기)와 gpuperf script 의 샘플 간격을 정한다.")
+    if a.profiler == "coz" and getattr(a, "causal", None):
+        w("")
+        w(f"online COZ virtual speedup (target {a.coz_target}, gpuperf coz 집계, 인접 baseline 비교):")
+        w(f"{'model':20s} {'pods':>5s}  GPU 가속 x → 추론 진행 속도 향상 y")
+        for m in a.models:
+            v = a.causal["virtual"].get(m)
+            if not v or not v["curve"]:
+                w(f"{m:20s} {'-':>5s}  (progress point 없음 — CV 는 배치 1회라 라운드가 안 생김)")
+                continue
+            cells = "  ".join(f"x={int(p)}% → {c['y']:+.1f}% (±{c['sd']:.1f}, n={c['n']})"
+                              for p, c in sorted(v["curve"].items(), key=lambda kv: float(kv[0])))
+            w(f"{m:20s} {v['pods']:5d}  {cells}")
+        w(f"  COZ 뷰어 입력: {a.out}/causal.coz")
     if fail:
         w("")
         w("실패 예시:")
@@ -240,6 +262,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--slots", type=int, default=4, help="동시 실행 수 = MIG 인스턴스 수")
     ap.add_argument("--gpumem", type=int, default=20000, help="파드당 nvidia.com/gpumem (MiB)")
+    ap.add_argument("--gpumem-cycle", default="", help="모델별 요청마다 돌려 쓸 gpumem 목록 (예: 20000,40000,80000 = 1g,2g,4g)")
     ap.add_argument("--namespace", default="onedgex")
     ap.add_argument("--image", default="ubuntu:24.04")
     ap.add_argument("--pyenv", required=True)
@@ -254,11 +277,15 @@ def main():
     ap.add_argument("--sd-steps", type=int, default=20)
     ap.add_argument("--audio-tokens", type=int, default=256)
     ap.add_argument("--poll", type=float, default=0.5)
-    ap.add_argument("--profiler", choices=["none", "sampling"], default="none")
+    ap.add_argument("--profiler", choices=["none", "sampling", "coz"], default="none")
+    ap.add_argument("--coz-target", default="stream:7")
+    ap.add_argument("--coz-ps", default="0,25,0,50,0,75", help="라운드마다 돌릴 virtual speedup %% (0 = baseline)")
+    ap.add_argument("--coz-round-ms", type=int, default=300)
     ap.add_argument("--period-ns", type=int, default=1000000, help="gpuperf -c (GPU 시간 ns 당 샘플 1개)")
     ap.add_argument("--gpuperf", default=os.path.expanduser("~/Edge/gpu_perf"))
     a = ap.parse_args()
     a.models = [m for m in a.models.split(",") if m]
+    a.gpumem_cycle = [int(x) for x in a.gpumem_cycle.split(",") if x]
     bad = [m for m in a.models if m not in MODELS]
     if bad:
         sys.exit(f"모르는 모델: {bad} (가능: {list(MODELS)})")
@@ -266,7 +293,7 @@ def main():
     a.run_id = time.strftime("%Y%m%d-%H%M%S")
     os.makedirs(a.out, exist_ok=True)
     a.profile_dir = os.path.join(os.path.abspath(a.out), "profile")
-    if a.profiler == "sampling":
+    if a.profiler in ("sampling", "coz"):
         os.makedirs(a.profile_dir, exist_ok=True)  # hostPath 를 kubelet 이 만들면 root 소유가 됨
 
     kubectl("create", "namespace", a.namespace, check=False)
@@ -280,7 +307,7 @@ def main():
     t0 = time.time()
     with open(os.path.join(a.out, "run.json"), "w") as f:  # viewer.py 가 읽는다
         json.dump({"run_id": a.run_id, "t0_epoch": t0, "models": a.models, "slots": a.slots,
-                   "reqs_per_model": a.reqs_per_model, "arrival_rate": a.arrival_rate, "seed": a.seed,
+                   "reqs_per_model": a.reqs_per_model, "gpumem_cycle": a.gpumem_cycle, "arrival_rate": a.arrival_rate, "seed": a.seed,
                    "profiler": a.profiler, "period_ns": a.period_ns, "gpuperf": a.gpuperf}, f, indent=1)
 
     def event(kind, r, **kw):
@@ -335,7 +362,7 @@ def main():
                     r["end_t"] = round(k8s_time(term.get("finishedAt")) - t0, 3) if term.get("finishedAt") else now
                     if phase == "Succeeded" and res:
                         r["status"] = "ok"
-                        for k in ("load_s", "infer_s", "import_s", "total_s", "peak_mem_gb", "device"):
+                        for k in ("load_s", "infer_s", "import_s", "total_s", "peak_mem_gb", "peak_reserved_gb", "device"):
                             r[k] = res.get(k)
                     else:
                         r["status"] = "failed"
@@ -368,15 +395,26 @@ def main():
     if a.profiler == "sampling":
         print(f"\ngpuperf 분석 중 (요청 {done}건, -c {a.period_ns}) ...", flush=True)
         gpuperf_analyze(a, reqs)
+    causal = None
+    if a.profiler == "coz":
+        import causal as causal_mod
+        print("\nonline COZ 라운드 집계 중 ...", flush=True)
     cols = ["id", "model", "kind", "pod", "status", "arrive_t", "admit_t", "start_t", "end_t", "done_t",
             "wait_s", "startup_s", "run_s", "turnaround_s", "import_s", "load_s", "infer_s", "total_s",
-            "peak_mem_gb", "mig_profile", "mig_start", "mig_uuid", "device", "gpu_ms", "gpu_samples", "error"]
+            "peak_mem_gb", "peak_reserved_gb", "mig_profile", "mig_start", "mig_uuid", "device", "gpu_ms", "gpu_samples", "error"]
     with open(os.path.join(a.out, "requests.csv"), "w", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         wr.writeheader()
         wr.writerows(reqs)
     with open(os.path.join(a.out, "timeline.csv"), "w") as f:
         f.write("t,queue_len,running\n" + "".join(f"{t},{q},{c}\n" for t, q, c in timeline))
+    if a.profiler == "coz":
+        text_coz, causal = causal_mod.build([a.out], a.gpuperf)
+        with open(os.path.join(a.out, "causal.coz"), "w") as f:
+            f.write(text_coz)
+        with open(os.path.join(a.out, "causal.json"), "w") as f:
+            json.dump(causal, f, indent=1)
+    a.causal = causal
     text = summarize(a, reqs, t0, timeline)
     with open(os.path.join(a.out, "summary.txt"), "w") as f:
         f.write(text + "\n")

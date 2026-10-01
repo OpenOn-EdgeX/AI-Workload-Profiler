@@ -107,6 +107,37 @@ pre.summary { font-size: 11.5px; overflow: auto; color: var(--text-secondary); m
     <canvas id="queue" style="height:120px"></canvas>
   </section>
 
+  <section class="card" id="migCard">
+    <h2>MIG 분배</h2>
+    <p class="sub" id="migSub"></p>
+    <div class="tiles" id="migTiles"></div>
+    <h3>슬롯별</h3>
+    <table id="migTable"><thead></thead><tbody></tbody></table>
+    <p class="hint" style="margin:6px 0 0">점유율 = 요청이 슬롯을 잡고 있던 시간(파드 생성→종료) ÷ 시나리오 전체 시간 ·
+      compute = 그 슬롯에서 커널이 돌던 시간 ÷ 시나리오 전체 시간 · 요청 평균 compute/mem 은 아래 요청 목록과 같은 정의</p>
+    <h3>모델 × 슬롯 요청 수</h3>
+    <p class="hint" style="margin:0 0 6px">FIFO 는 다음 요청을 먼저 빈 슬롯에 넣으므로 모델별 배치는 정책이 아니라 그때그때 빈 슬롯이다. 진할수록 많음.</p>
+    <div class="tablebox" style="max-height:none"><table id="matTable"><thead></thead><tbody></tbody></table></div>
+  </section>
+
+  <section class="card" id="causalCard">
+    <h2>MIG 를 더 주면 얼마나 빨라지나 — virtual speedup vs 실측</h2>
+    <p class="sub">x = GPU 연산 가속(커널 시간이 줄어든 비율), y = 성능 향상.
+      <b>예측</b> = 1g 트레이스를 coupled replay 로 다시 돌린 virtual speedup (MIG 를 안 바꾸고 얻음).
+      <b>실측</b> = 같은 모델을 실제로 2g.48gb / 4g.96gb 에 돌린 결과 — 실측 x 는 그 MIG 에서 커널 시간이 실제로 줄어든 비율.
+      <b>시나리오</b> = 그 모델만 빨라졌을 때 FIFO 시나리오 전체(다른 요청 포함) 평균 응답시간 개선 (재시뮬레이션).</p>
+    <div class="row" style="margin-bottom:8px">
+      <label class="row" style="gap:6px">예측 트레이스 run <select id="replayRunSel"></select></label>
+      <label class="row" style="gap:6px">실측 run <select id="truthRunSel"></select></label>
+      <label class="row" style="gap:6px">시나리오 run <select id="scenRunSel"></select></label>
+      <label class="row" style="gap:6px">online COZ run <select id="cozRunSel"></select></label>
+      <a id="cozLink" target="_blank" rel="noopener"><button type="button">COZ 뷰어로 보기 ↗</button></a>
+    </div>
+    <div class="tiles" id="causalTiles" style="margin-bottom:8px"></div>
+    <div class="tablebox" style="max-height:none"><table id="causalTable"><thead></thead><tbody></tbody></table></div>
+    <p class="hint" id="causalNote" style="margin:6px 0 0"></p>
+  </section>
+
   <div class="split">
     <section class="card">
       <h2>요청 목록</h2>
@@ -241,6 +272,7 @@ async function loadRuns() {
     o.textContent = `${r.id} · ${r.n}건${r.profiled ? " · 프로파일 " + (r.period_ns ? periodLabel(r.period_ns) : "") : ""}`;
     sel.appendChild(o);
   }
+  setupCausal(runs);
   const want = new URLSearchParams(location.search).get("run");
   const first = runs.find((r) => r.id === want) || runs.find((r) => r.profiled) || runs[0];
   if (!first) { $("summary").textContent = "outputs/k8s_scenario 에 run 이 없다"; return; }
@@ -273,9 +305,11 @@ async function loadRun(id) {
   const ms = $("modelSel");
   ms.replaceChildren(new Option("전체", ""));
   for (const m of d.meta.models) ms.appendChild(new Option(m, m));
-  S.model = ""; S.sel = null; S.detail = null;
+  S.model = ""; S.sel = null; S.detail = null; S.utilStatus = null;
+  for (const r of S.reqs) deriveMem(r);
   $("dBody").style.display = "none"; $("dTitle").textContent = "요청을 선택하세요";
-  renderKindLegend(); renderTable(); drawGantt(); drawQueue();
+  renderKindLegend(); renderTable(); renderMig(); drawGantt(); drawQueue();
+  pollUtil(id);
 }
 const slotKey = (r) => r.mig_profile ? `${r.mig_profile}@${r.mig_start}` : "(배치 없음)";
 
@@ -448,9 +482,195 @@ function ganttHit(ev) {
   return best && best[4];
 }
 
+// ---------------------------------------------------------------- MIG 를 더 주면 (인과 프로파일)
+function setupCausal(runs) {
+  const sel = [["replayRunSel", (r) => r.replay_ok, true], ["truthRunSel", (r) => r.mig_cycle, true],
+               ["scenRunSel", (r) => r.scenario_ok && !r.profiled, true], ["cozRunSel", (r) => r.profiler === "coz", false]];
+  for (const [id, ok, pick] of sel) {
+    const el = $(id);
+    el.replaceChildren(new Option("(없음)", ""));
+    for (const r of runs) if (ok(r)) el.appendChild(new Option(`${r.id} · ${r.n}건`, r.id));
+    if (id === "scenRunSel") for (const r of runs) if (r.scenario_ok && r.profiled) el.appendChild(new Option(`${r.id} · ${r.n}건 (프로파일링 켬)`, r.id));
+    if (pick && el.options.length > 1) el.selectedIndex = 1;
+    el.onchange = loadCausal;
+  }
+  loadCausal();
+}
+function curveAt(curve, x) {               // {"0.0":v, "0.05":v, ...} 를 x 에서 선형 보간
+  const pts = Object.entries(curve).map(([k, v]) => [+k, v]).sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < pts.length; i++) if (x <= pts[i][0]) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+    return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+  }
+  return pts.length ? pts[pts.length - 1][1] : null;
+}
+async function loadCausal() {
+  const runs = ["replayRunSel", "truthRunSel", "scenRunSel", "cozRunSel"].map((id) => $(id).value).filter(Boolean);
+  const th = $("causalTable").tHead, tb = $("causalTable").tBodies[0];
+  th.replaceChildren(); tb.replaceChildren(); $("causalTiles").replaceChildren();
+  if (!runs.length) { $("causalNote").textContent = "예측(새 트레이서 sampling run) / 실측(GPUMEM_CYCLE run) 이 아직 없다."; $("cozLink").removeAttribute("href"); return; }
+  $("cozLink").href = "/coz/index.htm?load=" + encodeURIComponent("/api/coz?runs=" + runs.join(","));
+  $("causalNote").textContent = "계산 중 … (처음 한 번은 트레이스 replay 로 수십 초)";
+  let d;
+  try { d = await getJSON("/api/causal?runs=" + encodeURIComponent(runs.join(","))); }
+  catch (e) { $("causalNote").textContent = "실패: " + e.message; return; }
+  const pc = (v) => v == null || Number.isNaN(v) ? "–" : (v >= 0 ? "+" : "") + (100 * v).toFixed(1) + "%";
+  const R = d.replay || {}, T = d.truth || {}, SY = d.system;
+  // 예측 정확도 (실측 x 에서 읽은 예측 vs 실측 추론 y)
+  const errs = [];
+  for (const m of Object.keys(T)) for (const size of ["2g.48gb", "4g.96gb"]) {
+    const t = T[m][size];
+    if (R[m] && t && t.x != null) errs.push(Math.abs(curveAt(R[m].y_infer, t.x) - t.y_infer));
+  }
+  const tiles = [];
+  if (errs.length) tiles.push(["예측 오차 (실측 x 에서, 추론)", `평균 ${(100 * errs.reduce((a, b) => a + b, 0) / errs.length).toFixed(1)}%p · 최대 ${(100 * Math.max(...errs)).toFixed(1)}%p (${errs.length}점)`]);
+  if (SY) {
+    tiles.push(["시나리오 재시뮬레이션 자기검증", `응답시간 ${SY.sim_turn_s.toFixed(1)} s vs 실측 ${SY.measured_turn_s.toFixed(1)} s`]);
+    const all = SY.targets["모든 모델"];
+    if (all) tiles.push(["모든 모델 GPU 가속 시 평균 응답시간", `x=50% ${pc(all["0.5"].y)} · 75% ${pc(all["0.75"].y)} · 100% ${pc(all["1.0"].y)}`]);
+  }
+  renderTiles($("causalTiles"), tiles);
+  const heads = ["모델", "1g 추론", "예측 x=25%", "50%", "75%",
+                 "2g 실측 x", "실측 y", "예측 y", "4g 실측 x", "실측 y", "예측 y",
+                 "요청 전체 예측 y@75%", "시나리오 응답시간 @50%", "@75%"];
+  const hr = document.createElement("tr");
+  heads.forEach((h, i) => { const c = document.createElement("th"); c.textContent = h; c.style.cursor = "default"; if (!i) c.className = "l"; hr.appendChild(c); });
+  th.appendChild(hr);
+  const order = (S.run ? S.run.meta.models : []).concat(Object.keys(R), Object.keys(T)).filter((m, i, a) => a.indexOf(m) === i && (R[m] || T[m]));
+  for (const m of order) {
+    const r = R[m], t = T[m] || {}, sy = SY && SY.targets[m];
+    const cells = [m, r ? r.infer_s.toFixed(2) + " s" : (t["1g.24gb"] ? t["1g.24gb"].infer_s.toFixed(2) + " s" : "–"),
+                   pc(r && r.y_infer["0.25"]), pc(r && r.y_infer["0.5"]), pc(r && r.y_infer["0.75"])];
+    for (const size of ["2g.48gb", "4g.96gb"]) {
+      const s = t[size];
+      cells.push(s && s.x != null ? (100 * s.x).toFixed(0) + "%" : "–", pc(s && s.y_infer),
+                 pc(r && s && s.x != null ? curveAt(r.y_infer, s.x) : null));
+    }
+    cells.push(pc(r && r.y_req["0.75"]), pc(sy && sy["0.5"].y), pc(sy && sy["0.75"].y));
+    const tr = document.createElement("tr"); tr.style.cursor = "default";
+    cells.forEach((c, i) => { const td = document.createElement("td"); td.textContent = c; if (!i) td.className = "l"; tr.appendChild(td); });
+    tb.appendChild(tr);
+  }
+  $("causalNote").textContent = "추론 y = 1 − 추론시간(Ng)/추론시간(1g). 예측 y 는 실측 x 에서 읽은 replay 곡선 값 — 실측 y 와 가까우면 예측이 맞은 것. "
+    + "LLM·MusicGen·CV 는 batch 1 이라 CPU 가 launch 하는 속도가 병목(launch-bound)이어서 커널이 빨라져도 거의 안 빨라진다. "
+    + "SDXL 만 GPU-bound (launch 큐가 꽉 참) 라 MIG 를 키우면 빨라진다. COZ 뷰어 링크는 같은 데이터를 공식 COZ 뷰어 형식으로 그린다.";
+}
+
+// ---------------------------------------------------------------- MIG 분배
+function renderMig() {
+  const ok = S.reqs.filter((r) => r.status === "ok" && r.mig_profile);
+  if (!ok.length) { $("migSub").textContent = "MIG 에 배치된 요청 없음"; return; }
+  const t0 = Math.min(...S.reqs.map((r) => r.arrive_t)), t1 = Math.max(...ok.map((r) => r.end_t));
+  const span = t1 - t0;
+  const slots = S.rows.filter((k) => k !== "(배치 없음)");
+  const per = slots.map((k) => {
+    const rs = ok.filter((r) => slotKey(r) === k);
+    const hold = rs.reduce((a, r) => a + (r.end_t - r.admit_t), 0);
+    const kb = rs.reduce((a, r) => a + (r.kernel_busy_ns || 0), 0) / 1e9;
+    const cps = rs.filter((r) => r.compute_pct != null).map((r) => r.compute_pct);
+    const mps = rs.filter((r) => r.mem_pct != null).map((r) => r.mem_pct);
+    const kinds = {}; for (const r of rs) kinds[r.kind] = (kinds[r.kind] || 0) + 1;
+    return { k, n: rs.length, hold, occ: 100 * hold / span, comp: cps.length ? 100 * kb / span : null,
+             avgC: cps.length ? cps.reduce((a, b) => a + b, 0) / cps.length : null,
+             avgM: mps.length ? mps.reduce((a, b) => a + b, 0) / mps.length : null,
+             maxM: mps.length ? Math.max(...mps) : null, kinds, uuids: new Set(rs.map((r) => r.mig_uuid).filter(Boolean)).size };
+  });
+  const ns = per.map((p) => p.n), mean = ns.reduce((a, b) => a + b, 0) / ns.length;
+  const dev = Math.max(...ns.map((n) => Math.abs(n - mean))) / mean * 100;
+  const occs = per.map((p) => p.occ);
+  const uuids = new Set(ok.map((r) => r.mig_uuid).filter(Boolean)).size;
+  const maxRun = S.run.timeline.length ? Math.max(...S.run.timeline.map((t) => t[2])) : null;
+  const profiles = [...new Set(ok.map((r) => r.mig_profile))].join(", ");
+  const even = dev <= 10 && Math.max(...occs) - Math.min(...occs) <= 10;
+  renderTiles($("migTiles"), [
+    ["MIG 슬롯 (동시에 존재 가능한 인스턴스)", `${slots.length}개 · ${profiles}`],
+    ["생성된 MIG 인스턴스 (UUID 기준)", `${uuids}개`],
+    ["최대 동시 실행", maxRun != null ? `${maxRun}개` : "–"],
+    ["슬롯별 요청 수", `${Math.min(...ns)}–${Math.max(...ns)}건 (평균 대비 ±${dev.toFixed(1)}%)`],
+    ["슬롯 점유율", `${Math.min(...occs).toFixed(1)}–${Math.max(...occs).toFixed(1)}%`],
+  ]);
+  $("migSub").textContent = `HAMi 가 파드마다 MIG 인스턴스를 만들고 파드가 끝나면 지운다. 같은 위치(placement)에 다시 만들면 UUID 가 재사용되기도 한다. `
+    + (even ? "→ 슬롯 간 요청 수·점유율 차이가 10% 안쪽이라 고르게 분배됐다." : "→ 슬롯 간 차이가 10% 를 넘는다. 아래 표를 확인.")
+    + (S.utilStatus === "computing" ? ` (compute 계산 중 ${S.utilProgress})` : "");
+  // 슬롯 표
+  const kindsAll = [...new Set(ok.map((r) => r.kind))].sort((a, b) => KIND_SLOT[a] - KIND_SLOT[b]);
+  const th = $("migTable").tHead, tb = $("migTable").tBodies[0];
+  th.replaceChildren(); tb.replaceChildren();
+  const hr = document.createElement("tr");
+  for (const [l, left] of [["슬롯", 1], ["인스턴스", 0], ["요청", 0], ["점유 시간", 0], ["점유율", 0], ["compute", 0],
+                           ["요청 평균 compute %", 0], ["요청 평균 mem %", 0], ["최대 mem %", 0], ...kindsAll.map((k) => [KIND_NAME[k] || k, 0])]) {
+    const c = document.createElement("th"); c.textContent = l; c.style.cursor = "default"; if (left) c.className = "l"; hr.appendChild(c);
+  }
+  th.appendChild(hr);
+  for (const p of per) {
+    const r = document.createElement("tr"); r.style.cursor = "default";
+    const vals = [p.k, p.uuids, p.n, fmtS(p.hold), pct1(p.occ) + "%", p.comp != null ? pct1(p.comp) + "%" : S.utilStatus === "computing" ? "…" : "–",
+                  pct1(p.avgC), pct1(p.avgM), pct1(p.maxM), ...kindsAll.map((k) => p.kinds[k] || 0)];
+    vals.forEach((v, i) => { const td = document.createElement("td"); td.textContent = v; if (i === 0) td.className = "l"; r.appendChild(td); });
+    tb.appendChild(r);
+  }
+  // 모델 × 슬롯
+  const models = S.run.meta.models;
+  const cnt = {}; let cmax = 1;
+  for (const r of ok) { const key = r.model + "|" + slotKey(r); cnt[key] = (cnt[key] || 0) + 1; cmax = Math.max(cmax, cnt[key]); }
+  const mth = $("matTable").tHead, mtb = $("matTable").tBodies[0];
+  mth.replaceChildren(); mtb.replaceChildren();
+  const mh = document.createElement("tr");
+  for (const l of ["모델", ...slots, "합계"]) { const c = document.createElement("th"); c.textContent = l; c.style.cursor = "default"; if (l === "모델") c.className = "l"; mh.appendChild(c); }
+  mth.appendChild(mh);
+  const base = css("--series-1");
+  for (const m of models) {
+    const r = document.createElement("tr"); r.style.cursor = "default";
+    const n0 = document.createElement("td"); n0.className = "l"; n0.textContent = m; r.appendChild(n0);
+    let tot = 0;
+    for (const k of slots) {
+      const v = cnt[m + "|" + k] || 0; tot += v;
+      const td = document.createElement("td"); td.textContent = v;
+      td.style.background = withAlpha(base, 0.06 + 0.42 * v / cmax);
+      r.appendChild(td);
+    }
+    const tt = document.createElement("td"); tt.textContent = tot; r.appendChild(tt);
+    mtb.appendChild(r);
+  }
+}
+
 // ---------------------------------------------------------------- 요청 목록
 const COLS = [["id", "#", 1], ["model", "모델", 0], ["arrive_t", "도착", 1], ["wait_s", "대기", 1], ["startup_s", "시작지연", 1],
-              ["run_s", "실행", 1], ["gpu_ms", "GPU ms", 1], ["gpu_samples", "샘플", 1], ["mig", "MIG", 0], ["status", "상태", 0]];
+              ["run_s", "실행", 1], ["gpu_ms", "GPU ms", 1], ["compute_pct", "compute %", 1], ["mem_pct", "mem %", 1],
+              ["mem_gb", "mem GB", 1], ["gpu_samples", "샘플", 1], ["mig", "MIG", 0], ["status", "상태", 0]];
+const MIG_MEM_MIB = { "1g.24gb": 24192, "2g.48gb": 48512, "4g.96gb": 97280 };  // 이 노드에서 HAMi 가 NVML 로 읽은 값
+const pct1 = (v) => v == null ? "–" : v.toFixed(1);
+// compute % = 커널이 하나라도 돌던 시간 ÷ 파드 안 실행 시간(python 시작→끝). nvidia-smi GPU-Util 과 같은 정의
+// mem %     = 이 요청의 GPU 메모리 peak ÷ MIG 인스턴스 메모리
+function deriveMem(r) {
+  const g = r.peak_reserved_gb ?? r.peak_mem_gb;
+  r.mem_gb = g;
+  r.mem_basis = r.peak_reserved_gb != null ? "reserved" : "allocated";
+  const cap = MIG_MEM_MIB[r.mig_profile];
+  r.mem_pct = g != null && cap ? 100 * g * 1024 / cap : null;
+}
+function applyUtil(data) {
+  for (const r of S.reqs) {
+    const u = data[r.pod];
+    if (!u) continue;
+    r.kernel_busy_ns = u.kernel_busy_ns; r.gpu_window_ns = u.window_ns;
+    r.compute_pct = r.total_s ? Math.min(100, 100 * u.kernel_busy_ns / 1e9 / r.total_s) : null;
+  }
+}
+async function pollUtil(runId) {
+  let u;
+  try { u = await getJSON("/api/util?run=" + encodeURIComponent(runId)); } catch (e) { return; }
+  if (!S.run || S.run.id !== runId) return;
+  S.utilStatus = u.status;
+  if (u.status === "computing") {
+    S.utilProgress = `${u.done}/${u.total}`;
+    renderTable(); renderMig();
+    setTimeout(() => pollUtil(runId), 2000);
+    return;
+  }
+  applyUtil(u.data); renderTable(); renderMig();
+  if (S.sel && S.detail) renderDetailTiles();
+}
 function renderTable() {
   const thead = $("reqTable").tHead; thead.replaceChildren();
   const tr = document.createElement("tr");
@@ -470,17 +690,24 @@ function renderTable() {
     const tr = document.createElement("tr"); tr.dataset.pod = r.pod;
     if (r.pod === S.sel) tr.className = "sel";
     const cells = [r.id, r.model, fmtS(r.arrive_t), fmtS(r.wait_s), fmtS(r.startup_s), fmtS(r.run_s),
-                   r.gpu_ms != null ? r.gpu_ms.toFixed(1) : "–", fmtN(r.gpu_samples), slotKey(r), r.status];
+                   r.gpu_ms != null ? r.gpu_ms.toFixed(1) : "–",
+                   r.compute_pct != null ? pct1(r.compute_pct) : S.utilStatus === "computing" ? "…" : "–",
+                   pct1(r.mem_pct), r.mem_gb != null ? r.mem_gb.toFixed(2) : "–",
+                   fmtN(r.gpu_samples), slotKey(r), r.status];
     cells.forEach((c, i) => {
       const td = document.createElement("td"); td.textContent = c;
       if (!COLS[i][2]) td.className = "l";
-      if (i === 9 && r.status !== "ok") td.classList.add("fail");
+      if (COLS[i][0] === "status" && r.status !== "ok") td.classList.add("fail");
       tr.appendChild(td);
     });
     tr.onclick = () => select(r.pod);
     tb.appendChild(tr);
   }
-  $("reqCount").textContent = `${rows.length}건${S.model ? " (" + S.model + ")" : ""} · 열 머리를 누르면 정렬`;
+  const basis = S.reqs.some((r) => r.mem_basis === "reserved") ? "torch 할당자가 잡은 양(reserved)" : "torch 할당 peak(allocated, 실제 점유보다 작음)";
+  $("reqCount").textContent = `${rows.length}건${S.model ? " (" + S.model + ")" : ""} · 열 머리를 누르면 정렬 · `
+    + `compute % = 커널이 돈 시간 ÷ 파드 안 실행 시간 (nvidia-smi GPU-Util 과 같은 정의, SM 을 몇 개 썼는지는 아님) · `
+    + `mem % = 요청의 GPU 메모리 peak ÷ MIG 메모리 (이 run 은 ${basis})`
+    + (S.utilStatus === "computing" ? ` · compute % 계산 중 ${S.utilProgress}` : "");
 }
 
 // ---------------------------------------------------------------- 요청 상세
@@ -512,15 +739,21 @@ async function loadSamples() {
     if (S.sel !== pod) return;
     S.detail = d;
   } catch (e) { S.detail = null; $("dTiles").textContent = "트레이스를 못 읽음: " + e.message; return; }
-  const d = S.detail;
+  renderDetailTiles();
+  renderKLegend(); drawSamples(); renderKTable(); drawGantt();
+}
+function renderDetailTiles() {
+  const d = S.detail, r = S.byPod[S.sel];
+  const comp = r.total_s ? Math.min(100, 100 * d.kernel_busy_ns / 1e9 / r.total_s) : null;
   renderTiles($("dTiles"), [
+    ["compute % (실행 시간 기준)", comp != null ? pct1(comp) + " %" : "–"],
+    ["compute % (GPU 활동 구간 기준)", pct1(100 * d.kernel_busy_ns / d.window_ns) + " %"],
+    [`mem % (${r.mem_basis === "reserved" ? "reserved" : "allocated"} peak)`, r.mem_pct != null ? `${pct1(r.mem_pct)} % · ${r.mem_gb.toFixed(2)} GB / ${(MIG_MEM_MIB[r.mig_profile] / 1024).toFixed(1)} GiB` : "–"],
     ["GPU 시간 (정확)", fmtMs(d.gpu_ns)],
     [`샘플 수 @ ${periodLabel(d.period_ns)}`, fmtN(d.samples)],
     ["GPU 활동 구간", fmtMs(d.window_ns)],
-    ["구간 중 GPU 바쁨", (100 * d.busy_ns / d.window_ns).toFixed(1) + " %"],
     ["레코드 / 커널 종류", `${fmtN(d.n_records)} / ${d.n_kernels}`],
   ]);
-  renderKLegend(); drawSamples(); renderKTable(); drawGantt();
 }
 const kColor = (slot) => slot < SERIES.length ? css(SERIES[slot]) : css("--other");
 // 커널 이름 줄이기: 반환형("void ", "std::enable_if<…>::type ") 과 인자 목록을 떼고 길이를 자른다
@@ -802,7 +1035,7 @@ $("themeBtn").onclick = () => {
 };
 function redrawAll() {
   if (!S.run) return;
-  renderKindLegend(); drawGantt(); drawQueue();
+  renderKindLegend(); renderMig(); drawGantt(); drawQueue();
   if (S.detail) { renderKLegend(); drawSamples(); renderKTable(); }
   if (S.flame) { renderFLegend(); drawFlame(); }
 }

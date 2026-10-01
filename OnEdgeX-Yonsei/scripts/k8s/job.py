@@ -24,11 +24,40 @@ import torch  # noqa: E402
 PROMPT = "Explain how GPU partitioning helps an edge AI server run many models at once."
 
 
+def progress_hook():
+    """online COZ(GPUPERF_COZ) 로 돌 때만 gpu_perf progress point 를 부르는 함수, 아니면 None.
+
+    progress point 는 '일이 한 단위 끝남' 표시다 — LLM/MusicGen 은 생성 토큰 1개, SDXL 은 UNet 블록 1개.
+    COZ 는 이 점이 찍히는 속도로 virtual speedup 의 효과를 잰다. 평소 실행(GPUPERF_COZ 없음)은 그대로.
+    """
+    if not os.environ.get("GPUPERF_COZ"):
+        return None
+    import ctypes
+    try:
+        fn = ctypes.CDLL(None).gpuperf_progress  # LD_PRELOAD 된 libgpuperf.so 의 심볼
+    except AttributeError:
+        return None
+    fn.argtypes, fn.restype = [ctypes.c_char_p], None
+    return lambda: fn(b"work")
+
+
+def tick_processor(prog):
+    """생성 스텝마다 CPU 에서 불리는 logits processor — 동기화 없이 progress 만 찍는다."""
+    from transformers import LogitsProcessor, LogitsProcessorList
+
+    class Tick(LogitsProcessor):
+        def __call__(self, input_ids, scores):
+            prog()
+            return scores
+    return {"logits_processor": LogitsProcessorList([Tick()])}
+
+
 def run(name, args):
     kind, src, _ = MODELS[name]
     dev = "cuda"
     t_load = time.time()
     info = {}
+    prog = progress_hook()
 
     if kind == "cv":
         from torchvision.models import get_model, get_model_weights
@@ -52,7 +81,8 @@ def run(name, args):
         t_inf = time.time()
         with torch.no_grad():
             out = m.generate(**ids, max_new_tokens=n, min_new_tokens=n, do_sample=False,
-                             pad_token_id=tok.pad_token_id or tok.eos_token_id)
+                             pad_token_id=tok.pad_token_id or tok.eos_token_id,
+                             **(tick_processor(prog) if prog else {}))
         torch.cuda.synchronize()
         info["prompt_tokens"] = int(ids["input_ids"].shape[1])
         info["new_tokens"] = int(out.shape[1] - ids["input_ids"].shape[1])
@@ -66,6 +96,10 @@ def run(name, args):
         pipe = StableDiffusionXLPipeline.from_pretrained(
             path, torch_dtype=torch.float16, variant="fp16", use_safetensors=True).to(dev)
         pipe.set_progress_bar_config(disable=True)
+        if prog:  # UNet 블록(ResNet / Transformer)마다 progress — 스텝당 ~28 회
+            for mod in pipe.unet.modules():
+                if type(mod).__name__ in ("ResnetBlock2D", "Transformer2DModel"):
+                    mod.register_forward_hook(lambda *_: prog())
         torch.cuda.synchronize()
         t_inf = time.time()
         img = pipe("a photo of an edge AI server rack", num_inference_steps=args["sd_steps"],
@@ -82,7 +116,8 @@ def run(name, args):
         torch.cuda.synchronize()
         t_inf = time.time()
         with torch.no_grad():
-            wav = m.generate(**inp, max_new_tokens=n, do_sample=False)
+            wav = m.generate(**inp, max_new_tokens=n, do_sample=False,
+                             **(tick_processor(prog) if prog else {}))
         torch.cuda.synchronize()
         sr = m.config.audio_encoder.sampling_rate
         info["audio_sec"] = round(wav.shape[-1] / sr, 2)
@@ -92,6 +127,7 @@ def run(name, args):
         "load_s": round(t_inf - t_load, 3),
         "infer_s": round(t_end - t_inf, 3),
         "peak_mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+        "peak_reserved_gb": round(torch.cuda.max_memory_reserved() / 2**30, 2),  # 할당자가 GPU 에서 실제로 잡은 양
         **info,
     }
 

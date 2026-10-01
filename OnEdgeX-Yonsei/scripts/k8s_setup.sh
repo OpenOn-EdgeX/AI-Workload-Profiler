@@ -19,12 +19,15 @@
 #   SLOTS=4             동시 실행 수 = MIG 인스턴스 수 (PRO 6000 1g.24gb 는 최대 4)
 #   GPUMEM=20000        파드당 요청 GPU 메모리 MiB → HAMi 가 이걸 담는 가장 작은 MIG 프로파일 선택
 #   MODELS=a,b,c        일부 모델만 (기본: scripts/k8s/models.py 의 15종 전부)
+#   GPUMEM_CYCLE=20000,40000,80000  모델별 요청마다 MIG 크기를 1g/2g/4g 로 돌려 가며 (MIG 크기 효과 실측용)
 #   SEED=0
 #
 # 프로파일링 (gpu_perf 연결, all/run 에 적용):
 #   ./scripts/k8s_setup.sh --profiler sampling --period 1ms
 #   ./scripts/k8s_setup.sh run --profiler sampling --period 1us
-#   --profiler none|sampling   기본 none. sampling 이면 요청마다 gpuperf 트레이서(LD_PRELOAD)를 붙인다
+#   --profiler none|sampling|coz   기본 none. sampling 이면 요청마다 gpuperf 트레이서(LD_PRELOAD)를 붙인다
+#                              coz 면 gpu_perf online COZ 로 "GPU 가 p% 빨라지면" virtual speedup 을 잰다
+#                              (MIG 를 더 주면 얼마나 빨라지나 — 결과는 <run>/causal.coz, view 의 COZ 뷰어 링크)
 #   --period <n><ns|us|ms|s>   샘플 주기 = gpuperf -c (GPU 시간 몇 ns 마다 샘플 1개). 기본 1ms
 #   GPUPERF_DIR=~/Edge/gpu_perf
 #   트레이서는 커널을 전수 기록하고, 주기는 그 타임라인을 샘플로 자를 때 쓰인다 (gpuperf 와 같은 의미).
@@ -246,9 +249,13 @@ do_run() {
           --gpumem "$GPUMEM" --seed "$SEED" --namespace "$NS" --image "$JOB_IMAGE"
           --pyenv "$PYENV" --hf-home "$HF_HOME_DIR" --torch-home "$TORCH_HOME_DIR" --out "$out")
     [ -n "$MODELS" ] && args+=(--models "$MODELS")
+    [ -n "$GPUMEM_CYCLE" ] && args+=(--gpumem-cycle "$GPUMEM_CYCLE")
     if [ "$PROFILER" = sampling ]; then
         log "프로파일러: gpuperf sampling, 주기 $PERIOD (= -c $PERIOD_NS ns) ← $GPUPERF_DIR"
         args+=(--profiler sampling --period-ns "$PERIOD_NS" --gpuperf "$GPUPERF_DIR")
+    elif [ "$PROFILER" = coz ]; then
+        log "프로파일러: gpuperf online COZ (virtual speedup, target stream:7) ← $GPUPERF_DIR"
+        args+=(--profiler coz --gpuperf "$GPUPERF_DIR")
     fi
     "$PY" "$K8S_DIR/scenario.py" "${args[@]}"
 }
@@ -271,8 +278,16 @@ check_gpuperf() {
         || die "파드에서 쓸 libcupti 없음: $PYENV/.../nvidia/cuda_cupti/lib"
 }
 
+COZ_DIR="${COZ_DIR:-$HOME/.cache/onedgex-coz/coz}"   # plasma-umass/coz — 공식 COZ 뷰어를 그대로 쓴다
+
 do_view() {
-    "$PY" "$K8S_DIR/viewer.py" --port "$PORT" --gpuperf "$GPUPERF_DIR"
+    if [ ! -f "$COZ_DIR/viewer/index.htm" ]; then
+        log "COZ 뷰어 받기 (plasma-umass/coz, viewer/ 만)"
+        git clone --depth 1 --filter=blob:none --sparse https://github.com/plasma-umass/coz.git "$COZ_DIR" \
+            && git -C "$COZ_DIR" sparse-checkout set viewer \
+            || warn "COZ 뷰어를 못 받음 — 인과 프로파일 링크만 안 열린다"
+    fi
+    "$PY" "$K8S_DIR/viewer.py" --port "$PORT" --gpuperf "$GPUPERF_DIR" --coz-viewer "$COZ_DIR/viewer"
 }
 
 do_status() {
@@ -303,6 +318,7 @@ SLOTS="${SLOTS:-4}"
 GPUMEM="${GPUMEM:-20000}"
 SEED="${SEED:-0}"
 MODELS="${MODELS:-}"
+GPUMEM_CYCLE="${GPUMEM_CYCLE:-}"
 GPUPERF_DIR="${GPUPERF_DIR:-$HOME/Edge/gpu_perf}"
 PROFILER=none
 PERIOD=1ms
@@ -326,7 +342,8 @@ case "$PROFILER" in
     none) ;;
     sampling) PERIOD_NS=$(period_ns "$PERIOD") || die "--period 형식: 숫자+단위 (ns|us|ms|s), 예: 1us 500us 1ms 1s — 받은 값: '$PERIOD'"
               check_gpuperf ;;
-    *) die "--profiler 는 none | sampling (받은 값: '$PROFILER')" ;;
+    coz) check_gpuperf ;;
+    *) die "--profiler 는 none | sampling | coz (받은 값: '$PROFILER')" ;;
 esac
 
 case "$STEP" in

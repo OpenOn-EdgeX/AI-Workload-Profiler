@@ -17,10 +17,12 @@ import csv
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from collections import OrderedDict
+from concurrent.futures import ProcessPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -32,12 +34,50 @@ def ceil_div(a, b):
     return -(-a // b)
 
 
+def union_ns(spans):
+    """정렬된 [b, e) 구간들의 합집합 길이 (스트림이 겹쳐도 한 번만 센다)."""
+    tot, cb, ce = 0, None, None
+    for b, e in spans:
+        if ce is None or b > ce:
+            if ce is not None:
+                tot += ce - cb
+            cb, ce = b, e
+        else:
+            ce = max(ce, e)
+    return tot + (ce - cb if ce is not None else 0)
+
+
+_REC = re.compile(rb'"k":(\d+).*?"b":(\d+),"e":(\d+)')
+
+
+def trace_busy(d):
+    """요청 트레이스 1개의 GPU 바쁜 시간. 750건을 한 번에 돌리므로 json 대신 정규식으로 필요한 필드만 읽는다."""
+    iv = []
+    for p in glob.glob(os.path.join(d, "*.records.jsonl")):
+        with open(p, "rb") as f:
+            for line in f:
+                m = _REC.search(line)
+                if m:
+                    k, b, e = int(m[1]), int(m[2]), int(m[3])
+                    if e > b:
+                        iv.append((b, e, k))
+    if not iv:
+        return None
+    iv.sort()
+    return {"kernel_busy_ns": union_ns((b, e) for b, e, k in iv if k == 0),   # 커널만
+            "any_busy_ns": union_ns((b, e) for b, e, _ in iv),                  # 복사 포함
+            "window_ns": max(e for _, e, _ in iv) - iv[0][0]}
+
+
 class Store:
-    def __init__(self, root, gpuperf):
+    def __init__(self, root, gpuperf, coz_viewer=None):
         self.root = root            # outputs/k8s_scenario
         self.gpuperf = gpuperf
+        self.coz_viewer = coz_viewer  # plasma-umass/coz 의 viewer/ 디렉토리 (그대로 서빙)
+        self.causal_cache = {}
         self.lock = threading.Lock()
         self.traces = OrderedDict()  # (run, pod) -> 파싱된 레코드 (LRU)
+        self.util_jobs = {}          # run -> {"done": n, "total": n}
 
     # ------------------------------------------------------------ 시나리오
     def runs(self):
@@ -48,8 +88,17 @@ class Store:
             meta = self._meta(d)
             with open(os.path.join(d, "requests.csv")) as f:
                 n = sum(1 for _ in f) - 1
-            out.append({"id": os.path.basename(d), "profiled": os.path.isdir(os.path.join(d, "profile")),
-                        "n": n, "period_ns": meta.get("period_ns")})
+            prof = os.path.join(d, "profile")
+            replay_ok = False
+            if meta.get("profiler") == "sampling" and not meta.get("gpumem_cycle") and os.path.isdir(prof):
+                for e in os.scandir(prof):   # 새 트레이서(모든 launch 시각)로 찍힌 run 만 replay 가능
+                    replay_ok = os.path.exists(os.path.join(e.path, "1.launches.txt")) or bool(
+                        glob.glob(os.path.join(e.path, "*.launches.txt")))
+                    break
+            out.append({"id": os.path.basename(d), "profiled": os.path.isdir(prof),
+                        "n": n, "period_ns": meta.get("period_ns"), "profiler": meta.get("profiler"),
+                        "mig_cycle": bool(meta.get("gpumem_cycle")), "replay_ok": replay_ok,
+                        "scenario_ok": n >= 100 and not meta.get("gpumem_cycle") and meta.get("profiler") != "coz"})
         return out
 
     def _meta(self, d):
@@ -63,7 +112,7 @@ class Store:
         d = os.path.join(self.root, run_id)
         meta = self._meta(d)
         num = {"arrive_t", "admit_t", "start_t", "end_t", "done_t", "wait_s", "startup_s", "run_s",
-               "turnaround_s", "import_s", "load_s", "infer_s", "total_s", "peak_mem_gb", "gpu_ms"}
+               "turnaround_s", "import_s", "load_s", "infer_s", "total_s", "peak_mem_gb", "peak_reserved_gb", "gpu_ms"}
         reqs = []
         with open(os.path.join(d, "requests.csv")) as f:
             for row in csv.DictReader(f):
@@ -92,6 +141,69 @@ class Store:
                 summary = f.read()
         meta.setdefault("models", sorted({r["model"] for r in reqs}))
         return {"id": run_id, "meta": meta, "requests": reqs, "timeline": timeline, "summary": summary}
+
+    # ------------------------------------------------------------ 요청별 GPU 사용률
+    def util(self, run_id):
+        """요청별 GPU 바쁜 시간. 처음 한 번은 백그라운드에서 병렬 계산 후 <run>/util.json 에 캐시."""
+        d = os.path.join(self.root, run_id)
+        cache = os.path.join(d, "util.json")
+        if os.path.exists(cache):
+            with open(cache) as f:
+                return {"status": "ready", "data": json.load(f)}
+        prof = os.path.join(d, "profile")
+        if not os.path.isdir(prof):
+            return {"status": "none", "data": {}}
+        with self.lock:
+            job = self.util_jobs.get(run_id)
+            if job is None:
+                pods = sorted(os.listdir(prof))
+                job = self.util_jobs[run_id] = {"done": 0, "total": len(pods)}
+                threading.Thread(target=self._util_job, args=(run_id, prof, pods, cache, job), daemon=True).start()
+        return {"status": "computing", "done": job["done"], "total": job["total"], "data": {}}
+
+    def _util_job(self, run_id, prof, pods, cache, job):
+        out = {}
+        with ProcessPoolExecutor(max_workers=min(16, os.cpu_count() or 4)) as ex:
+            for pod, r in zip(pods, ex.map(trace_busy, [os.path.join(prof, p) for p in pods], chunksize=4)):
+                if r:
+                    out[pod] = r
+                job["done"] += 1
+        tmp = cache + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(out, f)
+        os.replace(tmp, cache)
+        with self.lock:
+            self.util_jobs.pop(run_id, None)
+
+    # ------------------------------------------------------------ 인과 프로파일 (COZ)
+    def causal(self, run_ids):
+        """virtual(online COZ run) + 실측(MIG 크기 교차 run)을 한 COZ 프로파일로. causal.py 와 같은 코드."""
+        key = tuple(run_ids)
+        if key not in self.causal_cache:
+            import causal as causal_mod
+            text, summary = causal_mod.build([os.path.join(self.root, r) for r in run_ids], self.gpuperf)
+            self.causal_cache[key] = (text, summary)
+        return self.causal_cache[key]
+
+    def coz_file(self, rel):
+        """COZ 뷰어 정적 파일. 축 이름만 이 시나리오의 뜻으로 바꿔서 준다 (그 외는 원본 그대로)."""
+        if not self.coz_viewer:
+            raise FileNotFoundError("COZ 뷰어 경로 없음 (--coz-viewer)")
+        rel = rel or "index.htm"
+        path = os.path.realpath(os.path.join(self.coz_viewer, rel))
+        if not path.startswith(os.path.realpath(self.coz_viewer) + os.sep) or not os.path.isfile(path):
+            raise FileNotFoundError(rel)
+        with open(path, "rb") as f:
+            data = f.read()
+        if rel == "index.htm":  # 실측은 MIG 크기 3점(1g/2g/4g)뿐이라 기본 최소 점 수 10 이면 숨겨진다 → 3
+            data = data.replace(b'step="1" value="10"', b'step="1" value="3"')
+            data = data.replace(b'<p id="minpoints_display" class="slider-value">10</p>',
+                                b'<p id="minpoints_display" class="slider-value">3</p>')
+        if rel == "js/profile.js":
+            data = data.replace(b".text('Line speedup')",
+                                ".text('GPU 연산 가속 (커널 시간 감소율)')".encode())
+            data = data.replace(b".text('Program Speedup')", ".text('성능 향상')".encode())
+        return data
 
     # ------------------------------------------------------------ 요청 1건
     def _trace(self, run_id, pod):
@@ -155,16 +267,8 @@ class Store:
                 if c > 0:
                     bins[i][j] += c
 
-        # GPU 가 하나라도 돌던 시간 (스트림 겹침은 한 번만)
-        union, cur_b, cur_e = 0, None, None
-        for b, e, *_ in recs:
-            if cur_e is None or b > cur_e:
-                if cur_e is not None:
-                    union += cur_e - cur_b
-                cur_b, cur_e = b, e
-            else:
-                cur_e = max(cur_e, e)
-        union += cur_e - cur_b
+        union = union_ns((b, e) for b, e, *_ in recs)  # GPU 가 하나라도 돌던 시간
+        kunion = union_ns((b, e) for b, e, _, k, _ in recs if k == 0)
 
         kinds = {0: "kernel", 1: "memcpy", 2: "memset"}
         kernels = [{"name": names.get(n, f"#{n}"), "samples": per[n][0], "gpu_ns": per[n][1],
@@ -174,7 +278,7 @@ class Store:
         t0 = meta.get("t0_epoch")
         return {
             "pod": pod, "period_ns": P, "n_records": len(recs),
-            "window_ns": span, "busy_ns": union,
+            "window_ns": span, "busy_ns": union, "kernel_busy_ns": kunion,
             "gpu_ns": sum(per[n][1] for n in per),
             "samples": sum(per[n][0] for n in per),
             # CUPTI 타임스탬프는 epoch ns 라 시나리오 시계(t0 기준 초)로 바로 옮길 수 있다
@@ -239,6 +343,22 @@ class Handler(BaseHTTPRequestHandler):
                 r = self.store.request(q["run"], q["pod"], int(q.get("period", 1000000)),
                                        max(10, min(600, int(q.get("bins", 120)))))
                 return self._send(200, json.dumps(r))
+            if u.path == "/api/util":
+                return self._send(200, json.dumps(self.store.util(q["run"])))
+            if u.path == "/api/coz":
+                text, _ = self.store.causal([r for r in q["runs"].split(",") if r])
+                return self._send(200, text, "text/plain; charset=utf-8")
+            if u.path == "/api/causal":
+                _, summary = self.store.causal([r for r in q["runs"].split(",") if r])
+                return self._send(200, json.dumps(summary))
+            if u.path.startswith("/coz/") or u.path == "/coz":
+                rel = u.path[len("/coz/"):] if u.path.startswith("/coz/") else ""
+                ext = os.path.splitext(rel or "index.htm")[1]
+                ctype = {".htm": "text/html", ".html": "text/html", ".js": "application/javascript",
+                         ".css": "text/css", ".map": "application/json", ".svg": "image/svg+xml",
+                         ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".eot": "application/vnd.ms-fontobject",
+                         ".png": "image/png", ".coz": "text/plain"}.get(ext, "application/octet-stream")
+                return self._send(200, self.store.coz_file(rel), ctype + ("; charset=utf-8" if ctype.startswith("text") or ext == ".js" else ""))
             if u.path == "/api/flame":
                 return self._send(200, json.dumps(self.store.flame(q["run"], q["pod"])))
             self._send(404, json.dumps({"error": "not found"}))
@@ -255,8 +375,11 @@ def main():
     ap.add_argument("--port", type=int, default=8800)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--gpuperf", default=os.path.expanduser("~/Edge/gpu_perf"))
+    ap.add_argument("--coz-viewer", default=os.path.expanduser("~/.cache/onedgex-coz/coz/viewer"),
+                    help="plasma-umass/coz 저장소의 viewer/ (k8s_setup.sh view 가 없으면 받아 둔다)")
     a = ap.parse_args()
-    Handler.store = Store(os.path.abspath(a.root), a.gpuperf)
+    Handler.store = Store(os.path.abspath(a.root), a.gpuperf,
+                          a.coz_viewer if os.path.isdir(a.coz_viewer) else None)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"시나리오 뷰어: http://localhost:{a.port}   (결과 폴더 {a.root}, Ctrl-C 로 종료)", flush=True)
     try:
