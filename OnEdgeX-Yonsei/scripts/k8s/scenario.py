@@ -57,7 +57,7 @@ def pod_manifest(a, req):
         rw_mounts.append(("profile", a.profile_dir))
         prof_env = {
             "LD_PRELOAD": f"{a.gpuperf}/lib/libgpuperf.so",
-            "LD_LIBRARY_PATH": f"{a.pyenv}/lib/python3.10/site-packages/nvidia/cuda_cupti/lib",
+            "LD_LIBRARY_PATH": a.cupti_dir,
             "GPUPERF_OUT": f"{a.profile_dir}/{req['pod']}",
         }
         if a.profiler == "coz":
@@ -283,9 +283,14 @@ def main():
     ap.add_argument("--coz-round-ms", type=int, default=300)
     ap.add_argument("--period-ns", type=int, default=1000000, help="gpuperf -c (GPU 시간 ns 당 샘플 1개)")
     ap.add_argument("--gpuperf", default=os.path.expanduser("~/Edge/gpu_perf"))
+    ap.add_argument("--cupti-dir", default="", help="파드에서 쓸 libcupti 디렉토리 (기본: pyenv 의 nvidia/cuda_cupti/lib)")
     a = ap.parse_args()
     a.models = [m for m in a.models.split(",") if m]
     a.gpumem_cycle = [int(x) for x in a.gpumem_cycle.split(",") if x]
+    if not a.cupti_dir:
+        import glob as _glob
+        found = sorted(_glob.glob(os.path.join(a.pyenv, "lib", "python3*", "site-packages", "nvidia", "cuda_cupti", "lib")))
+        a.cupti_dir = found[0] if found else ""
     bad = [m for m in a.models if m not in MODELS]
     if bad:
         sys.exit(f"모르는 모델: {bad} (가능: {list(MODELS)})")

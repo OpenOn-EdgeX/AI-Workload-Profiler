@@ -29,7 +29,8 @@
 #                              coz 면 gpu_perf online COZ 로 "GPU 가 p% 빨라지면" virtual speedup 을 잰다
 #                              (MIG 를 더 주면 얼마나 빨라지나 — 결과는 <run>/causal.coz, view 의 COZ 뷰어 링크)
 #   --period <n><ns|us|ms|s>   샘플 주기 = gpuperf -c (GPU 시간 몇 ns 마다 샘플 1개). 기본 1ms
-#   GPUPERF_DIR=~/Edge/gpu_perf
+#   GPUPERF_DIR=~/Edge/gpu_perf   (make 로 lib/libgpuperf.so 와 bin/gpuperf 를 빌드해 둘 것)
+#   PYENV=~/miniconda3/envs/edge  HF_HOME=~/.cache/huggingface  TORCH_HOME=~/.cache/torch  JOB_IMAGE=ubuntu:24.04
 #   트레이서는 커널을 전수 기록하고, 주기는 그 타임라인을 샘플로 자를 때 쓰인다 (gpuperf 와 같은 의미).
 #   결과: <run>/profile/<파드>/ (raw 트레이스 + report.txt + folded.txt) — 다른 주기로 다시 보려면
 #         gpuperf report -i <run>/profile/<파드> -c <ns>
@@ -51,7 +52,7 @@ HF_HOME_DIR="${HF_HOME:-$HOME/.cache/huggingface}"
 TORCH_HOME_DIR="${TORCH_HOME:-$HOME/.cache/torch}"
 NS=onedgex
 HAMI_VERSION=2.10.0       # RTX PRO 6000 Blackwell dynamic MIG 프로파일이 차트 기본값에 들어간 첫 버전
-JOB_IMAGE=ubuntu:24.04
+JOB_IMAGE="${JOB_IMAGE:-ubuntu:24.04}"   # 호스트 conda env 를 마운트해 쓰므로 호스트와 glibc 가 맞는 이미지로
 PY="$PYENV/bin/python"
 
 log()  { echo -e "\n\033[1;32m==> $*\033[0m"; }
@@ -252,10 +253,10 @@ do_run() {
     [ -n "$GPUMEM_CYCLE" ] && args+=(--gpumem-cycle "$GPUMEM_CYCLE")
     if [ "$PROFILER" = sampling ]; then
         log "프로파일러: gpuperf sampling, 주기 $PERIOD (= -c $PERIOD_NS ns) ← $GPUPERF_DIR"
-        args+=(--profiler sampling --period-ns "$PERIOD_NS" --gpuperf "$GPUPERF_DIR")
+        args+=(--profiler sampling --period-ns "$PERIOD_NS" --gpuperf "$GPUPERF_DIR" --cupti-dir "$CUPTI_DIR")
     elif [ "$PROFILER" = coz ]; then
         log "프로파일러: gpuperf online COZ (virtual speedup, target stream:7) ← $GPUPERF_DIR"
-        args+=(--profiler coz --gpuperf "$GPUPERF_DIR")
+        args+=(--profiler coz --gpuperf "$GPUPERF_DIR" --cupti-dir "$CUPTI_DIR")
     fi
     "$PY" "$K8S_DIR/scenario.py" "${args[@]}"
 }
@@ -274,8 +275,10 @@ period_ns() {
 check_gpuperf() {
     [ -f "$GPUPERF_DIR/lib/libgpuperf.so" ] && [ -x "$GPUPERF_DIR/bin/gpuperf" ] \
         || die "gpu_perf 빌드 산출물 없음: $GPUPERF_DIR/{lib/libgpuperf.so,bin/gpuperf} → make -C $GPUPERF_DIR"
-    [ -f "$PYENV/lib/python3.10/site-packages/nvidia/cuda_cupti/lib/libcupti.so.12" ] \
-        || die "파드에서 쓸 libcupti 없음: $PYENV/.../nvidia/cuda_cupti/lib"
+    # torch 휠이 같이 깐 CUPTI (python 버전과 무관하게 찾는다)
+    CUPTI_DIR=$(ls -d "$PYENV"/lib/python3*/site-packages/nvidia/cuda_cupti/lib 2>/dev/null | head -1)
+    [ -n "$CUPTI_DIR" ] && [ -f "$CUPTI_DIR/libcupti.so.12" ] \
+        || die "파드에서 쓸 libcupti 없음: $PYENV/lib/python3*/site-packages/nvidia/cuda_cupti/lib (pip install nvidia-cuda-cupti-cu12)"
 }
 
 COZ_DIR="${COZ_DIR:-$HOME/.cache/onedgex-coz/coz}"   # plasma-umass/coz — 공식 COZ 뷰어를 그대로 쓴다
