@@ -21,6 +21,7 @@ import argparse
 import bisect
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -756,13 +757,16 @@ def cmd_record(args):
     # tore badly is visible rather than silently believed.
     py_json = os.path.join(outdir, "py_samples.json")
     inner = ["env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir]
-    if getattr(args, "npu", False):
-        # python/npu_site/sitecustomize.py installs the NPU host-call hook and
-        # starts the Furiosa SDK profiler once furiosa-torch registers itself
+    npu = getattr(args, "npu", False) or getattr(args, "npu_trace", False)
+    if npu:
+        # the tracer polls the PE groups' hardware counters (GPUPERF_NPU), and
+        # python/npu_site/sitecustomize.py installs the NPU host-call hook --
+        # plus, for --npu-trace only, the Furiosa SDK profiler
         site = os.path.join(REPO, "python", "npu_site")
         pp = os.environ.get("PYTHONPATH")
-        inner += ["PYTHONPATH=" + site + (":" + pp if pp else ""),
-                  "GPUPERF_NPU_SCOPE=" + (os.environ.get("GPUPERF_NPU_SCOPE") or "full")]
+        inner += ["PYTHONPATH=" + site + (":" + pp if pp else ""), "GPUPERF_NPU=1",
+                  "GPUPERF_NPU_SCOPE=" + ("full" if args.npu_trace else "off"),
+                  f"GPUPERF_NPU_PERIOD_US={args.npu_period}"]
     inner += args.cmdline
     if getattr(args, "with_py", False):
         # py-spy is usually installed into the same env as the interpreter being
@@ -821,7 +825,7 @@ def cmd_record(args):
                       file=sys.stderr)
     except (OSError, ValueError, json.JSONDecodeError):
         pass
-    if getattr(args, "npu", False) and os.path.exists(outdir):
+    if npu and os.path.exists(outdir):
         cmd_npu_import(argparse.Namespace(input=outdir))
     if getattr(args, "with_py", False) and os.path.exists(py_json):
         print(f"[gpuperf] python stacks in {py_json} ({args.py_rate} Hz, py-spy)",
@@ -837,10 +841,11 @@ def cmd_record(args):
 
 # ---------------------------------------------------------------- npu-import
 #
-# `record --npu` leaves two NPU files per process next to the tracer's own:
-# <pid>.npu_calls.jsonl, the Python calls into the RNGD runtime the tracer
-# hooked (span + callchain, CLOCK_REALTIME), and <pid>.npu_trace.json, the
-# Chrome trace the Furiosa SDK profiler wrote. This joins the two into a
+# `record --npu` leaves <pid>.npu_calls.jsonl, the Python calls into the RNGD
+# runtime the tracer hooked (span + callchain, CLOCK_REALTIME), and either
+# <pid>.npu_counters.jsonl (default: the PE groups' hardware counters, one
+# change per finished task) or <pid>.npu_trace.json (--npu-trace: the Furiosa
+# SDK profiler's per-op trace). This joins host and device into a
 # pseudo-process npu<pid> in the tracer's own format, so every command reads
 # NPU work like GPU work. Same algorithm and byte-identical output as
 # src/gpuperf_npu.inc, which has the full rationale.
@@ -894,18 +899,64 @@ def _jsonl(path):
     return out
 
 
-def npu_import_one(indir, pid):
-    src = os.path.join(indir, pid + ".")
-    dst = os.path.join(indir, "npu" + pid + ".")
-    try:
-        with open(src + "npu_trace.json") as f:
-            trace = json.load(f)
-    except (OSError, ValueError):
-        print(f"gpuperf npu-import: {src}npu_trace.json missing or unreadable",
-              file=sys.stderr)
-        return 1
-    evs = trace.get("traceEvents", []) if isinstance(trace, dict) else trace
+def _npu_call_at(calls, t):
+    """The innermost hooked call containing t, or -1."""
+    best = -1
+    for i, c in enumerate(calls):
+        if c[0] > t:
+            break
+        if t <= c[1] and (best < 0 or c[1] - c[0] < calls[best][1] - calls[best][0]):
+            best = i
+    return best
 
+
+def _npu_outermost(calls):
+    out, outer_end = [], -1
+    for i, c in enumerate(calls):
+        if c[0] >= outer_end:
+            out.append(i)
+            outer_end = c[1]
+    return out
+
+
+def _npu_submitters(calls, n_tasks):
+    """Outermost calls of the one method whose count is closest to the task
+    count (ties: more total time, then the lower name id)."""
+    outer = _npu_outermost(calls)
+    per = {}
+    for i in outer:
+        p = per.setdefault(calls[i][3], [0, 0])
+        p[0] += 1
+        p[1] += calls[i][1] - calls[i][0]
+    best, best_diff, best_dur = -1, 0, 0
+    for n, (cnt, dur) in sorted(per.items()):
+        diff = abs(cnt - n_tasks)
+        if best < 0 or diff < best_diff or (diff == best_diff and dur > best_dur):
+            best, best_diff, best_dur = n, diff, dur
+    return [i for i in outer if calls[i][3] == best]
+
+
+def _npu_match_fifo(calls, subs, ops, order):
+    nxt = late = 0
+    for k in order:
+        o = ops[k]
+        sub = -1
+        if nxt < len(subs) and calls[subs[nxt]][0] <= o["b"]:
+            sub = subs[nxt]
+            nxt += 1
+        elif nxt > 0:
+            sub = subs[nxt - 1]
+            late += 1
+        if sub >= 0:
+            o["call"] = sub
+            o["sub"] = calls[sub][0]
+    return late
+
+
+def _npu_ops_from_trace(path, calls):
+    with open(path) as f:
+        trace = json.load(f)
+    evs = trace.get("traceEvents", []) if isinstance(trace, dict) else trace
     ops, task_starts, launches = [], [], []
     for e in evs:
         cat, ph, name = e.get("cat", ""), e.get("ph", ""), e.get("name", "")
@@ -920,20 +971,143 @@ def npu_import_one(indir, pid):
             if b < 0 or en < b:
                 continue
             kind = 0 if "TuExec" in name else 2 if "MemSet" in name else 1
-            ops.append((b, en, chip, pe, name, kind))
+            ops.append({"b": b, "e": en, "chip": chip, "pe": pe, "name": name,
+                        "kind": kind, "call": -1, "sub": -1})
         elif cat == "DeviceRuntime2" and ph == "X" and name == "Stream::launch":
             launches.append((_json_num(a.get("start_ts")), _json_num(a.get("end_ts"))))
-    if not ops:
-        print(f"gpuperf npu-import: no device ops in {src}npu_trace.json "
-              "(the SDK profiler must run with ProfileScope.Full)", file=sys.stderr)
-        return 1
-    ops.sort(key=lambda o: o[0])
+    ops.sort(key=lambda o: o["b"])
     task_starts.sort()
     launches.sort()
+    if launches:
+        subs = [l[0] for l in launches]
+    else:
+        subs = [calls[i][0] for i in _npu_submitters(calls, max(len(task_starts), 1))]
+    op_task, t = [], 0
+    for o in ops:
+        while t + 1 < len(task_starts) and task_starts[t + 1][0] <= o["b"]:
+            t += 1
+        op_task.append(t)
+    n_tasks = max(len(task_starts), 1)
+    task_call, task_sub = [-1] * n_tasks, [-1] * n_tasks
+    nxt = late = 0
+    for t in range(n_tasks):
+        start = task_starts[t][0] if task_starts else (ops[0]["b"] if ops else 0)
+        if nxt < len(subs) and subs[nxt] <= start:
+            task_sub[t] = subs[nxt]
+            nxt += 1
+        elif nxt > 0:  # more tasks than submissions: reuse the last one
+            task_sub[t] = subs[nxt - 1]
+            late += 1
+        if task_sub[t] >= 0:
+            task_call[t] = _npu_call_at(calls, task_sub[t])
+    for o, t in zip(ops, op_task):
+        o["call"], o["sub"] = task_call[t], task_sub[t]
+    return ops, len(task_starts), len(subs), late, bool(launches)
 
+
+def _npu_ops_from_counters(path, calls):
+    rows = _jsonl(path)
+    if not rows:
+        return None
+    rows = [{"t0": r["t0"], "t": r["t"], "chip": r["chip"], "pe": r["pe"],
+             "pe_end": r["pe_end"], "cyc": r["cyc"], "task": r["task"],
+             "hz": r.get("hz", 2000000000), "base": r.get("base", 0) != 0} for r in rows]
+    keys = []
+    for r in rows:
+        k = (r["chip"], r["pe"], r["pe_end"])
+        if k not in keys:
+            keys.append(k)
+    ops = []
+    for chip, pe, pe_end in keys:
+        name = f"pe{pe} task" if pe == pe_end else f"pe{pe}-{pe_end} task"
+        segs, refs, hzs, prev = [], [], [], None
+        for r in rows:
+            if (r["chip"], r["pe"], r["pe_end"]) != (chip, pe, pe_end):
+                continue
+            if (r["base"] or prev is None or r["cyc"] < prev["cyc"]
+                    or r["task"] < prev["task"]):
+                segs.append([])
+                refs.append((r["t"], r["cyc"]))
+                hzs.append(r["hz"] if r["hz"] > 0 else 2000000000)
+                prev = r
+                continue
+            if r["cyc"] == prev["cyc"] and r["task"] == prev["task"]:
+                prev = r
+                continue
+            segs[-1].append((r["t0"], r["t"], r["cyc"] - refs[-1][1], r["task"] - prev["task"]))
+            prev = r
+        for si, ch in enumerate(segs):
+            if not ch:
+                continue
+            t_ref = refs[si][0]
+            nominal = 1e9 / float(hzs[si])  # ns per cycle
+            n = float(len(ch))
+            mx = my = 0.0
+            for t0, t, x, dk in ch:
+                mx += float(x)
+                my += float(t0 + (t - t0) // 2 - t_ref)
+            mx /= n
+            my /= n
+            slope, icpt, fit = nominal, 0.0, False
+            if len(ch) >= 8:
+                sxx = sxy = 0.0
+                for t0, t, x, dk in ch:
+                    dx = float(x) - mx
+                    sxx += dx * dx
+                    sxy += dx * (float(t0 + (t - t0) // 2 - t_ref) - my)
+                if sxx > 0:
+                    s = sxy / sxx
+                    if abs(s / nominal - 1.0) <= 0.01:
+                        slope, icpt, fit = s, my - s * mx, True
+            if not fit:
+                acc = 0.0
+                for t0, t, x, dk in ch:
+                    acc += float(t0 + (t - t0) // 2 - t_ref) - slope * float(x)
+                icpt = acc / n
+            for t0, t, x, dk in ch:
+                end = t_ref + math.floor(icpt + slope * float(x) + 0.5)
+                busy = math.floor(float(dk) * slope + 0.5)
+                ops.append({"b": end - busy, "e": end, "chip": chip, "pe": pe, "name": name,
+                            "kind": 0, "call": -1, "sub": -1})
+    ops.sort(key=lambda o: o["b"])
+    subs = _npu_submitters(calls, len(ops))
+    late = _npu_match_fifo(calls, subs, ops, list(range(len(ops))))
+    return ops, len(keys), len(subs), late
+
+
+def npu_import_one(indir, pid):
+    src = os.path.join(indir, pid + ".")
+    dst = os.path.join(indir, "npu" + pid + ".")
     calls = [(v["b"], v["e"], v["tid"], v["n"], v["st"])
              for v in _jsonl(src + "npu_calls.jsonl")]
     calls.sort(key=lambda c: (c[0], -c[1]))  # outer before inner at the same start
+
+    trace = os.path.exists(src + "npu_trace.json")
+    groups = late = 0
+    from_launch = False
+    if trace:
+        try:
+            ops, tasks, subs, late, from_launch = _npu_ops_from_trace(
+                src + "npu_trace.json", calls)
+        except (OSError, ValueError):
+            print(f"gpuperf npu-import: {src}npu_trace.json unreadable", file=sys.stderr)
+            return 1
+    else:
+        got = _npu_ops_from_counters(src + "npu_counters.jsonl", calls)
+        if got is None:
+            print(f"gpuperf npu-import: no NPU device data for pid {pid}", file=sys.stderr)
+            return 1
+        ops, groups, subs, late = got
+        tasks = len(ops)
+    if not ops:
+        if trace:
+            print(f"gpuperf npu-import: no device ops in {src}npu_trace.json "
+                  "(the SDK profiler must run with ProfileScope.Full)", file=sys.stderr)
+        else:
+            print(f"gpuperf npu-import: no NPU task finished in {src}npu_counters.jsonl",
+                  file=sys.stderr)
+        return 1
+
     names = [v.get("name", "") for v in _jsonl(src + "names.jsonl")]
     try:
         with open(src + "stacks.jsonl") as f:
@@ -950,43 +1124,6 @@ def npu_import_one(indir, pid):
     if len(p) == 2 and p[0] > 0:
         rt2cupti = p[0] - p[1]
 
-    if launches:
-        subs = [l[0] for l in launches]
-    else:
-        subs, outer_end = [], -1
-        for c in calls:
-            if c[0] >= outer_end:
-                subs.append(c[0])
-                outer_end = c[1]
-
-    def call_at(t):
-        best = -1
-        for i, c in enumerate(calls):
-            if c[0] > t:
-                break
-            if t <= c[1] and (best < 0 or c[1] - c[0] < calls[best][1] - calls[best][0]):
-                best = i
-        return best
-
-    op_task, t = [], 0
-    for o in ops:
-        while t + 1 < len(task_starts) and task_starts[t + 1][0] <= o[0]:
-            t += 1
-        op_task.append(t)
-    n_tasks = max(len(task_starts), 1)
-    task_call, task_sub = [-1] * n_tasks, [-1] * n_tasks
-    nxt = late = 0
-    for t in range(n_tasks):
-        start = task_starts[t][0] if task_starts else ops[0][0]
-        if nxt < len(subs) and subs[nxt] <= start:
-            task_sub[t] = subs[nxt]
-            nxt += 1
-        elif nxt > 0:
-            task_sub[t] = subs[nxt - 1]
-            late += 1
-        if task_sub[t] >= 0:
-            task_call[t] = call_at(task_sub[t])
-
     stack_map, name_map, op_name_ids, out_names = {}, {}, {}, []
 
     def name_id(n):
@@ -999,17 +1136,16 @@ def npu_import_one(indir, pid):
     with open(dst + "records.jsonl", "w") as fr, \
             open(dst + "corr2stack.txt", "w") as fc, \
             open(dst + "stacks.jsonl", "w") as fs:
-        for i, (b, en, chip, pe, name, kind) in enumerate(ops):
-            if name not in op_name_ids:
-                op_name_ids[name] = name_id(name)
-            nid = op_name_ids[name]
+        for i, o in enumerate(ops):
+            if o["name"] not in op_name_ids:
+                op_name_ids[o["name"]] = name_id(o["name"])
+            nid = op_name_ids[o["name"]]
             corr = i + 1
-            fr.write(f'{{"c":{corr},"k":{kind},"n":{nid},"d":{NPU_DEVICE_BASE + chip},'
-                     f'"s":{pe},"b":{b + rt2cupti},"e":{en + rt2cupti},"z":0}}\n')
-            ci = task_call[op_task[i]]
-            if ci < 0:
+            fr.write(f'{{"c":{corr},"k":{o["kind"]},"n":{nid},"d":{NPU_DEVICE_BASE + o["chip"]},'
+                     f'"s":{o["pe"]},"b":{o["b"] + rt2cupti},"e":{o["e"] + rt2cupti},"z":0}}\n')
+            if o["call"] < 0:
                 continue
-            c = calls[ci]
+            c = calls[o["call"]]
             if c[4] < 0 or c[4] >= len(stack_lines):
                 continue
             if c[4] not in stack_map:
@@ -1020,8 +1156,7 @@ def npu_import_one(indir, pid):
                 fs.write(f'{{"id":{sid},' + ('"frames":[]}' if k < 0 else line[k:]) + "\n")
             if c[3] not in name_map:
                 name_map[c[3]] = name_id(names[c[3]] if 0 <= c[3] < len(names) else "?")
-            fc.write(f"{corr} {stack_map[c[4]]} {name_map[c[3]]} "
-                     f"{task_sub[op_task[i]] + rt2cupti}\n")
+            fc.write(f"{corr} {stack_map[c[4]]} {name_map[c[3]]} {o['sub'] + rt2cupti}\n")
             linked += 1
     with open(dst + "names.jsonl", "w") as f:
         for i, n in enumerate(out_names):
@@ -1029,32 +1164,43 @@ def npu_import_one(indir, pid):
     with open(dst + "meta.json", "w") as f:
         f.write(f'{{"pid":{int(meta.get("pid") or 0)},'
                 f'"exe":"{json_escape(meta.get("exe") or "")}","npu":true,'
+                f'"source":"{"trace" if trace else "counters"}",'
                 f'"records":{len(ops)},"stacks":{len(stack_map)},'
-                f'"tasks":{len(task_starts)},"submissions":{len(subs)}')
+                f'"tasks":{tasks},"submissions":{subs}')
         clk = meta.get("clk") or []
         if len(clk) == 2 and len(clk[0]) == 2 and len(clk[1]) == 2:
             f.write(f',"clk":[[{clk[0][0]},{clk[0][1]}],[{clk[1][0]},{clk[1][1]}]]')
         f.write("}\n")
-    print(f"[gpuperf] npu{pid}: {len(ops)} device ops in {len(task_starts)} tasks, "
-          f"{len(subs)} submissions "
-          f"({'outermost hooked calls' if not launches else 'runtime Stream::launch'}), "
-          f"{linked} ops linked to a launch site"
-          + (f" — {late} tasks had no submission of their own" if late else ""),
-          file=sys.stderr)
+    if trace:
+        print(f"[gpuperf] npu{pid}: {len(ops)} device ops in {tasks} tasks, "
+              f"{subs} submissions "
+              f"({'runtime Stream::launch' if from_launch else 'outermost hooked calls'}), "
+              f"{linked} ops linked to a launch site"
+              + (f" — {late} tasks had no submission of their own" if late else ""),
+              file=sys.stderr)
+    else:
+        print(f"[gpuperf] npu{pid}: {tasks} tasks from PE counters "
+              f"({groups} PE group{'' if groups == 1 else 's'}), {subs} submissions, "
+              f"{linked} linked to a launch site"
+              + (f" — {late} tasks had no submission of their own" if late else ""),
+              file=sys.stderr)
     return 0
 
 
 def cmd_npu_import(args):
     indir = resolve_input(args.input)
     imported = failed = 0
-    for path in sorted(glob.glob(os.path.join(indir, "*.npu_trace.json"))):
-        pid = os.path.basename(path).split(".")[0]
+    pids = set()
+    for suffix in ("*.npu_trace.json", "*.npu_counters.jsonl"):
+        for path in glob.glob(os.path.join(indir, suffix)):
+            pids.add(os.path.basename(path).split(".")[0])
+    for pid in sorted(pids):
         if npu_import_one(indir, pid) == 0:
             imported += 1
         else:
             failed += 1
     if not imported and not failed:
-        print(f"gpuperf npu-import: no *.npu_trace.json in '{indir}' "
+        print(f"gpuperf npu-import: no NPU data in '{indir}' "
               "(record with `gpuperf record --npu -- <cmd>`)", file=sys.stderr)
     return 0 if imported else 1
 
@@ -2506,8 +2652,14 @@ def main():
     pr.add_argument("--call-graph", default="fp",
                     help="perf callchain mode: fp|dwarf|lbr (default fp)")
     pr.add_argument("--npu", action="store_true",
-                    help="also trace the FuriosaAI RNGD NPU (host calls + SDK device "
-                         "profiler), imported as NPU records after the run")
+                    help="also profile the FuriosaAI RNGD NPU: per-task device time from "
+                         "the PE hardware counters, launch sites from the host calls; "
+                         "imported as NPU records after the run")
+    pr.add_argument("--npu-period", type=lambda v: max(10, int(v)), default=100,
+                    metavar="US", help="PE counter poll period (default 100)")
+    pr.add_argument("--npu-trace", action="store_true",
+                    help="per-op device timeline from the Furiosa SDK profiler instead "
+                         "(+18%% on resnet18)")
     pr.add_argument("cmdline", nargs=argparse.REMAINDER)
     pr.set_defaults(func=cmd_record)
 

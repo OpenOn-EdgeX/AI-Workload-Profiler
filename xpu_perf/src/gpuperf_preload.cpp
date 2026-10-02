@@ -12,7 +12,9 @@
 #include <cupti_pcsampling.h>
 
 #include <cxxabi.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <execinfo.h>
 #include <time.h>
 #include <unistd.h>
@@ -96,6 +98,16 @@ struct NpuCall {
   uint32_t tid, nameId, stackId;
 };
 
+// One change of a PE group's hardware counters (see the NPU counter poller).
+// t0 is the last poll that still saw the old value, t the poll that saw the
+// new one, both CLOCK_REALTIME -- the change happened in between.
+struct NpuCounter {
+  uint64_t t0, t;
+  uint32_t chip, pe, peEnd;
+  uint64_t cyc, task, hz;
+  bool base;  // the first read of a group: a starting value, not a change
+};
+
 // All mutable state lives on the heap and is intentionally leaked: dump() runs
 // from an exit handler, and C++ static-destruction order would otherwise free
 // these containers before (or while) we read them.
@@ -114,6 +126,7 @@ struct State {
   std::vector<GpuRecord> records;
   std::vector<std::pair<uint64_t, std::string>> marks;  // (CUPTI ts, name) from gpuperf_mark()
   std::vector<NpuCall> npuCalls;
+  std::vector<NpuCounter> npuCounters;
   uint64_t dropped = 0;
   uint64_t cbSeen = 0;   // launch-ish API callbacks handled
   // How much of each (append-only) vector has already been written. A server
@@ -121,7 +134,7 @@ struct State {
   // and, at a few hundred MB, steals enough CPU to visibly slow the workload
   // being measured. Only the new tail is appended.
   size_t dRecords = 0, dStacks = 0, dNames = 0, dCorr = 0, dMarks = 0, dLaunches = 0;
-  size_t dNpuCalls = 0;
+  size_t dNpuCalls = 0, dNpuCounters = 0;
   bool dumpedOnce = false;
 };
 State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
@@ -326,7 +339,7 @@ struct CFunc {
 };
 
 struct Pending {
-  PyObject* fn;
+  const void* fn;
   uint64_t b;
   uint32_t nameId, stackId;
 };
@@ -423,6 +436,45 @@ uint32_t internStack(void** frames, int n, std::vector<PythonFrame>&& py) {
   return id;
 }
 
+// Opens a call: its start and the callchain at it. `skipPy` innermost Python
+// frames are dropped (a wrapper's own frame). Needs the GIL.
+void callBegin(const void* key, uint32_t nameId, int skipPy) {
+  const uint64_t b = realtimeNs();
+  void* frames[kMaxFrames];
+  int n = backtrace(frames, kMaxFrames);
+  // Below the evaluator that made the call sit this hook and the glue that
+  // reached it (CPython's call_trace, or ctypes); start at the evaluator, so
+  // the stack ends where a CUDA launch stack ends -- at the caller.
+  int start = 0;
+  for (int i = 0; i < n; i++) {
+    Dl_info info;
+    if (dladdr(reinterpret_cast<char*>(frames[i]) - 1, &info) && info.dli_sname &&
+        strcmp(info.dli_sname, "_PyEval_EvalFrameDefault") == 0) {
+      start = i;
+      break;
+    }
+  }
+  std::vector<PythonFrame> py = capturePythonFrames();  // innermost first
+  if (skipPy > 0) py.erase(py.begin(), py.begin() + std::min<size_t>(py.size(), skipPy));
+  uint32_t stackId;
+  {
+    std::lock_guard<std::mutex> lk(g_state->mu);
+    stackId = internStack(frames + start, n > start ? n - start : 0, std::move(py));
+  }
+  t_pending.push_back({key, b, nameId, stackId});
+}
+
+// Closes the innermost open call if it is `key`'s.
+void callEnd(const void* key) {
+  if (t_pending.empty() || t_pending.back().fn != key) return;
+  Pending p = t_pending.back();
+  t_pending.pop_back();
+  const uint64_t e = realtimeNs();
+  const uint32_t tid = static_cast<uint32_t>(syscall(SYS_gettid));
+  std::lock_guard<std::mutex> lk(g_state->mu);
+  g_state->npuCalls.push_back({p.b, e, tid, p.nameId, p.stackId});
+}
+
 int profileHook(PyObject*, PyFrameObject*, int what, PyObject* arg) {
   static void* cfuncType = dlsym(RTLD_DEFAULT, "PyCFunction_Type");
   static void* cmethodType = dlsym(RTLD_DEFAULT, "PyCMethod_Type");
@@ -432,38 +484,145 @@ int profileHook(PyObject*, PyFrameObject*, int what, PyObject* arg) {
     if (f->type != cfuncType && f->type != cmethodType) return 0;
     const int64_t nameId = decide(f);
     if (nameId < 0) return 0;
-    const uint64_t b = realtimeNs();
-    void* frames[kMaxFrames];
-    int n = backtrace(frames, kMaxFrames);
-    // Below the evaluator that made the call sit this hook and CPython's
-    // tracing glue (call_trace, trace_call_function); start at the evaluator,
-    // so the stack ends where a CUDA launch stack ends -- at the caller.
-    int start = 0;
-    for (int i = 0; i < n; i++) {
-      Dl_info info;
-      if (dladdr(reinterpret_cast<char*>(frames[i]) - 1, &info) && info.dli_sname &&
-          strcmp(info.dli_sname, "_PyEval_EvalFrameDefault") == 0) {
-        start = i;
-        break;
-      }
-    }
-    std::vector<PythonFrame> py = capturePythonFrames();  // GIL is held in a profile hook
-    uint32_t stackId;
-    {
-      std::lock_guard<std::mutex> lk(g_state->mu);
-      stackId = internStack(frames + start, n > start ? n - start : 0, std::move(py));
-    }
-    t_pending.push_back({arg, b, static_cast<uint32_t>(nameId), stackId});
+    callBegin(arg, static_cast<uint32_t>(nameId), 0);  // GIL is held in a profile hook
   } else if (what == kCReturn || what == kCException) {
-    if (t_pending.empty() || t_pending.back().fn != arg) return 0;
-    Pending p = t_pending.back();
-    t_pending.pop_back();
-    const uint64_t e = realtimeNs();
-    const uint32_t tid = static_cast<uint32_t>(syscall(SYS_gettid));
-    std::lock_guard<std::mutex> lk(g_state->mu);
-    g_state->npuCalls.push_back({p.b, e, tid, p.nameId, p.stackId});
+    callEnd(arg);
   }
   return 0;
+}
+
+// ---- NPU hardware counters ------------------------------------------------
+// Each RNGD PE keeps two counters in sysfs, rngd_mgmt/rngd!npu<c>pe<p>/metrics:
+// CycleCount (device clock, 2 GHz) and TaskCycleCount (cycles spent executing
+// tasks). Both are refreshed when a task finishes, not on a timer, so watching
+// them for changes yields every task's execution time and its end on the
+// device clock -- the per-task timeline without the SDK profiler's tracing.
+// A read is one pread of a sysfs file (~1 us); the poller runs on its own
+// thread and never touches the application's threads or the GIL.
+//
+// Which PEs to watch: the ones this process opened. The runtime holds
+// /dev/rngd/npu<c>pe<a>[-<b>] open for each device it uses, so /proc/self/fd
+// says exactly which PE groups are ours; a fused group's PEs report identical
+// counters, so the first PE stands for the group.
+//
+// GPUPERF_NPU=1 turns it on (record --npu); GPUPERF_NPU_PERIOD_US sets the
+// poll period (default 100). Two tasks that finish within one period merge
+// into one change.
+struct PeGroup {
+  uint32_t chip, pe, peEnd;
+  int fd;
+  uint64_t hz;
+  uint64_t cyc = 0, task = 0, lastPoll = 0;
+  bool primed = false;
+};
+
+// rngd!npu<c>mgmt/npu_clocks: one frequency (Hz) per PE
+uint64_t peClockHz(uint32_t chip, uint32_t pe) {
+  char path[128];
+  snprintf(path, sizeof path, "/sys/class/rngd_mgmt/rngd!npu%umgmt/npu_clocks", chip);
+  FILE* f = fopen(path, "r");
+  uint64_t hz = 0, v;
+  for (uint32_t i = 0; f && fscanf(f, "%" SCNu64, &v) == 1; i++)
+    if (i == pe) hz = v;
+  if (f) fclose(f);
+  return hz ? hz : 2000000000ULL;
+}
+
+// "CycleCount: 0x14ef1d00a\nTaskCycleCount: 0x148215c8f\n"
+bool readMetrics(int fd, uint64_t* cyc, uint64_t* task) {
+  char buf[256];
+  ssize_t n = pread(fd, buf, sizeof buf - 1, 0);
+  if (n <= 0) return false;
+  buf[n] = 0;
+  bool gotCyc = false, gotTask = false;
+  for (char* line = buf; line && *line;) {
+    char* nl = strchr(line, '\n');
+    if (nl) *nl = 0;
+    if (char* colon = strchr(line, ':')) {
+      *colon = 0;
+      const uint64_t v = strtoull(colon + 1, nullptr, 16);
+      if (strcmp(line, "CycleCount") == 0) { *cyc = v; gotCyc = true; }
+      else if (strcmp(line, "TaskCycleCount") == 0) { *task = v; gotTask = true; }
+    }
+    line = nl ? nl + 1 : nullptr;
+  }
+  return gotCyc && gotTask;
+}
+
+// PE groups whose device files this process holds, e.g. npu0pe0-3 -> {0,0,3}
+void scanPeGroups(std::vector<PeGroup>& groups) {
+  DIR* d = opendir("/proc/self/fd");
+  if (d == nullptr) return;
+  while (struct dirent* e = readdir(d)) {
+    char link[300], target[256];
+    snprintf(link, sizeof link, "/proc/self/fd/%s", e->d_name);
+    ssize_t n = readlink(link, target, sizeof target - 1);
+    if (n <= 0) continue;
+    target[n] = 0;
+    unsigned chip, a, b;
+    int used = 0;
+    if (sscanf(target, "/dev/rngd/npu%upe%u%n", &chip, &a, &used) != 2) continue;
+    b = a;
+    if (target[used] == '-') {
+      if (sscanf(target + used, "-%u", &b) != 1) continue;
+    } else if (target[used] != 0) {
+      continue;  // npu0pe0_something: not a PE device
+    }
+    bool known = false;
+    for (const PeGroup& g : groups)
+      if (g.chip == chip && g.pe == a && g.peEnd == b) known = true;
+    if (known) continue;
+    char path[128];
+    snprintf(path, sizeof path, "/sys/class/rngd_mgmt/rngd!npu%upe%u/metrics", chip, a);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+    groups.push_back({chip, a, b, fd, peClockHz(chip, a)});
+  }
+  closedir(d);
+}
+
+void startNpuPoller() {
+  const char* on = getenv("GPUPERF_NPU");
+  if (on == nullptr || *on == 0 || *on == '0') return;
+  const char* pe = getenv("GPUPERF_NPU_PERIOD_US");
+  const long periodUs = pe && *pe ? std::max(10L, atol(pe)) : 100;
+  std::thread([periodUs] {
+    std::vector<PeGroup> groups;
+    uint64_t nextScan = 0;
+    for (;;) {
+      const uint64_t now = npu::realtimeNs();
+      if (now >= nextScan) {  // fast at first: the device opens during startup
+        scanPeGroups(groups);
+        nextScan = now + (groups.empty() ? 20000000ULL : 500000000ULL);
+      }
+      for (PeGroup& g : groups) {
+        uint64_t cyc, task;
+        if (!readMetrics(g.fd, &cyc, &task)) continue;
+        const uint64_t t = npu::realtimeNs();
+        if (!g.primed) {
+          g.cyc = cyc; g.task = task; g.primed = true; g.lastPoll = t;
+          std::lock_guard<std::mutex> lk(g_state->mu);
+          g_state->npuCounters.push_back({t, t, g.chip, g.pe, g.peEnd, cyc, task, g.hz, true});
+          continue;
+        }
+        if (cyc != g.cyc || task != g.task) {
+          // the two counters are not updated atomically: a read can land
+          // between them, so a change in only one is re-read once
+          if (cyc == g.cyc || task == g.task) {
+            uint64_t c2, t2;
+            if (readMetrics(g.fd, &c2, &t2)) { cyc = c2; task = t2; }
+          }
+          std::lock_guard<std::mutex> lk(g_state->mu);
+          g_state->npuCounters.push_back({g.lastPoll, t, g.chip, g.pe, g.peEnd, cyc, task, g.hz,
+                                          false});
+          g.cyc = cyc;
+          g.task = task;
+        }
+        g.lastPoll = t;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(periodUs));
+    }
+  }).detach();
 }
 
 }  // namespace npu
@@ -804,6 +963,23 @@ void dump(bool quiet = false) {
                 c.b, c.e, c.tid, c.nameId, c.stackId);
       }
       s.dNpuCalls = s.npuCalls.size();
+      fclose(f);
+    }
+  }
+
+  // npu_counters.jsonl — PE group counter changes (realtime ns, device cycles)
+  if (!s.npuCounters.empty() || s.dNpuCounters) {
+    const std::string path = prefix + "npu_counters.jsonl";
+    FILE* f = fopen(path.c_str(), s.dNpuCounters ? "a" : "w");
+    if (f) {
+      for (size_t i = s.dNpuCounters; i < s.npuCounters.size(); i++) {
+        const auto& c = s.npuCounters[i];
+        fprintf(f, "{\"t0\":%" PRIu64 ",\"t\":%" PRIu64 ",\"chip\":%u,\"pe\":%u,"
+                   "\"pe_end\":%u,\"cyc\":%" PRIu64 ",\"task\":%" PRIu64 ",\"hz\":%" PRIu64
+                   ",\"base\":%d}\n",
+                c.t0, c.t, c.chip, c.pe, c.peEnd, c.cyc, c.task, c.hz, c.base ? 1 : 0);
+      }
+      s.dNpuCounters = s.npuCounters.size();
       fclose(f);
     }
   }
@@ -1203,6 +1379,7 @@ __attribute__((constructor)) void gpuperfInit() {
     cuptiGetResultString(r, &es);
     fprintf(stderr, "[gpuperf] cuptiSubscribe failed: %s (another profiler active?) — "
                     "GPU tracing off, NPU/marks still recorded\n", es ? es : "?");
+    npu::startNpuPoller();
     atexit(dump_atexit);
     return;
   }
@@ -1249,6 +1426,7 @@ __attribute__((constructor)) void gpuperfInit() {
   atexit(atExitHandler);
   startDutyCycler();
   startLiveFlusher();
+  npu::startNpuPoller();
   fprintf(stderr, "[gpuperf] tracing enabled (pid %d)\n", getpid());
 }
 
@@ -1263,6 +1441,26 @@ extern "C" int gpuperf_npu_install() {
   if (setProfile == nullptr || g_state == nullptr) return -1;
   setProfile(npu::profileHook, nullptr);
   return 0;
+}
+
+// Explicit NPU calls, for wrappers around a framework's submit path (what
+// python/npu_site/sitecustomize.py does for furiosa-torch by default): far
+// cheaper than the profile hook, which makes CPython take its slow path on
+// every call in the process. Calls nest per thread; call with the GIL held
+// (ctypes.PyDLL). skip_py drops the caller's own innermost Python frames.
+extern "C" void gpuperf_npu_begin(const char* name, int skip_py) {
+  if (g_state == nullptr || name == nullptr) return;
+  uint32_t id;
+  {
+    std::lock_guard<std::mutex> lk(g_state->mu);
+    id = internName(name);
+  }
+  npu::callBegin(reinterpret_cast<const void*>(&npu::t_pending), id, skip_py);
+}
+
+extern "C" void gpuperf_npu_end() {
+  if (g_state == nullptr) return;
+  npu::callEnd(reinterpret_cast<const void*>(&npu::t_pending));
 }
 
 // Marker API: timestamped named event on the CUPTI clock, dumped to

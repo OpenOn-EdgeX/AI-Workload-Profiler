@@ -50,7 +50,8 @@ struct Args {
   double speedup = 20;
   long top = 50, kernels = 0;
   bool sortGpu = false;
-  bool withPerf = false, withPy = false, npu = false;
+  bool withPerf = false, withPy = false, npu = false, npuTrace = false;
+  long npuPeriodUs = 100;
   int64_t perfPeriod = 1000000, pyRate = 1000;
   std::string callGraph = "fp";
   int port = 8123;
@@ -299,7 +300,7 @@ static void usage() {
     "  requests    per-request GPU time table from req:* marks\n"
     "  whatif      COZ-style virtual-speedup what-if analysis\n"
     "  coz         report online COZ experiment results\n"
-    "  npu-import  turn record --npu's Furiosa trace into NPU records\n\n"
+    "  npu-import  turn record --npu's NPU data into NPU records\n\n"
     "record:\n"
     "  -o DIR              output trace directory (default outputs/gperf.data)\n"
     "  --with-perf         also sample CPU time with `perf record`\n"
@@ -307,8 +308,12 @@ static void usage() {
     "  --with-py           also sample Python stacks with py-spy\n"
     "  --py-rate HZ        py-spy samples per second (default 1000)\n"
     "  --call-graph MODE   perf callchain mode: fp|dwarf|lbr (default fp)\n"
-    "  --npu               also trace the FuriosaAI RNGD NPU (host calls + SDK device\n"
-    "                      profiler), imported as NPU records after the run\n"
+    "  --npu               also profile the FuriosaAI RNGD NPU: per-task device time\n"
+    "                      from the PE hardware counters, launch sites from the host\n"
+    "                      calls; imported as NPU records after the run\n"
+    "  --npu-period US     PE counter poll period (default 100)\n"
+    "  --npu-trace         per-op device timeline from the Furiosa SDK profiler\n"
+    "                      instead (+18%% on resnet18)\n"
     "  -- <cmd> [args...]  the program to trace\n\n"
     "analysis (all commands):\n"
     "  -i, --input DIR     trace directory (default outputs/gperf.data)\n"
@@ -357,6 +362,8 @@ static int dispatch(int argc, char** argv) {
     else if (o == "--with-perf") a.withPerf = true;
     else if (o == "--with-py") a.withPy = true;
     else if (o == "--npu") a.npu = true;
+    else if (o == "--npu-trace") a.npuTrace = true;
+    else if (o == "--npu-period") a.npuPeriodUs = std::max(10L, strtol(next().c_str(), nullptr, 10));
     else if (o == "--perf-period") a.perfPeriod = strtoll(next().c_str(), nullptr, 10);
     else if (o == "--py-rate") a.pyRate = strtoll(next().c_str(), nullptr, 10);
     else if (o == "--call-graph") a.callGraph = next();

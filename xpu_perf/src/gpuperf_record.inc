@@ -162,14 +162,16 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   std::string pyJson = outdir + "/py_samples.json";
   std::vector<std::string> inner{"env", "LD_PRELOAD=" + preload,
                                  "GPUPERF_OUT=" + outdir};
-  if (a.npu) {
-    // python/npu_site/sitecustomize.py installs the NPU host-call hook and
-    // starts the Furiosa SDK profiler once the program imports furiosa.torch
+  if (a.npu || a.npuTrace) {
+    // the tracer polls the PE groups' hardware counters (GPUPERF_NPU), and
+    // python/npu_site/sitecustomize.py installs the NPU host-call hook --
+    // plus, for --npu-trace only, the Furiosa SDK profiler
     std::string site = gRepo + "/python/npu_site";
     const char* pp = getenv("PYTHONPATH");
     inner.push_back("PYTHONPATH=" + site + (pp && *pp ? std::string(":") + pp : ""));
-    const char* scope = getenv("GPUPERF_NPU_SCOPE");
-    inner.push_back(std::string("GPUPERF_NPU_SCOPE=") + (scope && *scope ? scope : "full"));
+    inner.push_back("GPUPERF_NPU=1");
+    inner.push_back(std::string("GPUPERF_NPU_SCOPE=") + (a.npuTrace ? "full" : "off"));
+    inner.push_back("GPUPERF_NPU_PERIOD_US=" + std::to_string(a.npuPeriodUs));
   }
   inner.insert(inner.end(), cmdline.begin(), cmdline.end());
 
@@ -247,7 +249,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
       }
     }
   }
-  if (a.npu && exists(outdir)) {
+  if ((a.npu || a.npuTrace) && exists(outdir)) {
     Args imp;
     imp.input = outdir;
     cmdNpuImport(imp);

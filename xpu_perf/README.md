@@ -187,7 +187,7 @@ gpuperf whatif --target gpu:1          # GPU 단위
 
 ## CPU+GPU+NPU 통합 (`record --npu`)
 
-FuriosaAI RNGD NPU(furiosa-torch SDK 2026.3.0)의 디바이스 op 을 GPU 레코드와 같은
+FuriosaAI RNGD NPU(furiosa-torch SDK 2026.3.0)의 디바이스 작업을 GPU 레코드와 같은
 형식으로 넣는다. 한 프로세스가 GPU 와 NPU 를 같이 쓰면 한 트레이스·한 뷰에 둘 다
 나오고, `--with-perf` 를 붙이면 CPU 샘플까지 합쳐진다.
 
@@ -197,45 +197,82 @@ gpuperf report -i outputs/npu_mix
 ```
 
 ```
-# gpuperf report — 6624 GPU + 20604 NPU records, 540 unique launch stacks, 1 process(es)
-# GPU 0: busy 31.32 ms / window 520.67 ms (6.0% util)
-# NPU 0: busy 81.87 ms / window 513.18 ms (16.0% util)
+# gpuperf report — 6624 GPU + 51 NPU records, 532 unique launch stacks, 1 process(es)
+# GPU 0: busy 31.00 ms / window 508.32 ms (6.1% util)
+# NPU 0: busy 81.72 ms / window 502.21 ms (16.3% util)
 
-main (npu_mix.py:64) → _call_impl → forward (runnable.py:167) → Runnable.execute → [NPU] Renegade::TuExec
+main (npu_mix.py:64) → _call_impl → Runnable.forward → [NPU] pe0-3 task
 main (npu_mix.py:53) → ... → at::native::copy_kernel_cuda → cuMemcpyHtoDAsync_v2 → [GPU] Memcpy HtoD
 ```
 
-- **호스트**: RNGD 런타임은 io_uring SQPOLL 로 제출하고(제출마다의 syscall 없음) Rust
-  진입점은 export 되지 않아, 훅할 수 있는 곳은 Python 경계뿐이다.
-  `python/npu_site/sitecustomize.py` 가 `PYTHONPATH` 맨 앞에 들어가 tracer 의 C 프로파일 훅
-  (`gpuperf_npu_install` → `PyEval_SetProfile`)을 모든 Python 스레드에 설치한다. furiosa
-  모듈의 내장 메서드(`Runnable.execute` 등) 호출마다 구간과 콜체인을 `<pid>.npu_calls.jsonl` 에 남긴다
-- **디바이스**: SDK 프로파일러(`ProfileScope.Full`)를 furiosa-torch 가 torch 백엔드를 등록한
-  직후 시작해 종료 시 `<pid>.npu_trace.json` 으로 받는다 (더 일찍 시작하면 런타임의 전역
-  tracing 구독자와 충돌해 패닉)
+### 디바이스 쪽: PE 하드웨어 카운터 샘플링 (기본)
+
+RNGD 의 PE 마다 sysfs `rngd_mgmt/rngd!npu<c>pe<p>/metrics` 에 카운터 두 개가 있다 —
+`CycleCount`(디바이스 클록, 2 GHz) 와 `TaskCycleCount`(task 를 실행한 사이클). furiosa-smi 의
+`device_performance_counter()` 가 읽는 것도 이것이다 (라이브러리 경유 1회 1.07 ms 는 대부분
+`/dev/rngd` 탐색 비용이고, 파일 직접 pread 는 0.9 µs).
+
+이 카운터는 타이머가 아니라 **task 가 끝날 때 갱신**된다 (forward 사이에 5 ms 를 쉬게 하면
+갱신 간격도 1.64 → 7.4 ms 로 늘고 Δtask 는 1.60 ms 그대로). 그래서 변화를 지켜보는 것만으로
+task 마다 [시작, 끝] 이 나온다: 끝 = 갱신 시점의 `CycleCount`, 시작 = 끝 − Δ`TaskCycleCount`.
+
+- tracer 의 폴러 스레드가 이 프로세스가 연 PE 그룹(`/proc/self/fd` 의 `/dev/rngd/npu0pe0-3`)의
+  `metrics` 를 `--npu-period`(기본 100 µs) 마다 읽어 변화만 `<pid>.npu_counters.jsonl` 에 남긴다.
+  fusion 된 그룹은 PE 들이 같은 값을 내므로 첫 PE 만 읽는다
+- 두 카운터는 원자적으로 갱신되지 않아 한쪽만 바뀐 읽기는 한 번 다시 읽는다
+- 디바이스 시각 = `CycleCount` 를 변화를 사이에 둔 두 폴링 시각의 중점에 최소제곱으로 맞춘 값
+- 한 폴링 주기 안에 끝난 task 두 개는 하나로 합쳐진다. op 단위(TuExec/DMA) 구분은 없다
+
+SDK 트레이스와 같은 실행에서 대조 (`--npu-trace` 는 카운터도 같이 남긴다, resnet18 101 task):
+task 101/101 매칭, 시작 차 중앙값 12 µs·끝 8.5 µs, task 길이 1612 vs 1609 µs (0.2%).
+
+op 단위가 필요하면 `--npu-trace`: SDK 프로파일러(`ProfileScope.Full`)를 furiosa-torch 가 torch
+백엔드를 등록한 직후 시작해 `<pid>.npu_trace.json` 으로 받는다 (더 일찍 시작하면 런타임의 전역
+tracing 구독자와 충돌해 패닉). 태그 `[N-k]` TuExec / `[N-io]` DMA·ParallelCopy·StoTrf·MemSet.
+트레이스가 있으면 npu-import 는 카운터 대신 트레이스를 쓴다.
+
+### 호스트 쪽: launch 지점
+
+RNGD 런타임은 io_uring SQPOLL 로 제출하고(제출마다의 syscall 없음) Rust 진입점은 export
+되지 않아, 훅할 수 있는 곳은 Python 경계뿐이다. `python/npu_site/sitecustomize.py` 가
+`PYTHONPATH` 맨 앞에 들어가 둘 중 하나를 건다 (`GPUPERF_NPU_HOOK`):
+
+- `wrap` (기본): furiosa-torch 의 제출 경로 `Runnable.forward`·`TpModule.forward` 를 감싸
+  tracer 의 `gpuperf_npu_begin/end` 를 부른다. 제출당 수 µs, 그 밖에는 0
+- `profile`: C 프로파일 훅(`PyEval_SetProfile`)으로 furiosa 내장 메서드 호출을 전부 잡는다.
+  프레임워크를 몰라도 되지만 CPython 이 프로세스의 모든 호출을 느린 경로로 돌린다
+  (GPU+NPU resnet18 루프 +5%). furiosa-torch 가 아닌 경로용
+
+task 와 제출은 시간으로 짝짓는다 — 디바이스 쪽에 호스트 연결 정보가 없다:
+카운터는 호출 수가 task 수에 가장 가까운 메서드의 바깥쪽 호출들과 FIFO
+(호스트가 앞서 달려 resnet18 은 첫 task 가 끝나기 전에 execute 가 ~15 개 쌓이므로 "직전 호출"
+규칙은 한 칸씩 밀린다), 트레이스는 런타임의 `Stream::launch` 구간과 FIFO.
+
+### 공통
+
 - **`gpuperf npu-import`** (record --npu 가 끝나면 자동 실행) 가 둘을 의사 프로세스
   `npu<pid>.*`(records/names/stacks/corr2stack/meta)로 변환 → 모든 명령이 그대로 읽는다.
-  디바이스 id = 1000 + chip (`NPU0`), 라벨 `[NPU]`, 태그 `[N-k]` TuExec / `[N-io]` DMA·ParallelCopy·StoTrf·MemSet
-- **launch 지점**: 디바이스 이벤트에는 호스트 연결 정보가 없다. task(`Task` 마커로 구분)와
-  제출(런타임의 `Stream::launch` 구간)을 FIFO 로 짝짓고, 그 제출을 감싼 가장 안쪽 훅 호출의
-  콜체인을 붙인다
-- **클록**: SDK 는 CLOCK_REALTIME(ns) — meta.json 의 `clk_rt`(CUPTI, realtime) 페어로 CUPTI
-  타임라인에 맞춘다. GPU 없는 프로세스도 CUPTI 시계는 돈다
+  디바이스 id = 1000 + chip (`NPU0`), 라벨 `[NPU]`
+- **클록**: CLOCK_REALTIME(ns) — meta.json 의 `clk_rt`(CUPTI, realtime) 페어로 CUPTI 타임라인에
+  맞춘다. GPU 없는 프로세스도 CUPTI 시계는 돈다
 - C++ 분석기와 `bin/gpuperf.py` 의 npu-import·report·folded·view 출력은 바이트 동일
 
-오버헤드 (npu0, resnet18 bf16 fusion 4):
+오버헤드 (npu0, resnet18 bf16 fusion 4, 1000회, 반복 2–3회 평균):
 
-| 구성 | forward 1회 | 증가 |
+| 구성 | 1회 | 증가 |
 |---|---|---|
-| 없음 (200회) | 1.648 ms | — |
-| `--npu`, `GPUPERF_NPU_SCOPE=off` (호스트 훅만) | 1.649 ms | +0.06% |
-| `--npu` (SDK 디바이스 프로파일러 포함) | 1.940 ms | +17.7% (SDK 자체 비용) |
-| GPU+NPU 번갈아 (PRO 6000 MIG 1g.24gb, 1000회), 없음 | 1.641 ms | — |
-| 〃 GPU 트레이서만 (`record`) | 2.507 ms | +53% |
-| 〃 `record --npu` | 2.837 ms | +73% |
+| NPU 만, 없음 | 1.640 ms | — |
+| 〃 `--npu` (카운터 + wrap) | 1.640 ms | 0% (`--npu-period 20` 도 0%) |
+| 〃 `--npu-trace` (SDK 프로파일러) | 1.945 ms | +18.6% |
+| GPU+NPU 번갈아 (`npu_mix.py --gpu`, PRO 6000 MIG 1g.24gb), 없음 | 1.640 ms | — |
+| 〃 GPU 트레이서만 (`record`) | 1.861 ms | +13.5% |
+| 〃 `--npu` (카운터 + wrap) | 1.876 ms | +14.4% (NPU 몫 +0.9%) |
+| 〃 `--npu` + `GPUPERF_NPU_HOOK=profile` | 1.92–1.99 ms | +17–21% |
+| 〃 `--npu-trace` | 2.15 ms | +31% |
 
-GPU 쪽 +53% 는 batch 1 resnet18 이 iteration 마다 ~340 번 launch 해서 CUPTI 의 launch 당
-비용이 쌓인 것이다. overhead governor 는 콜체인 캡처 구간만 재므로 이 비용은 조절하지 못한다.
+GPU+NPU 에서 남는 +13.5% 는 GPU 쪽 CUPTI 트레이싱이다. batch 1 resnet18 이 iteration 마다
+수백 번 launch 해 CUPTI 의 launch 당 비용이 쌓인 것이고 (BN 을 접지 않은 모델은 +53%),
+overhead governor 는 콜체인 캡처 구간만 재므로 이 비용은 조절하지 못한다.
 
 GPU 를 같이 쓸 때 (rngd conda env, torch 2.10+cu128):
 
@@ -514,7 +551,7 @@ src/json.hpp              JSON 리더 (정수를 int64 로 유지: CUPTI 타임�
 src/gpuperf_cmds.inc      report / folded / script + 인자 파싱 + 디스패치
 src/gpuperf_more.inc      requests / whatif / coz / flamegraph
 src/gpuperf_record.inc    record + perf script -> cpu_samples.jsonl 변환
-src/gpuperf_npu.inc       npu-import: Furiosa SDK 트레이스 + 호스트 훅 -> NPU 레코드
+src/gpuperf_npu.inc       npu-import: PE 카운터 / SDK 트레이스 + 호스트 launch 지점 -> NPU 레코드
 src/gpuperf_grid.inc      공통 시점 격자 + py-spy 정합
 src/gpuperf_view.inc      HTML 뷰어와 localhost 서버
 src/gpuperf_tui.inc       curses 브라우저
@@ -523,7 +560,7 @@ bin/gpuperf               CLI 실행 파일 (make 로 빌드)
 bin/gpuperf.py            같은 CLI 의 파이썬 구현 — 이식 대조용 기준으로만 남겨둠
 include/gpuperf.h         앱이 쓰는 매크로 (GPUPERF_MARK / GPUPERF_PROGRESS)
 python/                   서비스 단위 causal profiling (freezer, service_coz)
-python/npu_site/          record --npu 의 sitecustomize (NPU 호스트 훅 + SDK 프로파일러)
+python/npu_site/          record --npu 의 sitecustomize (제출 경로 wrap / 프로파일 훅, SDK 프로파일러)
 k8s/, setup.sh            MIG + k3s 서빙 배치
 test/vecadd.cu            데모 워크로드
 test/fa_transformer.cu    손으로 쓴 LayerNorm + flash attention
@@ -540,11 +577,13 @@ test/npu_mix.py           resnet18 을 NPU (+ --gpu 면 GPU) 에서 — record -
 - stripped 라이브러리(cuBLAS 내부 등)는 가장 가까운 export 심볼로 표시될 수 있다
   (perf와 동일한 한계).
 - nsys/ncu 등 다른 CUPTI 클라이언트와 동시 사용 불가 (`cuptiSubscribe` 충돌).
-- NPU (`record --npu`): whatif 은 NPU 레코드를 뺀다 — RNGD 는 DMA 최대 6개·TuExec 2개가
-  동시에 돌아 스트림 순차 재생 가정이 성립하지 않는다 (재생 182 ms vs 실측 97.5 ms).
+- NPU (`record --npu`): whatif 은 NPU 레코드를 뺀다 — `--npu-trace` 의 op 들은 DMA 최대 6개·
+  TuExec 2개가 동시에 돌아 스트림 순차 재생 가정이 성립하지 않는다 (재생 182 ms vs 실측 97.5 ms).
   제출에 디바이스 정보가 없어 한 프로세스가 NPU 여러 개를 동시에 쓰면 task↔제출 FIFO 매칭이
-  디바이스를 구분하지 못한다. 프로그램이 직접 `furiosa.torch.profiler.Profiler` 를 열면 안 된다
-  (SDK 는 프로세스당 하나). `ProfileScope.TaskOnly` 는 2026.3.0 에서 task 구간 길이가 0 이라
-  쓰지 않는다. furiosa-llm 서빙 경로는 아직 검증 안 함.
+  디바이스를 구분하지 못한다. 카운터 모드는 폴러가 PE 그룹을 찾기 전(장치를 연 직후 ~20 ms
+  안)에 끝난 task 를 놓칠 수 있다. `--npu-trace` 에서는 프로그램이 직접
+  `furiosa.torch.profiler.Profiler` 를 열면 안 된다 (SDK 는 프로세스당 하나).
+  `ProfileScope.TaskOnly` 는 2026.3.0 에서 task 구간 길이가 0 이라 쓰지 않는다.
+  furiosa-llm 서빙 경로는 아직 검증 안 함 (`GPUPERF_NPU_HOOK=profile` 로 launch 지점은 잡힌다).
 - GPU idle 구간은 `--idle`로 `[GPU N idle]` 의사 샘플로 표시. idle의 *원인*(CPU 측
   블로킹) 귀속은 CPU perf 병합이 필요한 추후 과제 (blocked_samples의 GPU 버전).
