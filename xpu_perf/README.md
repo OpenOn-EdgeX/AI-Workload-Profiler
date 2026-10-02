@@ -197,13 +197,24 @@ gpuperf report -i outputs/npu_mix
 ```
 
 ```
-# gpuperf report — 6624 GPU + 51 NPU records, 532 unique launch stacks, 1 process(es)
-# GPU 0: busy 31.00 ms / window 508.32 ms (6.1% util)
-# NPU 0: busy 81.72 ms / window 502.21 ms (16.3% util)
+# gpuperf report — 25974 GPU + 80801 NPU records, 532 unique launch stacks, 1 process(es)
+# GPU 0: busy 118.42 ms / window 970.30 ms (12.2% util)
+# NPU 0: busy 321.67 ms / window 962.74 ms (33.4% util)
+# NPU op split: 5 tasks traced by the SDK profiler, 195 more projected from them (...)
 
-main (npu_mix.py:64) → _call_impl → Runnable.forward → [NPU] pe0-3 task
-main (npu_mix.py:53) → ... → at::native::copy_kernel_cuda → cuMemcpyHtoDAsync_v2 → [GPU] Memcpy HtoD
+    10.03%      61.675       200  [NPU] DMA (651)
+     8.98%      55.217     49200  [NPU] Renegade::TuExec
+     6.87%      42.245      7035  [GPU] void cudnn::engines_precompiled::nchwToNhwcKernel<...>
+
+main (npu_mix.py:64) → _call_impl → Runnable.forward → [NPU] Renegade::TuExec
+main (npu_mix.py:63) → ... → cudaLaunchKernel → [GPU] sm80_xmma_fprop_implicit_gemm_...
 ```
+
+GPU 처럼 레이어까지 내려가지는 않는다. GPU 는 PyTorch 가 레이어마다 커널을 launch 하니
+콜체인이 `forward → layer1 → conv → cudnn → 커널` 로 이어지지만, NPU 는 그래프 전체가 컴파일된
+프로그램 하나로 한 번에 제출된다 (호스트 쪽은 `Runnable.forward` 한 번). 디바이스 op 이름도
+SDK 가 주는 종류(TuExec / DMA (n) / ParallelCopy / ParallelMemSet / StoTrf)뿐이고, op↔그래프
+노드 매핑은 trace 에도 EDF(컴파일 결과물)에도 없다 (2026.3.0).
 
 ### 디바이스 쪽: PE 하드웨어 카운터 샘플링 (기본)
 
@@ -221,15 +232,27 @@ task 마다 [시작, 끝] 이 나온다: 끝 = 갱신 시점의 `CycleCount`, �
   fusion 된 그룹은 PE 들이 같은 값을 내므로 첫 PE 만 읽는다
 - 두 카운터는 원자적으로 갱신되지 않아 한쪽만 바뀐 읽기는 한 번 다시 읽는다
 - 디바이스 시각 = `CycleCount` 를 변화를 사이에 둔 두 폴링 시각의 중점에 최소제곱으로 맞춘 값
-- 한 폴링 주기 안에 끝난 task 두 개는 하나로 합쳐진다. op 단위(TuExec/DMA) 구분은 없다
+- 한 폴링 주기 안에 끝난 task 두 개는 하나로 합쳐진다. 카운터만으로는 op 단위(TuExec/DMA) 구분이 없다 — 아래 op 샘플링
 
 SDK 트레이스와 같은 실행에서 대조 (`--npu-trace` 는 카운터도 같이 남긴다, resnet18 101 task):
 task 101/101 매칭, 시작 차 중앙값 12 µs·끝 8.5 µs, task 길이 1612 vs 1609 µs (0.2%).
 
-op 단위가 필요하면 `--npu-trace`: SDK 프로파일러(`ProfileScope.Full`)를 furiosa-torch 가 torch
-백엔드를 등록한 직후 시작해 `<pid>.npu_trace.json` 으로 받는다 (더 일찍 시작하면 런타임의 전역
-tracing 구독자와 충돌해 패닉). 태그 `[N-k]` TuExec / `[N-io]` DMA·ParallelCopy·StoTrf·MemSet.
-트레이스가 있으면 npu-import 는 카운터 대신 트레이스를 쓴다.
+**op 단위 (`--npu-detail N`, 기본 5)**: task 안의 op(TuExec, DMA …)는 SDK 프로파일러만 본다
+(켜져 있는 동안 +18%). 그래서 프로그램(Runnable)마다 warm-up 다음 N 번의 제출만 SDK
+프로파일러(`ProfileScope.Full`)로 받아 `<pid>.npu_sample.<k>.json` 에 남기고, npu-import 가
+- 샘플된 task 는 실제 op 들로 바꾸고
+- 같은 프로그램(같은 PE 그룹·같은 launch 지점)의 나머지 task 는 마지막 샘플 task 의 op 구성을
+  그 task 의 카운터 실측 길이에 맞춰 늘이거나 줄여(offset·길이 × 길이 비) 펼친다
+- report 헤더에 `# NPU op split: … traced …, … projected …` 로 투영임을 밝힌다
+
+창을 닫을 때(프로파일러 종료) 한 번 ~32 ms, 프로그램당 1회라 실행이 길수록 0 에 수렴한다.
+투영은 "프로그램이 같으면 op 구성 비율도 같다"는 가정이다 — 입력에 따라 op 구성이 바뀌는
+프로그램이면 `--npu-trace` 로 전수를 받는다. `--npu-detail 0` 은 task 단위 레코드만.
+
+전수 op 타임라인은 `--npu-trace`: SDK 프로파일러를 furiosa-torch 가 torch 백엔드를 등록한 직후
+시작해 `<pid>.npu_trace.json` 으로 받는다 (더 일찍 시작하면 런타임의 전역 tracing 구독자와
+충돌해 패닉). 태그 `[N-k]` TuExec / `[N-io]` DMA·ParallelCopy·StoTrf·MemSet. 트레이스가
+있으면 npu-import 는 카운터·샘플 대신 트레이스를 쓴다.
 
 ### 호스트 쪽: launch 지점
 
@@ -262,11 +285,12 @@ task 와 제출은 시간으로 짝짓는다 — 디바이스 쪽에 호스트 �
 | 구성 | 1회 | 증가 |
 |---|---|---|
 | NPU 만, 없음 | 1.640 ms | — |
-| 〃 `--npu` (카운터 + wrap) | 1.640 ms | 0% (`--npu-period 20` 도 0%) |
+| 〃 `--npu --npu-detail 0` (카운터 + wrap) | 1.640 ms | 0% (`--npu-period 20` 도 0%) |
+| 〃 `--npu` (+ op 샘플 5 task) | 1.672 ms | +2% = 고정 ~32 ms / 1000회 |
 | 〃 `--npu-trace` (SDK 프로파일러) | 1.945 ms | +18.6% |
 | GPU+NPU 번갈아 (`npu_mix.py --gpu`, PRO 6000 MIG 1g.24gb), 없음 | 1.640 ms | — |
 | 〃 GPU 트레이서만 (`record`) | 1.861 ms | +13.5% |
-| 〃 `--npu` (카운터 + wrap) | 1.876 ms | +14.4% (NPU 몫 +0.9%) |
+| 〃 `--npu --npu-detail 0` (카운터 + wrap) | 1.876 ms | +14.4% (NPU 몫 +0.9%) |
 | 〃 `--npu` + `GPUPERF_NPU_HOOK=profile` | 1.92–1.99 ms | +17–21% |
 | 〃 `--npu-trace` | 2.15 ms | +31% |
 

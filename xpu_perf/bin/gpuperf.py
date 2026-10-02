@@ -766,7 +766,8 @@ def cmd_record(args):
         pp = os.environ.get("PYTHONPATH")
         inner += ["PYTHONPATH=" + site + (":" + pp if pp else ""), "GPUPERF_NPU=1",
                   "GPUPERF_NPU_SCOPE=" + ("full" if args.npu_trace else "off"),
-                  f"GPUPERF_NPU_PERIOD_US={args.npu_period}"]
+                  f"GPUPERF_NPU_PERIOD_US={args.npu_period}",
+                  f"GPUPERF_NPU_DETAIL={args.npu_detail}"]
     inner += args.cmdline
     if getattr(args, "with_py", False):
         # py-spy is usually installed into the same env as the interpreter being
@@ -953,7 +954,8 @@ def _npu_match_fifo(calls, subs, ops, order):
     return late
 
 
-def _npu_ops_from_trace(path, calls):
+def _npu_parse_trace(path):
+    """Device ops (by start), task starts and Stream::launch spans (sorted)."""
     with open(path) as f:
         trace = json.load(f)
     evs = trace.get("traceEvents", []) if isinstance(trace, dict) else trace
@@ -978,15 +980,25 @@ def _npu_ops_from_trace(path, calls):
     ops.sort(key=lambda o: o["b"])
     task_starts.sort()
     launches.sort()
-    if launches:
-        subs = [l[0] for l in launches]
-    else:
-        subs = [calls[i][0] for i in _npu_submitters(calls, max(len(task_starts), 1))]
+    return ops, task_starts, launches
+
+
+def _npu_op_tasks(ops, task_starts):
     op_task, t = [], 0
     for o in ops:
         while t + 1 < len(task_starts) and task_starts[t + 1][0] <= o["b"]:
             t += 1
         op_task.append(t)
+    return op_task
+
+
+def _npu_ops_from_trace(path, calls):
+    ops, task_starts, launches = _npu_parse_trace(path)
+    if launches:
+        subs = [l[0] for l in launches]
+    else:
+        subs = [calls[i][0] for i in _npu_submitters(calls, max(len(task_starts), 1))]
+    op_task = _npu_op_tasks(ops, task_starts)
     n_tasks = max(len(task_starts), 1)
     task_call, task_sub = [-1] * n_tasks, [-1] * n_tasks
     nxt = late = 0
@@ -1075,6 +1087,75 @@ def _npu_ops_from_counters(path, calls):
     return ops, len(keys), len(subs), late
 
 
+def _npu_expand_samples(samples, calls, ops):
+    """Op detail for counter tasks from the sampled traces; see
+    npuExpandSamples in src/gpuperf_npu.inc. Returns (ops, traced, projected)."""
+    sampled = []
+    for path in samples:
+        try:
+            sops, task_starts, _ = _npu_parse_trace(path)
+        except (OSError, ValueError):
+            continue
+        if not sops:
+            continue
+        op_task = _npu_op_tasks(sops, task_starts)
+        here = [None] * max(len(task_starts), 1)
+        for o, t in zip(sops, op_task):
+            h = here[t]
+            if h is None:
+                h = here[t] = {"b": o["b"], "e": o["e"], "chip": o["chip"], "pe": o["pe"],
+                               "ops": []}
+            h["b"] = min(h["b"], o["b"])
+            h["e"] = max(h["e"], o["e"])
+            h["ops"].append(o)
+        sampled += [h for h in here if h is not None]
+    if not sampled:
+        return ops, 0, 0
+    match = [-1] * len(ops)
+    for si, t in enumerate(sampled):
+        best, best_ov = -1, 0
+        for i, o in enumerate(ops):
+            if o["chip"] != t["chip"] or o["pe"] != t["pe"]:
+                continue
+            ov = min(o["e"], t["e"]) - max(o["b"], t["b"])
+            if ov > best_ov:
+                best, best_ov = i, ov
+        shorter = 0 if best < 0 else min(ops[best]["e"] - ops[best]["b"], t["e"] - t["b"])
+        if best >= 0 and 2 * best_ov > shorter and match[best] < 0:
+            match[best] = si
+
+    def key_of(o):
+        c = calls[o["call"]] if o["call"] >= 0 else None
+        return (o["chip"], o["pe"], c[3] if c else -1, c[4] if c else -1)
+
+    tmpl = {}
+    for i, o in enumerate(ops):
+        if match[i] >= 0:
+            tmpl[key_of(o)] = match[i]
+    out, traced, projected = [], 0, 0
+    for i, task in enumerate(ops):
+        si = match[i]
+        if si >= 0:
+            for o in sampled[si]["ops"]:
+                out.append(dict(o, call=task["call"], sub=task["sub"]))
+            traced += 1
+            continue
+        k = key_of(task)
+        if k not in tmpl:
+            out.append(task)
+            continue
+        t = sampled[tmpl[k]]
+        scale = (float(task["e"] - task["b"]) / float(t["e"] - t["b"])
+                 if t["e"] > t["b"] else 1.0)
+        for o in t["ops"]:
+            b = task["b"] + math.floor(float(o["b"] - t["b"]) * scale + 0.5)
+            e = task["b"] + math.floor(float(o["e"] - t["b"]) * scale + 0.5)
+            out.append(dict(o, b=b, e=e, call=task["call"], sub=task["sub"]))
+        projected += 1
+    out.sort(key=lambda o: o["b"])
+    return out, traced, projected
+
+
 def npu_import_one(indir, pid):
     src = os.path.join(indir, pid + ".")
     dst = os.path.join(indir, "npu" + pid + ".")
@@ -1083,7 +1164,7 @@ def npu_import_one(indir, pid):
     calls.sort(key=lambda c: (c[0], -c[1]))  # outer before inner at the same start
 
     trace = os.path.exists(src + "npu_trace.json")
-    groups = late = 0
+    groups = late = traced = projected = 0
     from_launch = False
     if trace:
         try:
@@ -1099,6 +1180,9 @@ def npu_import_one(indir, pid):
             return 1
         ops, groups, subs, late = got
         tasks = len(ops)
+        samples = sorted(p for p in glob.glob(os.path.join(indir, "*.json"))
+                         if os.path.basename(p).startswith(pid + ".npu_sample."))
+        ops, traced, projected = _npu_expand_samples(samples, calls, ops)
     if not ops:
         if trace:
             print(f"gpuperf npu-import: no device ops in {src}npu_trace.json "
@@ -1166,7 +1250,8 @@ def npu_import_one(indir, pid):
                 f'"exe":"{json_escape(meta.get("exe") or "")}","npu":true,'
                 f'"source":"{"trace" if trace else "counters"}",'
                 f'"records":{len(ops)},"stacks":{len(stack_map)},'
-                f'"tasks":{tasks},"submissions":{subs}')
+                f'"tasks":{tasks},"submissions":{subs},'
+                f'"traced_tasks":{tasks if trace else traced},"projected_tasks":{projected}')
         clk = meta.get("clk") or []
         if len(clk) == 2 and len(clk[0]) == 2 and len(clk[1]) == 2:
             f.write(f',"clk":[[{clk[0][0]},{clk[0][1]}],[{clk[1][0]},{clk[1][1]}]]')
@@ -1181,7 +1266,9 @@ def npu_import_one(indir, pid):
     else:
         print(f"[gpuperf] npu{pid}: {tasks} tasks from PE counters "
               f"({groups} PE group{'' if groups == 1 else 's'}), {subs} submissions, "
-              f"{linked} linked to a launch site"
+              f"{linked} records linked to a launch site"
+              + (f"; op detail: {traced} tasks traced, {projected} projected from them"
+                 if traced else "")
               + (f" — {late} tasks had no submission of their own" if late else ""),
               file=sys.stderr)
     return 0
@@ -1220,6 +1307,11 @@ def print_header(prof, period, total_ns, nsamples):
     for dev, (wall, busy) in sorted(device_windows(prof).items()):
         print(f"# {dev_title(dev)}: busy {busy / 1e6:.2f} ms / window {wall / 1e6:.2f} ms "
               f"({100.0 * busy / wall if wall else 0:.1f}% util)")
+    for m in prof.metas:
+        if m.get("projected_tasks", 0) > 0:
+            print(f"# NPU op split: {m.get('traced_tasks', 0)} tasks traced by the SDK profiler, "
+                  f"{m['projected_tasks']} more projected from them (traced op mix, each "
+                  "task's own measured length)")
     ns = [m.get("sample_n", 1) for m in prof.metas if m.get("sample_n", 1) > 1]
     if ns:
         launched = sum(m.get("launches", 0) for m in prof.metas)
@@ -2657,6 +2749,10 @@ def main():
                          "imported as NPU records after the run")
     pr.add_argument("--npu-period", type=lambda v: max(10, int(v)), default=100,
                     metavar="US", help="PE counter poll period (default 100)")
+    pr.add_argument("--npu-detail", type=lambda v: max(0, int(v)), default=5, metavar="N",
+                    help="op detail: trace N tasks of each program with the SDK profiler "
+                         "and project the op mix onto the rest (default 5, 0 = per-task "
+                         "records only)")
     pr.add_argument("--npu-trace", action="store_true",
                     help="per-op device timeline from the Furiosa SDK profiler instead "
                          "(+18%% on resnet18)")

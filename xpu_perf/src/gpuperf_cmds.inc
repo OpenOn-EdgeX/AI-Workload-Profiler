@@ -51,7 +51,7 @@ struct Args {
   long top = 50, kernels = 0;
   bool sortGpu = false;
   bool withPerf = false, withPy = false, npu = false, npuTrace = false;
-  long npuPeriodUs = 100;
+  long npuPeriodUs = 100, npuDetail = 5;
   int64_t perfPeriod = 1000000, pyRate = 1000;
   std::string callGraph = "fp";
   int port = 8123;
@@ -106,6 +106,11 @@ static void printHeader(const Profile& prof, int64_t period, int64_t totalNs,
     printf("# %s: busy %.2f ms / window %.2f ms (%.1f%% util)\n",
            devTitle(kv.first).c_str(), kv.second.busy / 1e6, kv.second.wall / 1e6,
            kv.second.wall ? 100.0 * kv.second.busy / kv.second.wall : 0.0);
+  for (const gj::Value& m : prof.metas)
+    if (m["projected_tasks"].asInt(0) > 0)
+      printf("# NPU op split: %ld tasks traced by the SDK profiler, %ld more projected "
+             "from them (traced op mix, each task's own measured length)\n",
+             (long)m["traced_tasks"].asInt(0), (long)m["projected_tasks"].asInt(0));
   int64_t maxN = 1;
   double maxOv = 0;
   int64_t launched = 0, got = 0;
@@ -312,6 +317,9 @@ static void usage() {
     "                      from the PE hardware counters, launch sites from the host\n"
     "                      calls; imported as NPU records after the run\n"
     "  --npu-period US     PE counter poll period (default 100)\n"
+    "  --npu-detail N      op detail: trace N tasks of each program with the SDK\n"
+    "                      profiler and project the op mix onto the rest (default 5,\n"
+    "                      0 = per-task records only)\n"
     "  --npu-trace         per-op device timeline from the Furiosa SDK profiler\n"
     "                      instead (+18%% on resnet18)\n"
     "  -- <cmd> [args...]  the program to trace\n\n"
@@ -363,6 +371,7 @@ static int dispatch(int argc, char** argv) {
     else if (o == "--with-py") a.withPy = true;
     else if (o == "--npu") a.npu = true;
     else if (o == "--npu-trace") a.npuTrace = true;
+    else if (o == "--npu-detail") a.npuDetail = std::max(0L, strtol(next().c_str(), nullptr, 10));
     else if (o == "--npu-period") a.npuPeriodUs = std::max(10L, strtol(next().c_str(), nullptr, 10));
     else if (o == "--perf-period") a.perfPeriod = strtoll(next().c_str(), nullptr, 10);
     else if (o == "--py-rate") a.pyRate = strtoll(next().c_str(), nullptr, 10);

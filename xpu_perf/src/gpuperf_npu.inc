@@ -128,17 +128,16 @@ static size_t npuMatchFifo(const std::vector<NpuCallRec>& calls,
   return late;
 }
 
-// SDK trace -> one op per device event. Returns the task and submission counts
-// through *tasks / *subs, and how many tasks reused a submission through *late.
-static bool npuOpsFromTrace(const std::string& path, const std::vector<NpuCallRec>& calls,
-                            std::vector<NpuOp>& ops, size_t* tasks, size_t* subsN,
-                            size_t* late, bool* fromLaunch) {
+// An SDK Chrome trace: its device ops (sorted by start), the starts of its
+// tasks ("Task" events with a begin cycle) and the runtime's Stream::launch
+// spans, both sorted.
+static bool npuParseTrace(const std::string& path, std::vector<NpuOp>& ops,
+                          std::vector<std::pair<int64_t, int64_t>>& taskStarts,
+                          std::vector<std::pair<int64_t, int64_t>>& launches) {
   std::string text;
   gj::Value trace;
   if (!readFile(path, text) || !gj::parse(text, trace)) return false;
   const gj::Value& evs = trace.type == gj::Value::OBJ ? trace["traceEvents"] : trace;
-  std::vector<std::pair<int64_t, int64_t>> taskStarts;   // (start, chip)
-  std::vector<std::pair<int64_t, int64_t>> launches;     // runtime Stream::launch spans
   for (const gj::Value& e : evs.items()) {
     const std::string cat = e["cat"].asStr("");
     const std::string ph = e["ph"].asStr("");
@@ -164,6 +163,29 @@ static bool npuOpsFromTrace(const std::string& path, const std::vector<NpuCallRe
                    [](const NpuOp& x, const NpuOp& y) { return x.b < y.b; });
   std::sort(taskStarts.begin(), taskStarts.end());
   std::sort(launches.begin(), launches.end());
+  return true;
+}
+
+// the task (index into taskStarts) each op of a parsed trace belongs to
+static std::vector<size_t> npuOpTasks(const std::vector<NpuOp>& ops,
+                                      const std::vector<std::pair<int64_t, int64_t>>& taskStarts) {
+  std::vector<size_t> opTask(ops.size(), 0);
+  size_t t = 0;
+  for (size_t i = 0; i < ops.size(); i++) {
+    while (t + 1 < taskStarts.size() && taskStarts[t + 1].first <= ops[i].b) t++;
+    opTask[i] = t;
+  }
+  return opTask;
+}
+
+// SDK trace -> one op per device event. Returns the task and submission counts
+// through *tasks / *subs, and how many tasks reused a submission through *late.
+static bool npuOpsFromTrace(const std::string& path, const std::vector<NpuCallRec>& calls,
+                            std::vector<NpuOp>& ops, size_t* tasks, size_t* subsN,
+                            size_t* late, bool* fromLaunch) {
+  std::vector<std::pair<int64_t, int64_t>> taskStarts;   // (start, chip)
+  std::vector<std::pair<int64_t, int64_t>> launches;     // runtime Stream::launch spans
+  if (!npuParseTrace(path, ops, taskStarts, launches)) return false;
 
   std::vector<int64_t> subs;
   if (!launches.empty()) {
@@ -172,14 +194,7 @@ static bool npuOpsFromTrace(const std::string& path, const std::vector<NpuCallRe
     for (int64_t i : npuSubmitters(calls, std::max<size_t>(taskStarts.size(), 1)))
       subs.push_back(calls[(size_t)i].b);
   }
-  std::vector<size_t> opTask(ops.size(), 0);
-  {
-    size_t t = 0;
-    for (size_t i = 0; i < ops.size(); i++) {
-      while (t + 1 < taskStarts.size() && taskStarts[t + 1].first <= ops[i].b) t++;
-      opTask[i] = t;
-    }
-  }
+  std::vector<size_t> opTask = npuOpTasks(ops, taskStarts);
   size_t nTasks = std::max<size_t>(taskStarts.size(), 1);
   std::vector<int64_t> taskCall(nTasks, -1), taskSubTs(nTasks, -1);
   size_t next = 0;
@@ -295,6 +310,93 @@ static bool npuOpsFromCounters(const std::string& path, const std::vector<NpuCal
   return true;
 }
 
+// Op detail for counter tasks from the sampled SDK traces (<pid>.npu_sample.*).
+// A sampled task is replaced by its traced ops. Every other task of the same
+// program -- same PE group, same launch site -- gets the op mix of that
+// program's last sampled task, stretched to its own measured length: op
+// offsets and lengths scale by (task length / sampled task length). Tasks of a
+// program never sampled stay one record. *traced / *projected count tasks.
+static void npuExpandSamples(const std::vector<std::string>& samples,
+                             const std::vector<NpuCallRec>& calls, std::vector<NpuOp>& ops,
+                             size_t* traced, size_t* projected) {
+  *traced = *projected = 0;
+  struct Sampled { int64_t b, e, chip, pe; std::vector<NpuOp> ops; };
+  std::vector<Sampled> sampled;
+  for (const std::string& path : samples) {
+    std::vector<NpuOp> sops;
+    std::vector<std::pair<int64_t, int64_t>> taskStarts, launches;
+    if (!npuParseTrace(path, sops, taskStarts, launches) || sops.empty()) continue;
+    std::vector<size_t> opTask = npuOpTasks(sops, taskStarts);
+    std::vector<Sampled> here(std::max<size_t>(taskStarts.size(), 1));
+    for (size_t i = 0; i < sops.size(); i++) {
+      Sampled& t = here[opTask[i]];
+      if (t.ops.empty()) { t.b = sops[i].b; t.e = sops[i].e; t.chip = sops[i].chip; t.pe = sops[i].pe; }
+      t.b = std::min(t.b, sops[i].b);
+      t.e = std::max(t.e, sops[i].e);
+      t.ops.push_back(sops[i]);
+    }
+    for (Sampled& t : here)
+      if (!t.ops.empty()) sampled.push_back(std::move(t));
+  }
+  if (sampled.empty()) return;
+
+  // each sampled task -> the counter task it overlaps most (same PE group)
+  std::vector<int64_t> match(ops.size(), -1);  // counter op -> sampled index
+  for (size_t si = 0; si < sampled.size(); si++) {
+    const Sampled& t = sampled[si];
+    int64_t best = -1, bestOv = 0;
+    for (size_t i = 0; i < ops.size(); i++) {
+      if (ops[i].chip != t.chip || ops[i].pe != t.pe) continue;
+      const int64_t ov = std::min(ops[i].e, t.e) - std::max(ops[i].b, t.b);
+      if (ov > bestOv) { best = (int64_t)i; bestOv = ov; }
+    }
+    const int64_t shorter = best < 0 ? 0 : std::min(ops[(size_t)best].e - ops[(size_t)best].b,
+                                                    t.e - t.b);
+    if (best >= 0 && 2 * bestOv > shorter && match[(size_t)best] < 0)
+      match[(size_t)best] = (int64_t)si;
+  }
+  // program key -> the last sampled task of that program
+  auto keyOf = [&](const NpuOp& o) {
+    const NpuCallRec* c = o.call >= 0 ? &calls[(size_t)o.call] : nullptr;
+    return std::make_tuple(o.chip, o.pe, c ? c->n : -1, c ? c->st : -1);
+  };
+  std::map<std::tuple<int64_t, int64_t, int64_t, int64_t>, int64_t> tmpl;
+  for (size_t i = 0; i < ops.size(); i++)
+    if (match[i] >= 0) tmpl[keyOf(ops[i])] = match[i];
+
+  std::vector<NpuOp> out;
+  for (size_t i = 0; i < ops.size(); i++) {
+    const NpuOp& task = ops[i];
+    int64_t si = match[i];
+    if (si >= 0) {  // traced: the real ops
+      for (NpuOp o : sampled[(size_t)si].ops) {
+        o.call = task.call;
+        o.subTs = task.subTs;
+        out.push_back(o);
+      }
+      (*traced)++;
+      continue;
+    }
+    auto it = tmpl.find(keyOf(task));
+    if (it == tmpl.end()) { out.push_back(task); continue; }
+    const Sampled& t = sampled[(size_t)it->second];
+    const double scale = t.e > t.b ? (double)(task.e - task.b) / (double)(t.e - t.b) : 1.0;
+    for (NpuOp o : t.ops) {
+      const int64_t b = task.b + (int64_t)std::floor((double)(o.b - t.b) * scale + 0.5);
+      const int64_t e = task.b + (int64_t)std::floor((double)(o.e - t.b) * scale + 0.5);
+      o.b = b;
+      o.e = e;
+      o.call = task.call;
+      o.subTs = task.subTs;
+      out.push_back(o);
+    }
+    (*projected)++;
+  }
+  std::stable_sort(out.begin(), out.end(),
+                   [](const NpuOp& x, const NpuOp& y) { return x.b < y.b; });
+  ops.swap(out);
+}
+
 static int npuImportOne(const std::string& indir, const std::string& pid) {
   const std::string src = indir + "/" + pid + ".";
   const std::string dst = indir + "/npu" + pid + ".";
@@ -330,7 +432,17 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
             src.c_str());
     return 1;
   }
-  if (!trace) tasks = ops.size();
+  size_t traced = 0, projected = 0;
+  if (!trace) {
+    tasks = ops.size();
+    std::vector<std::string> samples;
+    for (const std::string& path : glob_(indir, ".json")) {
+      const std::string base = basename_(path);
+      if (base.rfind(pid + ".npu_sample.", 0) == 0) samples.push_back(path);
+    }
+    std::sort(samples.begin(), samples.end());
+    npuExpandSamples(samples, calls, ops, &traced, &projected);
+  }
 
   std::string text;
   std::vector<std::string> names;
@@ -418,9 +530,11 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   FILE* fm = fopen((dst + "meta.json").c_str(), "w");
   if (fm) {
     fprintf(fm, "{\"pid\":%ld,\"exe\":\"%s\",\"npu\":true,\"source\":\"%s\",\"records\":%zu,"
-                "\"stacks\":%zu,\"tasks\":%zu,\"submissions\":%zu",
+                "\"stacks\":%zu,\"tasks\":%zu,\"submissions\":%zu,\"traced_tasks\":%zu,"
+                "\"projected_tasks\":%zu",
             (long)meta["pid"].asInt(0), jsonEscape(meta["exe"].asStr("")).c_str(),
-            trace ? "trace" : "counters", ops.size(), stackMap.size(), tasks, subs);
+            trace ? "trace" : "counters", ops.size(), stackMap.size(), tasks, subs,
+            trace ? tasks : traced, projected);
     const gj::Array& clk = meta["clk"].items();
     if (clk.size() == 2 && clk[0].items().size() == 2 && clk[1].items().size() == 2)
       fprintf(fm, ",\"clk\":[[%ld,%ld],[%ld,%ld]]", (long)clk[0].items()[0].asInt(),
@@ -439,8 +553,10 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   else
     fprintf(stderr,
             "[gpuperf] npu%s: %zu tasks from PE counters (%zu PE group%s), %zu submissions, "
-            "%ld linked to a launch site%s\n",
+            "%ld records linked to a launch site%s%s\n",
             pid.c_str(), tasks, groups, groups == 1 ? "" : "s", subs, (long)linked,
+            traced ? fmt("; op detail: %zu tasks traced, %zu projected from them", traced,
+                         projected).c_str() : "",
             late ? fmt(" — %zu tasks had no submission of their own", late).c_str() : "");
   return 0;
 }

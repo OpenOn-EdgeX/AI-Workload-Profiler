@@ -172,6 +172,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
     inner.push_back("GPUPERF_NPU=1");
     inner.push_back(std::string("GPUPERF_NPU_SCOPE=") + (a.npuTrace ? "full" : "off"));
     inner.push_back("GPUPERF_NPU_PERIOD_US=" + std::to_string(a.npuPeriodUs));
+    inner.push_back("GPUPERF_NPU_DETAIL=" + std::to_string(a.npuDetail));
   }
   inner.insert(inner.end(), cmdline.begin(), cmdline.end());
 

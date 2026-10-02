@@ -19,13 +19,20 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
                    process: +5% on a GPU+NPU resnet18 loop.
    off             neither; device time only.
 
-2. Op timeline (record --npu-trace, GPUPERF_NPU_SCOPE=full). Once furiosa-torch
-   has registered its torch backend this starts one Furiosa SDK Profiler for
-   the rest of the process and stops it at exit; its Chrome trace lands next
-   to the tracer's files as <pid>.npu_trace.json. The traced program must not
-   start a Profiler of its own: the SDK allows one per process.
-   ProfileScope.TaskOnly is not offered: its task spans carry no duration on
-   2026.3.0.
+2. Op detail. The counters give one span per task; what runs inside a task
+   (TuExec, DMA, ParallelCopy ...) only the Furiosa SDK Profiler sees, at
+   +18% while it runs. Two ways:
+
+   GPUPERF_NPU_DETAIL=N (default 5, wrap mode) samples it: each Runnable's
+   submissions 2..N+1 (the first is warm-up) run under a Profiler, written
+   to <pid>.npu_sample.<k>.json; npu-import spreads that op mix over the
+   program's other tasks. Closing a window costs ~40 ms, once.
+   GPUPERF_NPU_SCOPE=full (record --npu-trace) traces everything instead:
+   one Profiler from backend registration to exit, <pid>.npu_trace.json.
+
+   The traced program must not start a Profiler of its own: the SDK allows
+   one per process. ProfileScope.TaskOnly is not offered: its task spans
+   carry no duration on 2026.3.0.
 
 A sitecustomize that this one shadows is still run, so an environment that
 ships its own keeps working.
@@ -85,6 +92,42 @@ def _install_profile_hook():
     threading.setprofile(trampoline)
 
 
+class _DetailSampler:
+    """Runs a few submissions of each program under the SDK Profiler.
+
+    One window at a time (the SDK allows one Profiler): a program whose turn
+    comes while another's window is open waits for its next submission."""
+
+    def __init__(self, tasks):
+        self.tasks = tasks
+        self.seen = {}        # program key -> submissions so far
+        self.done = set()     # programs already sampled
+        self.window = None    # (key, profiler, last submission number)
+        self.k = 0
+
+    def before(self, key):
+        n = self.seen.get(key, 0) + 1
+        self.seen[key] = n
+        if self.window is None and n >= 2 and key not in self.done:
+            p = _profiler_open(f"{os.getpid()}.npu_sample.{self.k}.json", quiet=True)
+            if p is not None:
+                self.window = (key, p, n + self.tasks - 1)
+                self.k += 1
+
+    def after(self, key):
+        if self.window is not None and self.window[0] == key and \
+                self.seen[key] >= self.window[2]:
+            self.close()
+
+    def close(self):
+        if self.window is None:
+            return
+        key, p, _ = self.window
+        self.window = None
+        self.done.add(key)
+        _profiler_close(p)
+
+
 def _wrap_submit(module):
     """Wraps the submit methods of furiosa.torch._module.runnable."""
     begin, end = _tracer("gpuperf_npu_begin"), _tracer("gpuperf_npu_end")
@@ -94,6 +137,16 @@ def _wrap_submit(module):
     end.argtypes, end.restype = [], None
     import torch
 
+    sampler = None
+    if os.environ.get("GPUPERF_NPU_SCOPE", "off").lower() != "full":
+        try:
+            n = int(os.environ.get("GPUPERF_NPU_DETAIL", "5"))
+        except ValueError:
+            n = 5
+        if n > 0:
+            sampler = _DetailSampler(n)
+            atexit.register(sampler.close)
+
     def wrap(cls, attr):
         orig = cls.__dict__.get(attr)
         if orig is None or getattr(orig, "_gpuperf", False):
@@ -101,14 +154,19 @@ def _wrap_submit(module):
         label = f"{cls.__name__}.{attr}".encode()
 
         @functools.wraps(orig)
-        def submit(*args, **kwargs):
+        def submit(self, *args, **kwargs):
             if torch.compiler.is_compiling():  # dynamo tracing, not a submission
-                return orig(*args, **kwargs)
+                return orig(self, *args, **kwargs)
+            key = id(getattr(self, "_inner", self))  # the compiled program
+            if sampler is not None:
+                sampler.before(key)
             begin(label, 1)  # 1: leave this wrapper's frame out of the callchain
             try:
-                return orig(*args, **kwargs)
+                return orig(self, *args, **kwargs)
             finally:
                 end()
+                if sampler is not None:
+                    sampler.after(key)
 
         submit._gpuperf = True
         setattr(cls, attr, submit)
@@ -119,6 +177,34 @@ def _wrap_submit(module):
             wrap(cls, "forward")
 
 
+def _profiler_open(name, quiet=False):
+    """A running SDK Profiler (ProfileScope.Full) writing GPUPERF_OUT/name."""
+    try:
+        from furiosa.torch.profiler import Profiler, ProfileScope
+    except ImportError as e:
+        _log(f"furiosa.torch.profiler unavailable ({e}) -- no NPU op detail")
+        return None
+    out = os.environ.get("GPUPERF_OUT") or "gperf.data"
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, name)
+    try:
+        p = Profiler(path, scope=ProfileScope.Full)
+        p.__enter__()
+    except Exception as e:  # e.g. another Profiler already active in the program
+        _log(f"could not start the Furiosa profiler ({type(e).__name__}: {e})")
+        return None
+    if not quiet:
+        _log(f"NPU op timeline -> {path}")
+    return p
+
+
+def _profiler_close(p):
+    try:
+        p.__exit__(None, None, None)
+    except Exception as e:
+        _log(f"Furiosa profiler did not finish cleanly ({type(e).__name__}: {e})")
+
+
 _profiler = None
 
 
@@ -126,31 +212,10 @@ def _start_profiler():
     global _profiler
     if os.environ.get("GPUPERF_NPU_SCOPE", "off").lower() != "full" or _profiler:
         return
-    try:
-        from furiosa.torch.profiler import Profiler, ProfileScope
-    except ImportError as e:
-        _log(f"furiosa.torch.profiler unavailable ({e}) -- no NPU op timeline")
-        return
-    out = os.environ.get("GPUPERF_OUT") or "gperf.data"
-    os.makedirs(out, exist_ok=True)
-    path = os.path.join(out, f"{os.getpid()}.npu_trace.json")
-    try:
-        p = Profiler(path, scope=ProfileScope.Full)
-        p.__enter__()
-    except Exception as e:  # e.g. another Profiler already active in the program
-        _log(f"could not start the Furiosa profiler ({type(e).__name__}: {e})")
-        return
-    _profiler = p
-    _log(f"NPU op timeline -> {path}")
-
-    # Registered after furiosa.torch's own handlers, so it runs before them
-    def stop():
-        try:
-            p.__exit__(None, None, None)
-        except Exception as e:
-            _log(f"Furiosa profiler did not finish cleanly ({type(e).__name__}: {e})")
-
-    atexit.register(stop)
+    _profiler = _profiler_open(f"{os.getpid()}.npu_trace.json")
+    if _profiler is not None:
+        # registered after furiosa.torch's own handlers, so it runs before them
+        atexit.register(_profiler_close, _profiler)
 
 
 class _AfterImport(importlib.abc.MetaPathFinder):
