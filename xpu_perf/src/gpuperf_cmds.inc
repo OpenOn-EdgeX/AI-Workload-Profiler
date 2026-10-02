@@ -51,7 +51,7 @@ struct Args {
   long top = 50, kernels = 0;
   bool sortGpu = false;
   bool withPerf = false, withPy = false, npu = false, npuTrace = false;
-  long npuPeriodUs = 100, npuDetail = 5;
+  long npuPeriodUs = 20, npuDetail = 5;
   int64_t perfPeriod = 1000000, pyRate = 1000;
   std::string callGraph = "fp";
   int port = 8123;
@@ -316,7 +316,7 @@ static void usage() {
     "  --npu               also profile the FuriosaAI RNGD NPU: per-task device time\n"
     "                      from the PE hardware counters, launch sites from the host\n"
     "                      calls; imported as NPU records after the run\n"
-    "  --npu-period US     PE counter poll period (default 100)\n"
+    "  --npu-period US     PE counter poll period (default 20)\n"
     "  --npu-detail N      op detail: trace N tasks of each program with the SDK\n"
     "                      profiler and project the op mix onto the rest (default 5,\n"
     "                      0 = per-task records only)\n"

@@ -13,6 +13,7 @@
 
 #include <cxxabi.h>
 #include <dirent.h>
+#include <sys/prctl.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <execinfo.h>
@@ -135,6 +136,8 @@ struct State {
   // being measured. Only the new tail is appended.
   size_t dRecords = 0, dStacks = 0, dNames = 0, dCorr = 0, dMarks = 0, dLaunches = 0;
   size_t dNpuCalls = 0, dNpuCounters = 0;
+  // launch-site key -> stack id; see apiCallback
+  std::unordered_map<uint64_t, uint32_t> siteIds;
   bool dumpedOnce = false;
 };
 State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
@@ -506,8 +509,11 @@ int profileHook(PyObject*, PyFrameObject*, int what, PyObject* arg) {
 // counters, so the first PE stands for the group.
 //
 // GPUPERF_NPU=1 turns it on (record --npu); GPUPERF_NPU_PERIOD_US sets the
-// poll period (default 100). Two tasks that finish within one period merge
-// into one change.
+// poll period (default 20). Two tasks that finish within one period merge
+// into one change, so the period has to stay under the shortest task: an LLM
+// decode step's attention runs ~70 us. The thread's timer slack is cut to 1 us
+// (the default 50 us would stretch a 20 us sleep to ~70 us), and after 20 ms
+// without a change it backs off to 1 ms polls until the device works again.
 struct PeGroup {
   uint32_t chip, pe, peEnd;
   int fd;
@@ -585,10 +591,11 @@ void startNpuPoller() {
   const char* on = getenv("GPUPERF_NPU");
   if (on == nullptr || *on == 0 || *on == '0') return;
   const char* pe = getenv("GPUPERF_NPU_PERIOD_US");
-  const long periodUs = pe && *pe ? std::max(10L, atol(pe)) : 100;
+  const long periodUs = pe && *pe ? std::max(10L, atol(pe)) : 20;
   std::thread([periodUs] {
+    prctl(PR_SET_TIMERSLACK, 1000UL, 0, 0, 0);
     std::vector<PeGroup> groups;
-    uint64_t nextScan = 0;
+    uint64_t nextScan = 0, lastChange = 0;
     for (;;) {
       const uint64_t now = npu::realtimeNs();
       if (now >= nextScan) {  // fast at first: the device opens during startup
@@ -607,11 +614,12 @@ void startNpuPoller() {
         }
         if (cyc != g.cyc || task != g.task) {
           // the two counters are not updated atomically: a read can land
-          // between them, so a change in only one is re-read once
-          if (cyc == g.cyc || task == g.task) {
+          // between them (~1 us apart), so a change in only one is re-read
+          for (int i = 0; i < 8 && (cyc == g.cyc || task == g.task); i++) {
             uint64_t c2, t2;
             if (readMetrics(g.fd, &c2, &t2)) { cyc = c2; task = t2; }
           }
+          lastChange = t;
           std::lock_guard<std::mutex> lk(g_state->mu);
           g_state->npuCounters.push_back({g.lastPoll, t, g.chip, g.pe, g.peEnd, cyc, task, g.hz,
                                           false});
@@ -620,7 +628,8 @@ void startNpuPoller() {
         }
         g.lastPoll = t;
       }
-      std::this_thread::sleep_for(std::chrono::microseconds(periodUs));
+      const bool idle = npu::realtimeNs() - lastChange > 20000000ULL;
+      std::this_thread::sleep_for(std::chrono::microseconds(idle ? 1000 : periodUs));
     }
   }).detach();
 }
@@ -638,6 +647,92 @@ const char* memcpyKindStr(uint8_t k) {
     default: return "Memcpy";
   }
 }
+
+// The Python call chain by code object and line, hashed without building a
+// single string: the cheap part of a launch site's identity. 0 when this
+// thread runs no Python (or GPUPERF_PYTHON=0). Code objects live as long as
+// their functions, so a pointer names one function for the run.
+uint64_t pythonChainKey() {
+  static const bool enabled = [] {
+    const char* value = getenv("GPUPERF_PYTHON");
+    return value == nullptr || strcmp(value, "0") != 0;
+  }();
+  if (!enabled) return 0;
+  using GILCheck = int (*)();
+  using GILEnsure = int (*)();
+  using GILRelease = void (*)(int);
+  using GetFrame = PyFrameObject* (*)();
+  using FrameGetBack = PyFrameObject* (*)(PyFrameObject*);
+  using FrameGetCode = PyCodeObject* (*)(PyFrameObject*);
+  using FrameGetLine = int (*)(PyFrameObject*);
+  using DecRef = void (*)(PyObject*);
+  static GILCheck gilCheck = reinterpret_cast<GILCheck>(dlsym(RTLD_DEFAULT, "PyGILState_Check"));
+  static GILEnsure gilEnsure = reinterpret_cast<GILEnsure>(dlsym(RTLD_DEFAULT, "PyGILState_Ensure"));
+  static GILRelease gilRelease = reinterpret_cast<GILRelease>(dlsym(RTLD_DEFAULT, "PyGILState_Release"));
+  static GetFrame getFrame = reinterpret_cast<GetFrame>(dlsym(RTLD_DEFAULT, "PyEval_GetFrame"));
+  static FrameGetBack getBack = reinterpret_cast<FrameGetBack>(dlsym(RTLD_DEFAULT, "PyFrame_GetBack"));
+  static FrameGetCode getCode = reinterpret_cast<FrameGetCode>(dlsym(RTLD_DEFAULT, "PyFrame_GetCode"));
+  static FrameGetLine getLine = reinterpret_cast<FrameGetLine>(dlsym(RTLD_DEFAULT, "PyFrame_GetLineNumber"));
+  static DecRef decRef = reinterpret_cast<DecRef>(dlsym(RTLD_DEFAULT, "Py_DecRef"));
+  if (!gilCheck || !gilEnsure || !gilRelease || !getFrame || !getBack || !getCode ||
+      !getLine || !decRef)
+    return 0;
+  const bool alreadyHeld = gilCheck();
+  const int gilState = alreadyHeld ? 0 : gilEnsure();
+  uint64_t h = 1469598103934665603ULL;
+  bool any = false;
+  PyFrameObject* frame = getFrame();  // borrowed reference
+  bool ownedFrame = false;
+  for (int depth = 0; frame && depth < kMaxPythonFrames; depth++) {
+    if (PyCodeObject* code = getCode(frame)) {  // new reference
+      const uintptr_t ptr = reinterpret_cast<uintptr_t>(code);
+      const int line = getLine(frame);
+      h = hashBytes(h, &ptr, sizeof ptr);
+      h = hashBytes(h, &line, sizeof line);
+      any = true;
+      decRef(reinterpret_cast<PyObject*>(code));
+    }
+    PyFrameObject* back = getBack(frame);  // new reference
+    if (ownedFrame) decRef(reinterpret_cast<PyObject*>(frame));
+    frame = back;
+    ownedFrame = frame != nullptr;
+  }
+  if (ownedFrame) decRef(reinterpret_cast<PyObject*>(frame));
+  if (!alreadyHeld) gilRelease(gilState);
+  return any ? (h ? h : 1) : 0;
+}
+
+// The kernel a launch callback launches (CUfunction or host stub), 0 if none
+uintptr_t launchedKernel(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
+                         const CUpti_CallbackData* cb) {
+  const void* p = cb->functionParams;
+  if (p == nullptr) return 0;
+  if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {
+    switch (cbid) {
+      case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel:
+      case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz:
+        return reinterpret_cast<uintptr_t>(static_cast<const cuLaunchKernel_params*>(p)->f);
+      case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx:
+      case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx_ptsz:
+        return reinterpret_cast<uintptr_t>(static_cast<const cuLaunchKernelEx_params*>(p)->f);
+      default: return 0;
+    }
+  }
+  switch (cbid) {
+    case CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000:
+    case CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_ptsz_v7000:
+      return reinterpret_cast<uintptr_t>(static_cast<const cudaLaunchKernel_v7000_params*>(p)->func);
+    case CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_v11060:
+    case CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_ptsz_v11060:
+      return reinterpret_cast<uintptr_t>(
+          static_cast<const cudaLaunchKernelExC_v11060_params*>(p)->func);
+    default: return 0;
+  }
+}
+
+// the stack this thread captured last, and for which correlation id
+thread_local uint32_t t_lastCorr = 0, t_lastStack = 0;
+thread_local bool t_haveLast = false;
 
 void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
                           const CUpti_CallbackData* cb) {
@@ -677,11 +772,50 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
     g_state->launches.emplace_back(cb->correlationId, lts);
   }
 
-  // sample 1-in-N launch sites; N is steered by the overhead governor
   const uint64_t seq = g_launchSeq.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t cb_t0 = monoNs();
+
+  // A runtime launch calls into the driver, and CUPTI reports that nested
+  // driver call with the same correlation id: same launch, same callchain.
+  if (t_haveLast && t_lastCorr == cb->correlationId) {
+    uint64_t ts = 0;
+    cuptiGetTimestamp(&ts);
+    std::lock_guard<std::mutex> lk(g_state->mu);
+    g_state->corr2stack.push_back({cb->correlationId, t_lastStack, internName(fn), ts});
+    g_sampled.fetch_add(1, std::memory_order_relaxed);
+    g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
+    return;
+  }
+
+  // A launch site seen before -- same Python chain (code object + line), same
+  // API, same kernel -- reuses its stack: the native unwind, ~4.5 us of the
+  // ~5 us a capture costs, is skipped. Only Python threads are keyed: a native
+  // caller has nothing cheap that tells its call sites apart.
+  uint64_t key = pythonChainKey();
+  if (key) {
+    const uint32_t c = cbid;
+    const uintptr_t kern = launchedKernel(domain, cbid, cb);
+    key = hashBytes(key, &domain, sizeof domain);
+    key = hashBytes(key, &c, sizeof c);
+    key = hashBytes(key, &kern, sizeof kern);
+    std::lock_guard<std::mutex> lk(g_state->mu);
+    auto it = g_state->siteIds.find(key);
+    if (it != g_state->siteIds.end()) {
+      uint64_t ts = 0;
+      cuptiGetTimestamp(&ts);
+      g_state->corr2stack.push_back({cb->correlationId, it->second, internName(fn), ts});
+      t_lastCorr = cb->correlationId;
+      t_lastStack = it->second;
+      t_haveLast = true;
+      g_sampled.fetch_add(1, std::memory_order_relaxed);
+      g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
+      return;
+    }
+  }
+
+  // a new site: capture it, 1-in-N; N is steered by the overhead governor
   const uint32_t nth = g_sampleN.load(std::memory_order_relaxed);
   if (nth > 1 && seq % nth != 0) return;
-  const uint64_t cb_t0 = monoNs();
   g_sampled.fetch_add(1, std::memory_order_relaxed);
 
   uint64_t ts = 0;
@@ -709,7 +843,11 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
     s.stacks.push_back({std::vector<void*>(frames, frames + n), std::move(pythonFrames)});
     s.stackIds.emplace(h, id);
   }
+  if (key) s.siteIds.emplace(key, id);
   s.corr2stack.push_back({cb->correlationId, id, internName(fn), ts});
+  t_lastCorr = cb->correlationId;
+  t_lastStack = id;
+  t_haveLast = true;
   g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
 }
 

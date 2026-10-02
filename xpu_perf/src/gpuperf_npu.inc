@@ -219,10 +219,119 @@ static bool npuOpsFromTrace(const std::string& path, const std::vector<NpuCallRe
   return true;
 }
 
+// furiosa-llm's EDF profiler (EDF_PROFILER_OUTPUT_PATH, TUC_PROFILE_LEVEL=info):
+// one CSV row per executed program, in execution order -- leader PE group,
+// program name (e.g. "Attention(AttentionBucket { batch_size: 1, ... }) #0")
+// and its cycles. No timestamps; the counters supply those.
+struct EdfRow { int64_t chip, pe, peEnd, cyc; std::string name; };
+
+static std::vector<EdfRow> npuReadEdf(const std::string& path) {
+  std::vector<EdfRow> out;
+  std::string text;
+  if (!readFile(path, text)) return out;
+  size_t i = 0;
+  bool header = true;
+  while (i < text.size()) {
+    size_t j = text.find('\n', i);
+    if (j == std::string::npos) j = text.size();
+    std::string line = text.substr(i, j - i);
+    i = j + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty()) continue;
+    if (header) { header = false; continue; }  // leader_device,name,cycle
+    std::vector<std::string> f;
+    std::string cur;
+    bool quoted = false;
+    for (size_t k = 0; k < line.size(); k++) {
+      const char ch = line[k];
+      if (quoted) {
+        if (ch == '"' && k + 1 < line.size() && line[k + 1] == '"') { cur += '"'; k++; }
+        else if (ch == '"') quoted = false;
+        else cur += ch;
+      } else if (ch == '"') {
+        quoted = true;
+      } else if (ch == ',') {
+        f.push_back(cur);
+        cur.clear();
+      } else {
+        cur += ch;
+      }
+    }
+    f.push_back(cur);
+    if (f.size() < 3) continue;
+    unsigned chip = 0, a = 0, b = 0;
+    int used = 0;
+    if (sscanf(f[0].c_str(), "npu%upe%u%n", &chip, &a, &used) != 2) continue;
+    b = a;
+    if (f[0][(size_t)used] == '-') sscanf(f[0].c_str() + used, "-%u", &b);
+    out.push_back({(int64_t)chip, (int64_t)a, (int64_t)b, strtoll(f[2].c_str(), nullptr, 10), f[1]});
+  }
+  return out;
+}
+
+// Lines EDF programs up with counter changes, in order. A change normally is
+// one program; a change that took several (they finished within one poll) has
+// task cycles = their sum plus a per-task overhead the EDF figure leaves out
+// (seen 3k-25k cycles). Returns (first row, count) per change, count 0 when
+// nothing fits; then the next rows offset where three changes fit one-to-one
+// is searched to resync.
+static std::vector<std::pair<size_t, size_t>> npuAlignEdf(const std::vector<int64_t>& D,
+                                                          const std::vector<int64_t>& c) {
+  const int64_t kOmax = 40000;
+  std::vector<std::pair<size_t, size_t>> out;
+  size_t i = 0;
+  for (size_t j = 0; j < D.size(); j++) {
+    size_t got = 0;
+    int64_t sum = 0;
+    for (size_t n = 1; n <= 32 && i + n <= c.size(); n++) {
+      sum += c[i + n - 1];
+      if (sum > D[j]) break;
+      if (D[j] - sum <= (int64_t)n * kOmax) { got = n; break; }
+    }
+    if (got == 0) {
+      for (size_t skip = 1; skip <= 8 && got == 0; skip++) {
+        const size_t k = i + skip;
+        bool fits = true;
+        for (size_t q = 0; q < 3 && fits; q++)
+          fits = k + q < c.size() && j + q < D.size() && D[j + q] >= c[k + q] &&
+                 D[j + q] - c[k + q] <= kOmax;
+        if (fits) { i = k; got = 1; }
+      }
+      if (got == 0) { out.push_back({i, 0}); continue; }
+    }
+    out.push_back({i, got});
+    i += got;
+  }
+  return out;
+}
+
+// Launch sites by containment, for submitters that run many tasks per call
+// (furiosa-llm's LLM.generate runs a whole prefill + decode inside one call):
+// each task takes the latest submitting call that began before it. Returns
+// how many tasks started after that call had already returned.
+static size_t npuMatchContain(const std::vector<NpuCallRec>& calls,
+                              const std::vector<int64_t>& subs, std::vector<NpuOp>& ops) {
+  size_t k = 0, late = 0;
+  for (NpuOp& o : ops) {  // ops are sorted by start
+    while (k + 1 < subs.size() && calls[(size_t)subs[k + 1]].b <= o.b) k++;
+    if (subs.empty() || calls[(size_t)subs[k]].b > o.b) continue;
+    o.call = subs[k];
+    o.subTs = calls[(size_t)subs[k]].b;
+    if (o.b > calls[(size_t)subs[k]].e) late++;
+  }
+  return late;
+}
+
 // PE counters -> one op per task. *groups gets the number of PE groups.
+// With EDF rows, each task is named after its program (rows of the group's own
+// leader; a group with none borrows another group's on the same chip when at
+// least 90% of its changes line up -- tensor-parallel groups run the same
+// programs) and a change holding several programs is split back into them.
+// *edfNamed counts tasks so named.
 static bool npuOpsFromCounters(const std::string& path, const std::vector<NpuCallRec>& calls,
-                               std::vector<NpuOp>& ops, size_t* groupsN, size_t* subsN,
-                               size_t* late) {
+                               const std::vector<EdfRow>& edf, std::vector<NpuOp>& ops,
+                               size_t* groupsN, size_t* subsN, size_t* late,
+                               size_t* edfNamed) {
   struct Row { int64_t t0, t, chip, pe, peEnd, cyc, task, hz; bool base; };
   std::vector<Row> rows;
   forEachJsonLine(path, [&](const gj::Value& v) {
@@ -236,8 +345,11 @@ static bool npuOpsFromCounters(const std::string& path, const std::vector<NpuCal
     auto k = std::make_tuple(r.chip, r.pe, r.peEnd);
     if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
   }
+  *edfNamed = 0;
   for (const auto& key : keys) {
     const int64_t chip = std::get<0>(key), pe = std::get<1>(key), peEnd = std::get<2>(key);
+    std::vector<NpuOp> gops;
+    std::vector<int64_t> gdk;  // task cycles of each of gops
     const std::string name = pe == peEnd ? fmt("pe%ld task", (long)pe)
                                          : fmt("pe%ld-%ld task", (long)pe, (long)peEnd);
     // segments: a counter that goes backwards (device reopened) starts over
@@ -295,16 +407,65 @@ static bool npuOpsFromCounters(const std::string& path, const std::vector<NpuCal
       for (const Change& c : ch) {
         const int64_t end = tRef + (int64_t)std::floor(icpt + slope * (double)c.x + 0.5);
         const int64_t busy = (int64_t)std::floor((double)c.dk * slope + 0.5);
-        ops.push_back({end - busy, end, chip, pe, name, 0, -1, -1});
+        gops.push_back({end - busy, end, chip, pe, name, 0, -1, -1});
+        gdk.push_back(c.dk);
       }
     }
+    // EDF rows for this group: its own, else another leader's on this chip
+    std::vector<size_t> rowsOf;
+    bool borrowed = false;
+    for (size_t i = 0; i < edf.size(); i++)
+      if (edf[i].chip == chip && edf[i].pe == pe && edf[i].peEnd == peEnd) rowsOf.push_back(i);
+    if (rowsOf.empty()) {
+      for (size_t i = 0; i < edf.size(); i++)
+        if (edf[i].chip == chip &&
+            (rowsOf.empty() || (edf[i].pe == edf[rowsOf[0]].pe &&
+                                edf[i].peEnd == edf[rowsOf[0]].peEnd)))
+          rowsOf.push_back(i);
+      borrowed = true;
+    }
+    if (!rowsOf.empty() && !gops.empty()) {
+      std::vector<int64_t> cyc;
+      for (size_t i : rowsOf) cyc.push_back(edf[i].cyc);
+      std::vector<std::pair<size_t, size_t>> al = npuAlignEdf(gdk, cyc);
+      size_t fit = 0;
+      for (const auto& a : al) fit += a.second > 0;
+      if (!borrowed || 10 * fit >= 9 * al.size()) {
+        std::vector<NpuOp> named;
+        for (size_t k = 0; k < gops.size(); k++) {
+          const NpuOp& o = gops[k];
+          const size_t r0 = al[k].first, n = al[k].second;
+          if (n == 0) { named.push_back(o); continue; }
+          int64_t sum = 0;
+          for (size_t q = 0; q < n; q++) sum += cyc[r0 + q];
+          int64_t cursor = o.b;
+          for (size_t q = 0; q < n; q++) {
+            const int64_t len = q + 1 == n ? o.e - cursor
+                                           : (int64_t)std::floor((double)(o.e - o.b) *
+                                                                     (double)cyc[r0 + q] /
+                                                                     (double)sum + 0.5);
+            NpuOp part = o;
+            part.b = cursor;
+            part.e = cursor + len;
+            part.name = edf[rowsOf[r0 + q]].name;
+            named.push_back(part);
+            cursor += len;
+          }
+          *edfNamed += n;
+        }
+        gops.swap(named);
+      }
+    }
+    ops.insert(ops.end(), gops.begin(), gops.end());
   }
   std::stable_sort(ops.begin(), ops.end(),
                    [](const NpuOp& x, const NpuOp& y) { return x.b < y.b; });
   std::vector<size_t> order(ops.size());
   for (size_t i = 0; i < ops.size(); i++) order[i] = i;
   std::vector<int64_t> subs = npuSubmitters(calls, ops.size());
-  *late = npuMatchFifo(calls, subs, ops, order);
+  // a submitter called far less often than tasks run launches many per call
+  *late = !subs.empty() && 2 * subs.size() < ops.size() ? npuMatchContain(calls, subs, ops)
+                                                         : npuMatchFifo(calls, subs, ops, order);
   *groupsN = keys.size();
   *subsN = subs.size();
   return true;
@@ -411,7 +572,7 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   });
 
   std::vector<NpuOp> ops;
-  size_t tasks = 0, subs = 0, late = 0, groups = 0;
+  size_t tasks = 0, subs = 0, late = 0, groups = 0, edfNamed = 0;
   bool fromLaunch = false;
   const bool trace = exists(src + "npu_trace.json");
   if (trace) {
@@ -420,8 +581,9 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
       fprintf(stderr, "gpuperf npu-import: %snpu_trace.json unreadable\n", src.c_str());
       return 1;
     }
-  } else if (!npuOpsFromCounters(src + "npu_counters.jsonl", calls, ops, &groups, &subs,
-                                 &late)) {
+  } else if (!npuOpsFromCounters(src + "npu_counters.jsonl", calls,
+                                 npuReadEdf(src + "npu_edf.csv"), ops, &groups, &subs, &late,
+                                 &edfNamed)) {
     fprintf(stderr, "gpuperf npu-import: no NPU device data for pid %s\n", pid.c_str());
     return 1;
   }
@@ -553,8 +715,9 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   else
     fprintf(stderr,
             "[gpuperf] npu%s: %zu tasks from PE counters (%zu PE group%s), %zu submissions, "
-            "%ld records linked to a launch site%s%s\n",
+            "%ld records linked to a launch site%s%s%s\n",
             pid.c_str(), tasks, groups, groups == 1 ? "" : "s", subs, (long)linked,
+            edfNamed ? fmt("; %zu tasks named from the EDF profiler", edfNamed).c_str() : "",
             traced ? fmt("; op detail: %zu tasks traced, %zu projected from them", traced,
                          projected).c_str() : "",
             late ? fmt(" — %zu tasks had no submission of their own", late).c_str() : "");

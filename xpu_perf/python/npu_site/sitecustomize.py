@@ -8,10 +8,10 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
    span and callchain -- the NPU's equivalent of a CUDA launch site -- by the
    tracer (libgpuperf.so, already preloaded). Two ways, GPUPERF_NPU_HOOK:
 
-   wrap (default)  wraps furiosa-torch's submit path, Runnable.forward and
-                   TpModule.forward, in a Python function that calls
-                   gpuperf_npu_begin/end. Costs a few us per submission and
-                   nothing anywhere else.
+   wrap (default)  wraps the submit paths -- furiosa-torch's Runnable.forward
+                   and TpModule.forward, furiosa-llm's LLM.generate -- in a
+                   Python function that calls gpuperf_npu_begin/end. Costs a
+                   few us per submission and nothing anywhere else.
    profile         installs a C-level profile hook (gpuperf_npu_install) on
                    every thread that records any call into a furiosa built-in
                    method. Needs no knowledge of the framework, but a profile
@@ -33,6 +33,15 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
    The traced program must not start a Profiler of its own: the SDK allows
    one per process. ProfileScope.TaskOnly is not offered: its task spans
    carry no duration on 2026.3.0.
+
+3. Program names for furiosa-llm. Its native engine runs prefill and decode
+   inside one LLM.generate call, as programs per layer ("Tokenwise", "Attention"
+   buckets). Its EDF profiler logs every program run with its cycles, at no
+   measurable cost (qwen2.5-0.5b, 64 tokens: 502/520 vs 514/492 ms); this turns
+   it on (TUC_PROFILE_LEVEL=info, EDF_PROFILER_OUTPUT_PATH=<pid>.npu_edf.csv)
+   unless GPUPERF_NPU_EDF=0 or the program set either itself, and npu-import
+   names each counter task after its program. It cannot run alongside
+   FURIOSA_PROFILER_OUTPUT_PATH, so that one being set turns it off too.
 
 A sitecustomize that this one shadows is still run, so an environment that
 ships its own keeps working.
@@ -128,13 +137,51 @@ class _DetailSampler:
         _profiler_close(p)
 
 
-def _wrap_submit(module):
-    """Wraps the submit methods of furiosa.torch._module.runnable."""
+def _wrap_calls(owner, attrs, begin, end):
+    """Wraps owner.<attr> for each attr in gpuperf_npu_begin/end."""
+    for attr in attrs:
+        orig = owner.__dict__.get(attr)
+        if orig is None or getattr(orig, "_gpuperf", False):
+            continue
+        label = f"{owner.__name__}.{attr}".encode()
+
+        def make(orig, label):
+            @functools.wraps(orig)
+            def call(*args, **kwargs):
+                begin(label, 1)  # 1: leave this wrapper's frame out of the callchain
+                try:
+                    return orig(*args, **kwargs)
+                finally:
+                    end()
+            call._gpuperf = True
+            return call
+
+        setattr(owner, attr, make(orig, label))
+
+
+def _tracer_calls():
     begin, end = _tracer("gpuperf_npu_begin"), _tracer("gpuperf_npu_end")
     if begin is None or end is None:
-        return
+        return None, None
     begin.argtypes, begin.restype = [ctypes.c_char_p, ctypes.c_int], None
     end.argtypes, end.restype = [], None
+    return begin, end
+
+
+def _wrap_llm(module):
+    """Wraps furiosa_llm.api.LLM.generate: the native engine runs every
+    prefill and decode step inside it, so it is the launch site of them all."""
+    begin, end = _tracer_calls()
+    cls = getattr(module, "LLM", None)
+    if begin is not None and cls is not None:
+        _wrap_calls(cls, ("generate",), begin, end)
+
+
+def _wrap_submit(module):
+    """Wraps the submit methods of furiosa.torch._module.runnable."""
+    begin, end = _tracer_calls()
+    if begin is None:
+        return
     import torch
 
     sampler = None
@@ -243,13 +290,31 @@ class _AfterImport(importlib.abc.MetaPathFinder):
         return spec
 
 
+def _enable_edf():
+    if os.environ.get("GPUPERF_NPU_EDF", "1") == "0":
+        return
+    # set by this hook in a parent process (children inherit the environment):
+    # re-point it at this process's own file rather than share the parent's
+    inherited = bool(os.environ.get("GPUPERF_EDF_OWNER"))
+    if not inherited and any(os.environ.get(v) for v in (
+            "EDF_PROFILER_OUTPUT_PATH", "TUC_PROFILE_LEVEL", "FURIOSA_PROFILER_OUTPUT_PATH")):
+        return  # the program profiles itself; leave it alone
+    out = os.environ.get("GPUPERF_OUT") or "gperf.data"
+    os.makedirs(out, exist_ok=True)
+    os.environ["TUC_PROFILE_LEVEL"] = "info"
+    os.environ["EDF_PROFILER_OUTPUT_PATH"] = os.path.join(out, f"{os.getpid()}.npu_edf.csv")
+    os.environ["GPUPERF_EDF_OWNER"] = str(os.getpid())
+
+
 _chain()
+_enable_edf()
 _hooks = {}
 _mode = os.environ.get("GPUPERF_NPU_HOOK", "wrap").lower()
 if _mode == "profile":
     _install_profile_hook()
 elif _mode == "wrap":
     _hooks["furiosa.torch._module.runnable"] = _wrap_submit
+    _hooks["furiosa_llm.api"] = _wrap_llm
 # torch loads furiosa-torch through its device-backend entry point, the module
 # furiosa.torch._register, whose import registers the backend and installs the
 # runtime's global tracing subscriber. The Profiler installs one too and only

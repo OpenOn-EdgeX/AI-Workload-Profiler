@@ -33,6 +33,13 @@ PyTorch는 CUDA 연산 중 GIL을 해제하므로 frame 수집 시 callback이 �
 - `lib/libgpuperf.so` (LD_PRELOAD, CUPTI 기반)
   - **Callback API**: 모든 runtime/driver launch·memcpy·memset API 진입 시점에
     `backtrace()`로 CPU 콜스택 캡처, correlation ID → stack 매핑 저장 (스택은 dedup)
+  - **launch 지점 캐시**: 캡처 비용의 대부분(콜백당 ~4.5 µs)은 네이티브 unwind 다. Python
+    스레드의 launch 는 (Python 콜체인의 code 객체+줄, API, 커널 핸들) 을 키로 이미 본 지점이면
+    스택을 재사용하고 처음 보는 지점만 전수 캡처한다. runtime launch 안에서 같은 correlation
+    ID 로 다시 오는 driver 콜백은 직전 스택을 그대로 쓴다. 그래서 1-in-N 콜체인 샘플링이 거의
+    걸리지 않고 `[unknown launch site]` 가 사라진다 (resnet18 GPU+NPU: 21% → 0%, Qwen2.5-0.5B
+    HF generate 289,485 레코드 → 0). launch 만 하는 루프에서 launch 당 +2.2 µs (전수 캡처
+    +10.7 µs). Python 이 아닌 호출자는 키가 없어 예전처럼 샘플링한다
   - **Activity API**: `CONCURRENT_KERNEL`/`MEMCPY`/`MEMSET` 레코드로 GPU에서의
     실제 실행 구간(start/end ns)과 correlation ID 수집
   - 프로세스 종료 시 `$GPUPERF_OUT/<pid>.*` JSONL로 덤프 (멀티프로세스 안전)
@@ -228,8 +235,9 @@ RNGD 의 PE 마다 sysfs `rngd_mgmt/rngd!npu<c>pe<p>/metrics` 에 카운터 두 
 task 마다 [시작, 끝] 이 나온다: 끝 = 갱신 시점의 `CycleCount`, 시작 = 끝 − Δ`TaskCycleCount`.
 
 - tracer 의 폴러 스레드가 이 프로세스가 연 PE 그룹(`/proc/self/fd` 의 `/dev/rngd/npu0pe0-3`)의
-  `metrics` 를 `--npu-period`(기본 100 µs) 마다 읽어 변화만 `<pid>.npu_counters.jsonl` 에 남긴다.
-  fusion 된 그룹은 PE 들이 같은 값을 내므로 첫 PE 만 읽는다
+  `metrics` 를 `--npu-period`(기본 20 µs, 실제 ~27 µs) 마다 읽어 변화만 `<pid>.npu_counters.jsonl` 에
+  남긴다. 스레드의 timer slack 을 1 µs 로 줄이고(기본 50 µs 면 20 µs sleep 이 ~70 µs), 20 ms 동안
+  변화가 없으면 1 ms 폴링으로 물러난다. fusion 된 그룹은 PE 들이 같은 값을 내므로 첫 PE 만 읽는다
 - 두 카운터는 원자적으로 갱신되지 않아 한쪽만 바뀐 읽기는 한 번 다시 읽는다
 - 디바이스 시각 = `CycleCount` 를 변화를 사이에 둔 두 폴링 시각의 중점에 최소제곱으로 맞춘 값
 - 한 폴링 주기 안에 끝난 task 두 개는 하나로 합쳐진다. 카운터만으로는 op 단위(TuExec/DMA) 구분이 없다 — 아래 op 샘플링
@@ -271,6 +279,42 @@ task 와 제출은 시간으로 짝짓는다 — 디바이스 쪽에 호스트 �
 (호스트가 앞서 달려 resnet18 은 첫 task 가 끝나기 전에 execute 가 ~15 개 쌓이므로 "직전 호출"
 규칙은 한 칸씩 밀린다), 트레이스는 런타임의 `Stream::launch` 구간과 FIFO.
 
+### LLM (furiosa-llm)
+
+```bash
+gpuperf record --npu --with-perf -o outputs/llm_mix -- \
+    python test/llm_mix.py --artifact <furiosa-llm 아티팩트> --gpu   # 같은 Qwen2.5-0.5B 를 GPU·NPU 에서
+```
+
+```
+# gpuperf report — 289485 GPU + 28215 NPU records, 454 unique launch stacks, 3 process(es)
+# GPU 0: busy 1474.93 ms / window 7198.39 ms (20.5% util)
+# NPU 0: busy 1609.34 ms / window 6467.60 ms (24.9% util)
+
+    41.18%  1905.423  13906  [NPU] Tokenwise(TokenwiseBucket { input_size: 128 }) #0
+    22.35%  1034.287  13147  [NPU] Attention(AttentionBucket { batch_size: 128, attention_size: 1024, kv_cache_size: 1023 }) #0
+    16.30%   754.332  42168  [GPU] internal::gemvx::kernel<int, int, __nv_bfloat16, ...>
+     3.14%   145.427    424  [NPU] Tokenwise(TokenwiseBucket { input_size: 1024 }) #0
+
+main (llm_mix.py:83) → LLM.generate → [NPU] Tokenwise(TokenwiseBucket { input_size: 128 }) #0
+… → forward (modeling_qwen2.py:46) → forward (linear.py:134) → cuLaunchKernel → [GPU] gemvx::kernel<…>
+```
+
+- furiosa-llm 은 네이티브 엔진이 `LLM.generate` 한 번 안에서 prefill·decode 전체를 레이어마다
+  프로그램 단위(`Tokenwise`/`Attention` 버킷)로 돌린다. 호스트 쪽 launch 지점은 `LLM.generate`
+  (wrap 이 감싼다)이고, 호출 하나가 task 를 수천 개 돌리므로 task 는 FIFO 대신 시작 시각을
+  포함하는 호출에 붙는다 (제출 메서드 호출 수가 task 수의 절반 미만이면 이 방식)
+- **프로그램 이름**: furiosa-llm 의 EDF 프로파일러가 실행한 프로그램마다 이름과 cycle 을 CSV 로
+  남긴다 (`TUC_PROFILE_LEVEL=info`, `EDF_PROFILER_OUTPUT_PATH`; 64토큰 생성 502/520 vs 514/492 ms
+  로 비용은 노이즈 안). sitecustomize 가 `<pid>.npu_edf.csv` 로 켜고(`GPUPERF_NPU_EDF=0` 이면 끔,
+  프로그램이 직접 설정했으면 건드리지 않음), npu-import 가 CSV 행을 카운터 task 에 순서대로 맞춰
+  이름을 붙인다. CSV 엔 시각이 없고 카운터의 Δtask 는 EDF cycle + task 당 3k–25k cycle 이라,
+  한 폴링 안에 끝나 합쳐진 변화는 cycle 합으로 다시 쪼개고 어긋나면 재동기한다.
+  CSV 에 행이 없는 PE 그룹(텐서 병렬의 pe4-7)은 같은 칩 리더의 행을 빌리되 90% 이상 맞을 때만
+- 오버헤드 (`llm_mix.py --gpu --rounds 2`, 32토큰 × 8회): NPU 255.3 vs 259.5 ms (0%),
+  GPU 512.5 vs 309.1 ms (+66%) — HF generate 는 생성 1회에 launch ~3.2만 번이고 Python 스택이
+  깊어(~60 프레임) launch 마다 콜체인 키(프레임당 code 객체+줄)를 계산하는 비용이 쌓인다
+
 ### 공통
 
 - **`gpuperf npu-import`** (record --npu 가 끝나면 자동 실행) 가 둘을 의사 프로세스
@@ -290,13 +334,13 @@ task 와 제출은 시간으로 짝짓는다 — 디바이스 쪽에 호스트 �
 | 〃 `--npu-trace` (SDK 프로파일러) | 1.945 ms | +18.6% |
 | GPU+NPU 번갈아 (`npu_mix.py --gpu`, PRO 6000 MIG 1g.24gb), 없음 | 1.640 ms | — |
 | 〃 GPU 트레이서만 (`record`) | 1.861 ms | +13.5% |
-| 〃 `--npu --npu-detail 0` (카운터 + wrap) | 1.876 ms | +14.4% (NPU 몫 +0.9%) |
+| 〃 `--npu --npu-detail 0` (카운터 + wrap), launch 지점 캐시 전 | 1.876 ms | +14.4% (NPU 몫 +0.9%) |
+| 〃 `--npu` (+ op 샘플), launch 지점 캐시 후 | 1.679 ms | +2.4% |
 | 〃 `--npu` + `GPUPERF_NPU_HOOK=profile` | 1.92–1.99 ms | +17–21% |
 | 〃 `--npu-trace` | 2.15 ms | +31% |
 
-GPU+NPU 에서 남는 +13.5% 는 GPU 쪽 CUPTI 트레이싱이다. batch 1 resnet18 이 iteration 마다
-수백 번 launch 해 CUPTI 의 launch 당 비용이 쌓인 것이고 (BN 을 접지 않은 모델은 +53%),
-overhead governor 는 콜체인 캡처 구간만 재므로 이 비용은 조절하지 못한다.
+캐시 전 GPU+NPU 의 +13.5% 는 GPU 쪽 콜체인 캡처(launch 마다 `backtrace()`)였다 — 위 launch 지점
+캐시로 +2.4% (op 샘플 포함).
 
 GPU 를 같이 쓸 때 (rngd conda env, torch 2.10+cu128):
 
@@ -591,6 +635,7 @@ test/fa_transformer.cu    손으로 쓴 LayerNorm + flash attention
 test/pm_workload.cu       위 + PM 샘플링 (하드웨어 카운터 시계열)
 test/pc_workload.cu       위 + PC 샘플링 (커널 내부 warp PC)
 test/npu_mix.py           resnet18 을 NPU (+ --gpu 면 GPU) 에서 — record --npu 데모
+test/llm_mix.py           Qwen2.5-0.5B 를 NPU(furiosa-llm) (+ --gpu 면 GPU, transformers) 에서
 ```
 
 ## 제약 / 주의

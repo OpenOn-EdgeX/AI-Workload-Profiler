@@ -1017,7 +1017,73 @@ def _npu_ops_from_trace(path, calls):
     return ops, len(task_starts), len(subs), late, bool(launches)
 
 
-def _npu_ops_from_counters(path, calls):
+def _npu_read_edf(path):
+    """furiosa-llm EDF profiler CSV: [(chip, pe, pe_end, cycles, name)] in order."""
+    import csv
+    out = []
+    try:
+        with open(path, newline="") as f:
+            rd = csv.reader(f)
+            next(rd, None)  # leader_device,name,cycle
+            for row in rd:
+                if len(row) < 3:
+                    continue
+                m = re.match(r"npu(\d+)pe(\d+)(?:-(\d+))?", row[0])
+                if not m:
+                    continue
+                a = int(m.group(2))
+                b = int(m.group(3)) if m.group(3) is not None else a
+                mc = re.match(r"\s*([+-]?\d+)", row[2])
+                out.append((int(m.group(1)), a, b, int(mc.group(1)) if mc else 0, row[1]))
+    except OSError:
+        pass
+    return out
+
+
+def _npu_align_edf(D, c):
+    """See npuAlignEdf in src/gpuperf_npu.inc: (first row, count) per change."""
+    omax = 40000
+    out, i = [], 0
+    for j, d in enumerate(D):
+        got, s = 0, 0
+        for n in range(1, 33):
+            if i + n > len(c):
+                break
+            s += c[i + n - 1]
+            if s > d:
+                break
+            if d - s <= n * omax:
+                got = n
+                break
+        if got == 0:
+            for skip in range(1, 9):
+                k = i + skip
+                if all(k + q < len(c) and j + q < len(D) and D[j + q] >= c[k + q]
+                       and D[j + q] - c[k + q] <= omax for q in range(3)):
+                    i, got = k, 1
+                    break
+            if got == 0:
+                out.append((i, 0))
+                continue
+        out.append((i, got))
+        i += got
+    return out
+
+
+def _npu_match_contain(calls, subs, ops):
+    k = late = 0
+    for o in ops:
+        while k + 1 < len(subs) and calls[subs[k + 1]][0] <= o["b"]:
+            k += 1
+        if not subs or calls[subs[k]][0] > o["b"]:
+            continue
+        o["call"], o["sub"] = subs[k], calls[subs[k]][0]
+        if o["b"] > calls[subs[k]][1]:
+            late += 1
+    return late
+
+
+def _npu_ops_from_counters(path, calls, edf=()):
     rows = _jsonl(path)
     if not rows:
         return None
@@ -1030,8 +1096,10 @@ def _npu_ops_from_counters(path, calls):
         if k not in keys:
             keys.append(k)
     ops = []
+    edf_named = 0
     for chip, pe, pe_end in keys:
         name = f"pe{pe} task" if pe == pe_end else f"pe{pe}-{pe_end} task"
+        gops, gdk = [], []
         segs, refs, hzs, prev = [], [], [], None
         for r in rows:
             if (r["chip"], r["pe"], r["pe_end"]) != (chip, pe, pe_end):
@@ -1079,12 +1147,46 @@ def _npu_ops_from_counters(path, calls):
             for t0, t, x, dk in ch:
                 end = t_ref + math.floor(icpt + slope * float(x) + 0.5)
                 busy = math.floor(float(dk) * slope + 0.5)
-                ops.append({"b": end - busy, "e": end, "chip": chip, "pe": pe, "name": name,
-                            "kind": 0, "call": -1, "sub": -1})
+                gops.append({"b": end - busy, "e": end, "chip": chip, "pe": pe, "name": name,
+                             "kind": 0, "call": -1, "sub": -1})
+                gdk.append(dk)
+        rows_of = [i for i, e in enumerate(edf) if (e[0], e[1], e[2]) == (chip, pe, pe_end)]
+        borrowed = False
+        if not rows_of:
+            for i, e in enumerate(edf):
+                if e[0] == chip and (not rows_of or (e[1], e[2]) == (edf[rows_of[0]][1],
+                                                                      edf[rows_of[0]][2])):
+                    rows_of.append(i)
+            borrowed = True
+        if rows_of and gops:
+            cyc = [edf[i][3] for i in rows_of]
+            al = _npu_align_edf(gdk, cyc)
+            fit = sum(1 for a in al if a[1] > 0)
+            if not borrowed or 10 * fit >= 9 * len(al):
+                named = []
+                for o, (r0, n) in zip(gops, al):
+                    if n == 0:
+                        named.append(o)
+                        continue
+                    total = sum(cyc[r0:r0 + n])
+                    cursor = o["b"]
+                    for q in range(n):
+                        ln = (o["e"] - cursor if q + 1 == n else
+                              math.floor(float(o["e"] - o["b"]) * float(cyc[r0 + q])
+                                         / float(total) + 0.5))
+                        named.append(dict(o, b=cursor, e=cursor + ln,
+                                          name=edf[rows_of[r0 + q]][4]))
+                        cursor += ln
+                    edf_named += n
+                gops = named
+        ops += gops
     ops.sort(key=lambda o: o["b"])
     subs = _npu_submitters(calls, len(ops))
-    late = _npu_match_fifo(calls, subs, ops, list(range(len(ops))))
-    return ops, len(keys), len(subs), late
+    if subs and 2 * len(subs) < len(ops):
+        late = _npu_match_contain(calls, subs, ops)
+    else:
+        late = _npu_match_fifo(calls, subs, ops, list(range(len(ops))))
+    return ops, len(keys), len(subs), late, edf_named
 
 
 def _npu_expand_samples(samples, calls, ops):
@@ -1164,7 +1266,7 @@ def npu_import_one(indir, pid):
     calls.sort(key=lambda c: (c[0], -c[1]))  # outer before inner at the same start
 
     trace = os.path.exists(src + "npu_trace.json")
-    groups = late = traced = projected = 0
+    groups = late = traced = projected = edf_named = 0
     from_launch = False
     if trace:
         try:
@@ -1174,11 +1276,12 @@ def npu_import_one(indir, pid):
             print(f"gpuperf npu-import: {src}npu_trace.json unreadable", file=sys.stderr)
             return 1
     else:
-        got = _npu_ops_from_counters(src + "npu_counters.jsonl", calls)
+        got = _npu_ops_from_counters(src + "npu_counters.jsonl", calls,
+                                     _npu_read_edf(src + "npu_edf.csv"))
         if got is None:
             print(f"gpuperf npu-import: no NPU device data for pid {pid}", file=sys.stderr)
             return 1
-        ops, groups, subs, late = got
+        ops, groups, subs, late, edf_named = got
         tasks = len(ops)
         samples = sorted(p for p in glob.glob(os.path.join(indir, "*.json"))
                          if os.path.basename(p).startswith(pid + ".npu_sample."))
@@ -1267,6 +1370,7 @@ def npu_import_one(indir, pid):
         print(f"[gpuperf] npu{pid}: {tasks} tasks from PE counters "
               f"({groups} PE group{'' if groups == 1 else 's'}), {subs} submissions, "
               f"{linked} records linked to a launch site"
+              + (f"; {edf_named} tasks named from the EDF profiler" if edf_named else "")
               + (f"; op detail: {traced} tasks traced, {projected} projected from them"
                  if traced else "")
               + (f" — {late} tasks had no submission of their own" if late else ""),
@@ -2747,8 +2851,8 @@ def main():
                     help="also profile the FuriosaAI RNGD NPU: per-task device time from "
                          "the PE hardware counters, launch sites from the host calls; "
                          "imported as NPU records after the run")
-    pr.add_argument("--npu-period", type=lambda v: max(10, int(v)), default=100,
-                    metavar="US", help="PE counter poll period (default 100)")
+    pr.add_argument("--npu-period", type=lambda v: max(10, int(v)), default=20,
+                    metavar="US", help="PE counter poll period (default 20)")
     pr.add_argument("--npu-detail", type=lambda v: max(0, int(v)), default=5, metavar="N",
                     help="op detail: trace N tasks of each program with the SDK profiler "
                          "and project the op mix onto the rest (default 5, 0 = per-task "
