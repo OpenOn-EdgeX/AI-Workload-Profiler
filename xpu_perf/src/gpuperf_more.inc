@@ -220,6 +220,18 @@ static double replay(const Profile& prof,
 
 static int cmdWhatif(const Args& a) {
   Profile prof = load(a.input);
+  // The replay runs each stream in order. An RNGD PE group is not a stream:
+  // its DMA engines and tensor units overlap (up to 6 DMAs at once), so
+  // replaying NPU ops in order would invent a timeline that never happened.
+  size_t npu = 0;
+  for (const Record& r : prof.records) npu += isNpu(r.d);
+  if (npu) {
+    prof.records.erase(std::remove_if(prof.records.begin(), prof.records.end(),
+                                      [](const Record& r) { return isNpu(r.d); }),
+                       prof.records.end());
+    fprintf(stderr, "# note: %zu NPU records left out — whatif replays in-order "
+                    "streams, and RNGD DMA/compute engines run concurrently\n", npu);
+  }
   if (prof.records.empty()) {
     fprintf(stderr, "gpuperf: no GPU activity recorded\n");
     return 1;
@@ -471,6 +483,8 @@ static int cmdFlamegraph(const Args& a) {
     h = (h * 2654435761ULL) % 4294967296ULL;
     if (name.rfind("[GPU", 0) == 0)
       return fmt("rgb(%lu,%lu,%lu)", 80 + h % 60, 170 + h % 60, 80 + h % 40);
+    if (name.rfind("[NPU", 0) == 0)
+      return fmt("rgb(%lu,%lu,%lu)", 70 + h % 50, 130 + h % 50, 200 + h % 50);
     if (name.find("Launch") != std::string::npos ||
         name.find("Memcpy") != std::string::npos ||
         name.find("Memset") != std::string::npos)

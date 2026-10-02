@@ -11,7 +11,7 @@ all: bin/gpuperf lib/libgpuperf.so $(DEMOS)
 # perf / py-spy, each of which only disables the feature that needs it.
 ANALYZER_SRC := src/gpuperf_analyze.cpp
 ANALYZER_DEPS := src/json.hpp src/gpuperf_cmds.inc src/gpuperf_more.inc \
-                 src/gpuperf_record.inc src/gpuperf_grid.inc \
+                 src/gpuperf_record.inc src/gpuperf_npu.inc src/gpuperf_grid.inc \
                  src/gpuperf_view.inc src/gpuperf_tui.inc src/view_html.inc
 
 bin/gpuperf: $(ANALYZER_SRC) $(ANALYZER_DEPS)

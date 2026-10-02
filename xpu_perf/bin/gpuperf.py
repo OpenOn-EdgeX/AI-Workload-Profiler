@@ -47,6 +47,31 @@ SKIP_MODULES = ("libgpuperf", "libcupti", "libcuda.so", "libcudart", "libnvperf"
 
 KIND_NAMES = {0: "kernel", 1: "memcpy", 2: "memset"}
 
+# NPU records (gpuperf npu-import) share the CUDA record format; their device
+# ids start here, so one device id names one GPU or one NPU chip
+NPU_DEVICE_BASE = 1000
+
+
+def is_npu(d):
+    return d >= NPU_DEVICE_BASE
+
+
+def dev_name(d):   # "GPU0" / "NPU0"
+    return f"NPU{d - NPU_DEVICE_BASE}" if is_npu(d) else f"GPU{d}"
+
+
+def dev_title(d):  # "GPU 0" / "NPU 0"
+    return f"NPU {d - NPU_DEVICE_BASE}" if is_npu(d) else f"GPU {d}"
+
+
+def dev_tag(d, what):  # "G-k" / "N-k"
+    return ("N-" if is_npu(d) else "G-") + what
+
+
+def process_count(prof):
+    """npu-import's pseudo-process (npu<pid>) is the same process as <pid>."""
+    return sum(1 for m in prof.metas if m.get("npu") is not True)
+
 
 # ---------------------------------------------------------------- data loading
 
@@ -264,8 +289,8 @@ def build_frames(prof, rec, full_names=False, show_loc=False):
     leaf_name = prof.names[rec["n"]]
     if not full_names and len(leaf_name) > 120:
         leaf_name = leaf_name[:117] + "..."
-    leaf = {"l": "[GPU] " + leaf_name, "m": f"GPU{rec['d']}",
-            "t": "G-k" if rec["k"] == 0 else "G-io"}
+    leaf = {"l": ("[NPU] " if is_npu(rec["d"]) else "[GPU] ") + leaf_name,
+            "m": dev_name(rec["d"]), "t": dev_tag(rec["d"], "k" if rec["k"] == 0 else "io")}
     if key not in prof.corr:
         return [{"l": "[unknown launch site]", "m": "?", "t": "."}, leaf]
     stack_id, api_id, _ = prof.corr[key]
@@ -289,7 +314,8 @@ def build_frames(prof, rec, full_names=False, show_loc=False):
                     or "PyEval_EvalCode" in fr["l"]):
                 insert_at = i + 1
         out[insert_at:insert_at] = py_out
-    out.append({"l": prof.names[api_id], "m": "cuda-api", "t": "."})
+    out.append({"l": prof.names[api_id],
+                "m": "npu-api" if is_npu(rec["d"]) else "cuda-api", "t": "."})
     out.append(leaf)
     return out
 
@@ -346,7 +372,7 @@ def weighted_samples(prof, period, idle=False, full_names=False, show_loc=False,
         for dev, (wall, busy) in device_windows(prof).items():
             gap = wall - busy
             if gap > 0:
-                yield (f"[GPU {dev} idle]",), gap / period, gap
+                yield (f"[{dev_title(dev)} idle]",), gap / period, gap
 
 
 # ------------------------------------------------- per-request attribution
@@ -563,6 +589,14 @@ def parse_target(prof, spec):
 
 def cmd_whatif(args):
     prof = load(args.input)
+    # The replay runs each stream in order. An RNGD PE group is not a stream:
+    # its DMA engines and tensor units overlap (up to 6 DMAs at once), so
+    # replaying NPU ops in order would invent a timeline that never happened.
+    npu = sum(1 for r in prof.records if is_npu(r["d"]))
+    if npu:
+        prof.records = [r for r in prof.records if not is_npu(r["d"])]
+        print(f"# note: {npu} NPU records left out — whatif replays in-order "
+              "streams, and RNGD DMA/compute engines run concurrently", file=sys.stderr)
     if not prof.records:
         sys.exit("gpuperf: no GPU activity recorded")
     if any(launch_ts_of(prof, r) is None for r in prof.records[:100]):
@@ -721,7 +755,15 @@ def cmd_record(args):
     # reads, and `gpuperf grid` prints the launch-site agreement so a stream that
     # tore badly is visible rather than silently believed.
     py_json = os.path.join(outdir, "py_samples.json")
-    inner = ["env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir] + args.cmdline
+    inner = ["env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir]
+    if getattr(args, "npu", False):
+        # python/npu_site/sitecustomize.py installs the NPU host-call hook and
+        # starts the Furiosa SDK profiler once furiosa-torch registers itself
+        site = os.path.join(REPO, "python", "npu_site")
+        pp = os.environ.get("PYTHONPATH")
+        inner += ["PYTHONPATH=" + site + (":" + pp if pp else ""),
+                  "GPUPERF_NPU_SCOPE=" + (os.environ.get("GPUPERF_NPU_SCOPE") or "full")]
+    inner += args.cmdline
     if getattr(args, "with_py", False):
         # py-spy is usually installed into the same env as the interpreter being
         # traced, which is rarely the one running this script and rarely on PATH
@@ -779,6 +821,8 @@ def cmd_record(args):
                       file=sys.stderr)
     except (OSError, ValueError, json.JSONDecodeError):
         pass
+    if getattr(args, "npu", False) and os.path.exists(outdir):
+        cmd_npu_import(argparse.Namespace(input=outdir))
     if getattr(args, "with_py", False) and os.path.exists(py_json):
         print(f"[gpuperf] python stacks in {py_json} ({args.py_rate} Hz, py-spy)",
               file=sys.stderr)
@@ -786,19 +830,249 @@ def cmd_record(args):
         print(f"\n[gpuperf] data in {outdir} — try: gpuperf view -i {args.output}",
               file=sys.stderr)
     else:
-        print("\n[gpuperf] no data written (program did no CUDA work or crashed "
+        print("\n[gpuperf] no data written (program did no CUDA/NPU work or crashed "
               "before exit handlers ran)", file=sys.stderr)
     sys.exit(ret)
 
 
+# ---------------------------------------------------------------- npu-import
+#
+# `record --npu` leaves two NPU files per process next to the tracer's own:
+# <pid>.npu_calls.jsonl, the Python calls into the RNGD runtime the tracer
+# hooked (span + callchain, CLOCK_REALTIME), and <pid>.npu_trace.json, the
+# Chrome trace the Furiosa SDK profiler wrote. This joins the two into a
+# pseudo-process npu<pid> in the tracer's own format, so every command reads
+# NPU work like GPU work. Same algorithm and byte-identical output as
+# src/gpuperf_npu.inc, which has the full rationale.
+
+def json_escape(s):
+    """The tracer's JSON string escaping (non-ASCII passes through as UTF-8)."""
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif o < 0x20:
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _json_num(v, dflt=-1):
+    if isinstance(v, bool) or v is None:
+        return dflt
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, str) and v:
+        try:
+            return int(v)
+        except ValueError:
+            return dflt
+    return dflt
+
+
+def _jsonl(path):
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def npu_import_one(indir, pid):
+    src = os.path.join(indir, pid + ".")
+    dst = os.path.join(indir, "npu" + pid + ".")
+    try:
+        with open(src + "npu_trace.json") as f:
+            trace = json.load(f)
+    except (OSError, ValueError):
+        print(f"gpuperf npu-import: {src}npu_trace.json missing or unreadable",
+              file=sys.stderr)
+        return 1
+    evs = trace.get("traceEvents", []) if isinstance(trace, dict) else trace
+
+    ops, task_starts, launches = [], [], []
+    for e in evs:
+        cat, ph, name = e.get("cat", ""), e.get("ph", ""), e.get("name", "")
+        a = e.get("args") or {}
+        if cat == "Furiosa" and ph == "b":
+            b, en = _json_num(a.get("start_ts")), _json_num(a.get("end_ts"))
+            chip, pe = _json_num(a.get("chip_index"), 0), _json_num(a.get("pe_start"), 0)
+            if name == "Task":
+                if _json_num(a.get("begin_cycle"), 0) != 0:
+                    task_starts.append((b, chip))
+                continue
+            if b < 0 or en < b:
+                continue
+            kind = 0 if "TuExec" in name else 2 if "MemSet" in name else 1
+            ops.append((b, en, chip, pe, name, kind))
+        elif cat == "DeviceRuntime2" and ph == "X" and name == "Stream::launch":
+            launches.append((_json_num(a.get("start_ts")), _json_num(a.get("end_ts"))))
+    if not ops:
+        print(f"gpuperf npu-import: no device ops in {src}npu_trace.json "
+              "(the SDK profiler must run with ProfileScope.Full)", file=sys.stderr)
+        return 1
+    ops.sort(key=lambda o: o[0])
+    task_starts.sort()
+    launches.sort()
+
+    calls = [(v["b"], v["e"], v["tid"], v["n"], v["st"])
+             for v in _jsonl(src + "npu_calls.jsonl")]
+    calls.sort(key=lambda c: (c[0], -c[1]))  # outer before inner at the same start
+    names = [v.get("name", "") for v in _jsonl(src + "names.jsonl")]
+    try:
+        with open(src + "stacks.jsonl") as f:
+            stack_lines = [l.rstrip("\n") for l in f if l.rstrip("\n")]
+    except OSError:
+        stack_lines = []
+    try:
+        with open(src + "meta.json") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        meta = {}
+    rt2cupti = 0
+    p = meta.get("clk_rt") or []
+    if len(p) == 2 and p[0] > 0:
+        rt2cupti = p[0] - p[1]
+
+    if launches:
+        subs = [l[0] for l in launches]
+    else:
+        subs, outer_end = [], -1
+        for c in calls:
+            if c[0] >= outer_end:
+                subs.append(c[0])
+                outer_end = c[1]
+
+    def call_at(t):
+        best = -1
+        for i, c in enumerate(calls):
+            if c[0] > t:
+                break
+            if t <= c[1] and (best < 0 or c[1] - c[0] < calls[best][1] - calls[best][0]):
+                best = i
+        return best
+
+    op_task, t = [], 0
+    for o in ops:
+        while t + 1 < len(task_starts) and task_starts[t + 1][0] <= o[0]:
+            t += 1
+        op_task.append(t)
+    n_tasks = max(len(task_starts), 1)
+    task_call, task_sub = [-1] * n_tasks, [-1] * n_tasks
+    nxt = late = 0
+    for t in range(n_tasks):
+        start = task_starts[t][0] if task_starts else ops[0][0]
+        if nxt < len(subs) and subs[nxt] <= start:
+            task_sub[t] = subs[nxt]
+            nxt += 1
+        elif nxt > 0:
+            task_sub[t] = subs[nxt - 1]
+            late += 1
+        if task_sub[t] >= 0:
+            task_call[t] = call_at(task_sub[t])
+
+    stack_map, name_map, op_name_ids, out_names = {}, {}, {}, []
+
+    def name_id(n):
+        if n in out_names:
+            return out_names.index(n)
+        out_names.append(n)
+        return len(out_names) - 1
+
+    linked = 0
+    with open(dst + "records.jsonl", "w") as fr, \
+            open(dst + "corr2stack.txt", "w") as fc, \
+            open(dst + "stacks.jsonl", "w") as fs:
+        for i, (b, en, chip, pe, name, kind) in enumerate(ops):
+            if name not in op_name_ids:
+                op_name_ids[name] = name_id(name)
+            nid = op_name_ids[name]
+            corr = i + 1
+            fr.write(f'{{"c":{corr},"k":{kind},"n":{nid},"d":{NPU_DEVICE_BASE + chip},'
+                     f'"s":{pe},"b":{b + rt2cupti},"e":{en + rt2cupti},"z":0}}\n')
+            ci = task_call[op_task[i]]
+            if ci < 0:
+                continue
+            c = calls[ci]
+            if c[4] < 0 or c[4] >= len(stack_lines):
+                continue
+            if c[4] not in stack_map:
+                sid = len(stack_map)
+                stack_map[c[4]] = sid
+                line = stack_lines[c[4]]
+                k = line.find('"frames"')
+                fs.write(f'{{"id":{sid},' + ('"frames":[]}' if k < 0 else line[k:]) + "\n")
+            if c[3] not in name_map:
+                name_map[c[3]] = name_id(names[c[3]] if 0 <= c[3] < len(names) else "?")
+            fc.write(f"{corr} {stack_map[c[4]]} {name_map[c[3]]} "
+                     f"{task_sub[op_task[i]] + rt2cupti}\n")
+            linked += 1
+    with open(dst + "names.jsonl", "w") as f:
+        for i, n in enumerate(out_names):
+            f.write(f'{{"id":{i},"name":"{json_escape(n)}"}}\n')
+    with open(dst + "meta.json", "w") as f:
+        f.write(f'{{"pid":{int(meta.get("pid") or 0)},'
+                f'"exe":"{json_escape(meta.get("exe") or "")}","npu":true,'
+                f'"records":{len(ops)},"stacks":{len(stack_map)},'
+                f'"tasks":{len(task_starts)},"submissions":{len(subs)}')
+        clk = meta.get("clk") or []
+        if len(clk) == 2 and len(clk[0]) == 2 and len(clk[1]) == 2:
+            f.write(f',"clk":[[{clk[0][0]},{clk[0][1]}],[{clk[1][0]},{clk[1][1]}]]')
+        f.write("}\n")
+    print(f"[gpuperf] npu{pid}: {len(ops)} device ops in {len(task_starts)} tasks, "
+          f"{len(subs)} submissions "
+          f"({'outermost hooked calls' if not launches else 'runtime Stream::launch'}), "
+          f"{linked} ops linked to a launch site"
+          + (f" — {late} tasks had no submission of their own" if late else ""),
+          file=sys.stderr)
+    return 0
+
+
+def cmd_npu_import(args):
+    indir = resolve_input(args.input)
+    imported = failed = 0
+    for path in sorted(glob.glob(os.path.join(indir, "*.npu_trace.json"))):
+        pid = os.path.basename(path).split(".")[0]
+        if npu_import_one(indir, pid) == 0:
+            imported += 1
+        else:
+            failed += 1
+    if not imported and not failed:
+        print(f"gpuperf npu-import: no *.npu_trace.json in '{indir}' "
+              "(record with `gpuperf record --npu -- <cmd>`)", file=sys.stderr)
+    return 0 if imported else 1
+
+
 def print_header(prof, period, total_ns, nsamples):
     print("# ========")
-    print(f"# gpuperf report — {len(prof.records)} GPU records, "
-          f"{len(prof.stacks)} unique launch stacks, {len(prof.metas)} process(es)")
-    print(f"# sample period: {period} ns of GPU time  "
-          f"(~{nsamples:.0f} samples, {total_ns / 1e6:.2f} ms GPU time total)")
+    npu = sum(1 for r in prof.records if is_npu(r["d"]))
+    if npu:
+        print(f"# gpuperf report — {len(prof.records) - npu} GPU + {npu} NPU records, "
+              f"{len(prof.stacks)} unique launch stacks, {process_count(prof)} process(es)")
+    else:
+        print(f"# gpuperf report — {len(prof.records)} GPU records, "
+              f"{len(prof.stacks)} unique launch stacks, {process_count(prof)} process(es)")
+    what = "device" if npu else "GPU"
+    print(f"# sample period: {period} ns of {what} time  "
+          f"(~{nsamples:.0f} samples, {total_ns / 1e6:.2f} ms {what} time total)")
     for dev, (wall, busy) in sorted(device_windows(prof).items()):
-        print(f"# GPU {dev}: busy {busy / 1e6:.2f} ms / window {wall / 1e6:.2f} ms "
+        print(f"# {dev_title(dev)}: busy {busy / 1e6:.2f} ms / window {wall / 1e6:.2f} ms "
               f"({100.0 * busy / wall if wall else 0:.1f}% util)")
     ns = [m.get("sample_n", 1) for m in prof.metas if m.get("sample_n", 1) > 1]
     if ns:
@@ -880,7 +1154,8 @@ def tui_samples(prof, args):
     if args.idle:
         for dev, (wall, busy) in device_windows(prof).items():
             if wall - busy > 0:
-                yield [{"l": f"[GPU {dev} idle]", "m": f"GPU{dev}", "t": "G-idle"}], \
+                yield [{"l": f"[{dev_title(dev)} idle]", "m": dev_name(dev),
+                        "t": dev_tag(dev, "idle")}], \
                       wall - busy
 
 
@@ -995,7 +1270,7 @@ def cmd_tui(args):
     title = (f"{len(prof.records)} GPU records, {len(prof.stacks)} stacks, "
              f"{total_ns / 1e6:.2f} ms GPU time"
              + (f"  [request {args.request}]" if getattr(args, "request", None) else ""))
-    devs = "  ".join(f"GPU{d}: {100.0 * b / w if w else 0:.1f}% util"
+    devs = "  ".join(f"{dev_name(d)}: {100.0 * b / w if w else 0:.1f}% util"
                      for d, (w, b) in sorted(device_windows(prof).items()))
 
     def run(scr):
@@ -1010,7 +1285,9 @@ def cmd_tui(args):
         # symbol classes, same convention as `gpuperf view` / perf:
         #   [.] CPU native   [py] Python   [G-k] GPU kernel   [G-io] memcpy/memset
         CLASS = {"G-k": ("[G-k] ", RED), "G-io": ("[G-io]", YELLOW),
-                 "G-idle": ("[idle]", GREEN), "py": ("[py]  ", CYAN),
+                 "N-k": ("[N-k] ", RED), "N-io": ("[N-io]", YELLOW),
+                 "G-idle": ("[idle]", GREEN), "N-idle": ("[idle]", GREEN),
+                 "py": ("[py]  ", CYAN),
                  "k": ("[k]   ", MAGENTA)}
         DEFAULT_CLASS = ("[.]   ", WHITE)
         HEAD = CYAN
@@ -1073,7 +1350,8 @@ def cmd_tui(args):
                 pct = 100.0 * ns / total_ns if total_ns else 0
                 mark = ("-" if path in expanded else "+") if kids else " "
                 cls, color = CLASS.get(tag, DEFAULT_CLASS)
-                label = name[6:] if name.startswith("[GPU] ") else name  # class column says it
+                label = (name[6:] if name.startswith(("[GPU] ", "[NPU] "))
+                         else name)  # class column says it
                 if folded:
                     label = f"{label}  ›…{folded}"  # N pass-through frames skipped
                 text = (f"{pct:8.2f}%  {ns / 1e6:9.3f}  "
@@ -1236,6 +1514,8 @@ def cmd_flamegraph(args):
         h = sum(name.encode()) * 2654435761 % 2**32
         if name.startswith("[GPU"):
             return f"rgb({80 + h % 60},{170 + h % 60},{80 + h % 40})"
+        if name.startswith("[NPU"):
+            return f"rgb({70 + h % 50},{130 + h % 50},{200 + h % 50})"
         if "Launch" in name or "Memcpy" in name or "Memset" in name:
             return f"rgb({220 + h % 30},{190 + h % 40},{60 + h % 50})"
         return f"rgb({205 + h % 50},{90 + h % 60},{54 + h % 40})"
@@ -1335,8 +1615,9 @@ def load_cpu_samples(prof, indir, agg, fid, cmdmap):
                 for j in range(i, -1, -1):
                     r = recs[j]
                     if r["b"] <= t < r["e"]:
-                        frames.append(("[GPU-wait] " + prof.names[r["n"]],
-                                       f"GPU{r['d']}", "G-w"))
+                        frames.append((("[NPU-wait] " if is_npu(r["d"]) else "[GPU-wait] ")
+                                       + prof.names[r["n"]],
+                                       dev_name(r["d"]), dev_tag(r["d"], "w")))
                         break
                     if t - r["b"] > maxdur:
                         break
@@ -1803,7 +2084,7 @@ document.getElementById('hdr-in').textContent = D.input;
 document.getElementById('hdr-meta').textContent =
   D.records + ' GPU records · ' + D.stacks + ' unique launch stacks · GPU time ' +
   ms(T) + ' ms' + (D.totalCpu ? ' · CPU time ' + ms(D.totalCpu) + ' ms (perf)' : '') +
-  ' · ' + D.gpus.map(g => 'GPU' + g.dev + ' ' +
+  ' · ' + D.gpus.map(g => (g.dev >= 1000 ? 'NPU' + (g.dev - 1000) : 'GPU' + g.dev) + ' ' +
   (100*g.busy/g.wall).toFixed(1) + '% util').join(' · ');
 document.querySelectorAll('#evtog button').forEach(b => b.onclick = () => {
   ev = b.dataset.ev;
@@ -1846,7 +2127,7 @@ function renderTree(){
     const tm = document.createElement('span');
     tm.className = 'ms'; tm.textContent = ms(n.v) + 'ms';
     const nm = document.createElement('span');
-    nm.className = 'nm' + (n.n.startsWith('[GPU') ? ' gpu' : '');
+    nm.className = 'nm' + (/^\\[(GPU|NPU)/.test(n.n) ? ' gpu' : '');
     const m = n.n.match(/^(.*?)(  \\(.*\\))?$/);
     nm.textContent = m[1];
     if (m[2]) { const l = document.createElement('span');
@@ -1902,7 +2183,7 @@ const PARENT = D.samples.map(s => {
   s.f.forEach((id, i) => {
     const f = F[id];
     if (f.t === 'py') py = i;
-    else if (f.t === '.' && f.m !== 'cuda-api') cpu = i;
+    else if (f.t === '.' && f.m !== 'cuda-api' && f.m !== 'npu-api') cpu = i;
   });
   return py >= 0 ? py : cpu;
 });
@@ -1994,10 +2275,10 @@ function renderFlat(){
     row.appendChild(span('c-cmd', r.cmd));
     const mod = span('c-mod', f.m); mod.title = f.m;
     row.appendChild(mod);
-    const sym = span('c-sym' + (f.t.startsWith('G') ? ' gpu' : ''), '');
+    const sym = span('c-sym' + (/^[GN]-/.test(f.t) ? ' gpu' : ''), '');
     sym.appendChild(span('tag', '[' + f.t + '] '));
     sym.appendChild(document.createTextNode(
-      f.t.startsWith('G') ? f.l.replace(/^\\[GPU\\] /, '') : f.l));
+      /^[GN]-/.test(f.t) ? f.l.replace(/^\\[(GPU|NPU)\\] /, '') : f.l));
     sym.title = f.l;
     row.appendChild(sym);
     row.onclick = () => {
@@ -2075,6 +2356,7 @@ function renderFlame(){
   function color(name){
     let h = 0; for (const ch of name) h = (h*31 + ch.charCodeAt(0)) >>> 0;
     if (name.startsWith('[GPU')) return 'hsl(' + (100+h%40) + ',50%,' + (52+h%12) + '%)';
+    if (name.startsWith('[NPU')) return 'hsl(' + (205+h%30) + ',55%,' + (55+h%12) + '%)';
     if (/Launch|Memcpy|Memset/.test(name))
       return 'hsl(' + (42+h%16) + ',75%,' + (55+h%10) + '%)';
     return 'hsl(' + (8+h%26) + ',65%,' + (58+h%12) + '%)';
@@ -2132,7 +2414,8 @@ def cmd_view(args):
         if dur <= 0:
             continue
         frames = build_frames(prof, r, full_names=True, show_loc=not args.no_lines)
-        key = (cmdmap.get(r["pid"], "?"),
+        # npu-import's npu<pid> is process <pid>
+        key = (cmdmap.get(r["pid"][3:] if r["pid"].startswith("npu") else r["pid"], "?"),
                tuple(fid(f["l"], f["m"], f["t"]) for f in frames), "g")
         a = agg.setdefault(key, [0, 0])
         a[0] += dur
@@ -2141,7 +2424,8 @@ def cmd_view(args):
         for dev, (wall, busy) in device_windows(prof).items():
             gap = wall - busy
             if gap > 0:
-                key = ("-", (fid(f"[GPU {dev} idle]", f"GPU{dev}", "G-idle"),), "g")
+                key = ("-", (fid(f"[{dev_title(dev)} idle]", dev_name(dev),
+                                 dev_tag(dev, "idle")),), "g")
                 agg.setdefault(key, [0, 0])[0] += gap
     if not agg:
         sys.exit("gpuperf: no GPU activity recorded")
@@ -2221,6 +2505,9 @@ def main():
                          "default grid period)")
     pr.add_argument("--call-graph", default="fp",
                     help="perf callchain mode: fp|dwarf|lbr (default fp)")
+    pr.add_argument("--npu", action="store_true",
+                    help="also trace the FuriosaAI RNGD NPU (host calls + SDK device "
+                         "profiler), imported as NPU records after the run")
     pr.add_argument("cmdline", nargs=argparse.REMAINDER)
     pr.set_defaults(func=cmd_record)
 
@@ -2321,13 +2608,20 @@ def main():
     pc.add_argument("-i", "--input", default=DEFAULT_DATA)
     pc.set_defaults(func=cmd_coz)
 
+    pn = sub.add_parser("npu-import",
+                        help="turn record --npu's Furiosa trace into NPU records")
+    pn.add_argument("-i", "--input", default=DEFAULT_DATA)
+    pn.set_defaults(func=cmd_npu_import)
+
     args = p.parse_args()
     if args.func is cmd_record:
         if args.cmdline and args.cmdline[0] == "--":
             args.cmdline = args.cmdline[1:]
         if not args.cmdline:
             p.error("record: missing command (gpuperf record -- <cmd> [args...])")
-    args.func(args)
+    ret = args.func(args)
+    if args.func is cmd_npu_import:
+        sys.exit(ret)
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ struct Args {
   double speedup = 20;
   long top = 50, kernels = 0;
   bool sortGpu = false;
-  bool withPerf = false, withPy = false;
+  bool withPerf = false, withPy = false, npu = false;
   int64_t perfPeriod = 1000000, pyRate = 1000;
   std::string callGraph = "fp";
   int port = 8123;
@@ -77,17 +77,33 @@ static void ensureParent(const std::string& path) {
 
 // ------------------------------------------------------------------- report
 
+// npu-import's pseudo-process (npu<pid>) is the same process as <pid>
+static size_t processCount(const Profile& prof) {
+  size_t n = 0;
+  for (const gj::Value& m : prof.metas)
+    if (m["npu"].type != gj::Value::BOOL || !m["npu"].b) n++;
+  return n;
+}
+
 static void printHeader(const Profile& prof, int64_t period, int64_t totalNs,
                         double nsamples) {
   printf("# ========\n");
-  printf("# gpuperf report — %zu GPU records, %zu unique launch stacks, "
-         "%zu process(es)\n",
-         prof.records.size(), prof.stacks.size(), prof.metas.size());
-  printf("# sample period: %ld ns of GPU time  (~%.0f samples, %.2f ms GPU time "
-         "total)\n", (long)period, nsamples, totalNs / 1e6);
+  size_t npu = 0;
+  for (const Record& r : prof.records) npu += isNpu(r.d);
+  if (npu)
+    printf("# gpuperf report — %zu GPU + %zu NPU records, %zu unique launch stacks, "
+           "%zu process(es)\n", prof.records.size() - npu, npu, prof.stacks.size(),
+           processCount(prof));
+  else
+    printf("# gpuperf report — %zu GPU records, %zu unique launch stacks, "
+           "%zu process(es)\n",
+           prof.records.size(), prof.stacks.size(), processCount(prof));
+  printf("# sample period: %ld ns of %s time  (~%.0f samples, %.2f ms %s time "
+         "total)\n", (long)period, npu ? "device" : "GPU", nsamples, totalNs / 1e6,
+         npu ? "device" : "GPU");
   for (const auto& kv : deviceWindows(prof))
-    printf("# GPU %ld: busy %.2f ms / window %.2f ms (%.1f%% util)\n",
-           (long)kv.first, kv.second.busy / 1e6, kv.second.wall / 1e6,
+    printf("# %s: busy %.2f ms / window %.2f ms (%.1f%% util)\n",
+           devTitle(kv.first).c_str(), kv.second.busy / 1e6, kv.second.wall / 1e6,
            kv.second.wall ? 100.0 * kv.second.busy / kv.second.wall : 0.0);
   int64_t maxN = 1;
   double maxOv = 0;
@@ -261,6 +277,7 @@ static int cmdScript(const Args& a) {
 
 #include "gpuperf_more.inc"
 #include "gpuperf_record.inc"
+#include "gpuperf_npu.inc"
 #include "gpuperf_grid.inc"
 #include "gpuperf_view.inc"
 #include "gpuperf_tui.inc"
@@ -281,7 +298,8 @@ static void usage() {
     "  grid        read CPU and GPU at the same wall-clock instants\n"
     "  requests    per-request GPU time table from req:* marks\n"
     "  whatif      COZ-style virtual-speedup what-if analysis\n"
-    "  coz         report online COZ experiment results\n\n"
+    "  coz         report online COZ experiment results\n"
+    "  npu-import  turn record --npu's Furiosa trace into NPU records\n\n"
     "record:\n"
     "  -o DIR              output trace directory (default outputs/gperf.data)\n"
     "  --with-perf         also sample CPU time with `perf record`\n"
@@ -289,6 +307,8 @@ static void usage() {
     "  --with-py           also sample Python stacks with py-spy\n"
     "  --py-rate HZ        py-spy samples per second (default 1000)\n"
     "  --call-graph MODE   perf callchain mode: fp|dwarf|lbr (default fp)\n"
+    "  --npu               also trace the FuriosaAI RNGD NPU (host calls + SDK device\n"
+    "                      profiler), imported as NPU records after the run\n"
     "  -- <cmd> [args...]  the program to trace\n\n"
     "analysis (all commands):\n"
     "  -i, --input DIR     trace directory (default outputs/gperf.data)\n"
@@ -336,6 +356,7 @@ static int dispatch(int argc, char** argv) {
     else if (o == "--sort") { a.sort = next(); a.sortGpu = (a.sort == "gpu"); }
     else if (o == "--with-perf") a.withPerf = true;
     else if (o == "--with-py") a.withPy = true;
+    else if (o == "--npu") a.npu = true;
     else if (o == "--perf-period") a.perfPeriod = strtoll(next().c_str(), nullptr, 10);
     else if (o == "--py-rate") a.pyRate = strtoll(next().c_str(), nullptr, 10);
     else if (o == "--call-graph") a.callGraph = next();
@@ -359,6 +380,7 @@ static int dispatch(int argc, char** argv) {
   if (a.cmd == "requests") return cmdRequests(a);
   if (a.cmd == "whatif") { if (a.top == 50) a.top = 12; return cmdWhatif(a); }
   if (a.cmd == "coz") return cmdCoz(a);
+  if (a.cmd == "npu-import") return cmdNpuImport(a);
   if (a.cmd == "flamegraph") return cmdFlamegraph(a);
   if (a.cmd == "view") return cmdView(a);
   if (a.cmd == "tui") return cmdTui(a);

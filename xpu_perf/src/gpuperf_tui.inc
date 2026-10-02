@@ -24,8 +24,8 @@ static std::vector<TuiSample> tuiSamples(const Profile& prof, const Args& a) {
     for (const auto& kv : deviceWindows(prof)) {
       int64_t gap = kv.second.wall - kv.second.busy;
       if (gap > 0)
-        out.push_back({{{fmt("[GPU %ld idle]", (long)kv.first),
-                         "GPU" + std::to_string(kv.first), "G-idle"}}, gap});
+        out.push_back({{{"[" + devTitle(kv.first) + " idle]",
+                         devName(kv.first), devTag(kv.first, "idle")}}, gap});
     }
   return out;
 }
@@ -244,7 +244,7 @@ static int cmdTui(Args& a) {
   std::string devs;
   for (const auto& kv : deviceWindows(prof)) {
     if (!devs.empty()) devs += "  ";
-    devs += fmt("GPU%ld: %.1f%% util", (long)kv.first,
+    devs += fmt("%s: %.1f%% util", devName(kv.first).c_str(),
                 kv.second.wall ? 100.0 * kv.second.busy / kv.second.wall : 0.0);
   }
   if (!isatty(1)) {
@@ -332,10 +332,13 @@ static int cmdTui(Args& a) {
       int color = WHITE;
       if (r.tag == "G-k") { cls = "[G-k] "; color = RED; }
       else if (r.tag == "G-io") { cls = "[G-io]"; color = YELLOW; }
-      else if (r.tag == "G-idle") { cls = "[idle]"; color = GREEN; }
+      else if (r.tag == "N-k") { cls = "[N-k] "; color = RED; }
+      else if (r.tag == "N-io") { cls = "[N-io]"; color = YELLOW; }
+      else if (r.tag == "G-idle" || r.tag == "N-idle") { cls = "[idle]"; color = GREEN; }
       else if (r.tag == "py") { cls = "[py]  "; color = CYAN; }
       else if (r.tag == "k") { cls = "[k]   "; color = MAGENTA; }
-      std::string label = r.name.rfind("[GPU] ", 0) == 0 ? r.name.substr(6) : r.name;
+      std::string label = r.name.rfind("[GPU] ", 0) == 0 || r.name.rfind("[NPU] ", 0) == 0
+                              ? r.name.substr(6) : r.name;
       if (r.folded) label += fmt("  ›…%d", r.folded);
       std::string indent((size_t)std::min(r.depth, 12) * 2, ' ');
       std::string text = fmt("%8.2f%%  %9.3f  %8s  %s  %s%s %s", pct, r.ns / 1e6,

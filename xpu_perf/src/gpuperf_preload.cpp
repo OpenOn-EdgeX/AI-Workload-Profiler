@@ -88,6 +88,14 @@ struct LaunchSite {
   uint64_t ts;  // CUPTI clock at API entry — same domain as activity start/end
 };
 
+// A Python call into the FuriosaAI RNGD runtime (see the NPU section below).
+// Stamped with CLOCK_REALTIME, the clock the Furiosa profiler uses for both its
+// host spans and the device events it converts from cycles.
+struct NpuCall {
+  uint64_t b, e;
+  uint32_t tid, nameId, stackId;
+};
+
 // All mutable state lives on the heap and is intentionally leaked: dump() runs
 // from an exit handler, and C++ static-destruction order would otherwise free
 // these containers before (or while) we read them.
@@ -105,6 +113,7 @@ struct State {
   std::unordered_map<std::string, uint32_t> rawNameIds;  // mangled -> id (skips demangle)
   std::vector<GpuRecord> records;
   std::vector<std::pair<uint64_t, std::string>> marks;  // (CUPTI ts, name) from gpuperf_mark()
+  std::vector<NpuCall> npuCalls;
   uint64_t dropped = 0;
   uint64_t cbSeen = 0;   // launch-ish API callbacks handled
   // How much of each (append-only) vector has already been written. A server
@@ -112,6 +121,7 @@ struct State {
   // and, at a few hundred MB, steals enough CPU to visibly slow the workload
   // being measured. Only the new tail is appended.
   size_t dRecords = 0, dStacks = 0, dNames = 0, dCorr = 0, dMarks = 0, dLaunches = 0;
+  size_t dNpuCalls = 0;
   bool dumpedOnce = false;
 };
 State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
@@ -289,6 +299,174 @@ uint32_t internName(const char* raw) {
   s.rawNameIds.emplace(raw, id);
   return id;
 }
+
+// ---- NPU (FuriosaAI RNGD) host side ----------------------------------------
+// The RNGD runtime gives a profiler nothing to hook at launch time: work goes
+// to the device through an io_uring SQPOLL ring (no syscall per submission),
+// and the Rust entry points are not exported. What is observable is the Python
+// boundary -- furiosa-torch reaches the runtime through built-in methods of its
+// pyo3 classes (Runnable.execute, TpModule.run, ...). A C-level profile hook
+// (PyEval_SetProfile) sees those as C_CALL / C_RETURN, so for each call it
+// records the span and the callchain at the call. `gpuperf npu-import` later
+// joins these with the device timeline the Furiosa SDK profiler writes.
+//
+// Installed per thread by python/npu_site/sitecustomize.py (gpuperf record
+// --npu) through gpuperf_npu_install(), which must run with the GIL held.
+namespace npu {
+
+constexpr int kCCall = 4, kCException = 5, kCReturn = 6;  // PyTrace_C_*
+
+// PyCFunctionObject prefix, stable across CPython 3.8-3.12 release builds:
+// PyObject_HEAD, then PyMethodDef* m_ml (whose first field is ml_name), m_self.
+struct CFunc {
+  intptr_t refcnt;
+  void* type;
+  const char* const* ml;
+  PyObject* self;
+};
+
+struct Pending {
+  PyObject* fn;
+  uint64_t b;
+  uint32_t nameId, stackId;
+};
+thread_local std::vector<Pending> t_pending;
+
+std::mutex g_decideMu;
+std::unordered_map<const void*, int64_t> g_decide;  // PyMethodDef* -> nameId, -1 = not NPU
+
+uint64_t realtimeNs() {
+  struct timespec ts = {};
+  clock_gettime(CLOCK_REALTIME, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
+}
+
+std::string pyStr(PyObject* o) {
+  using AsUtf8 = const char* (*)(PyObject*);
+  static AsUtf8 asUtf8 = reinterpret_cast<AsUtf8>(dlsym(RTLD_DEFAULT, "PyUnicode_AsUTF8"));
+  const char* c = (o && asUtf8) ? asUtf8(o) : nullptr;
+  return c ? c : "";
+}
+
+// Is this built-in method part of the NPU runtime? Decided once per method
+// definition: the module of the bound object's type (or of the module itself
+// for module-level functions) must start with one of GPUPERF_NPU_MODULES
+// (default "furiosa"). The profiler's own RecordFunction calls are left out.
+int64_t decide(const CFunc* f) {
+  {
+    std::lock_guard<std::mutex> lk(g_decideMu);
+    auto it = g_decide.find(f->ml);
+    if (it != g_decide.end()) return it->second;
+  }
+  using GetAttr = PyObject* (*)(PyObject*, const char*);
+  using DecRef = void (*)(PyObject*);
+  using ErrClear = void (*)();
+  static GetAttr getAttr = reinterpret_cast<GetAttr>(dlsym(RTLD_DEFAULT, "PyObject_GetAttrString"));
+  static DecRef decRef = reinterpret_cast<DecRef>(dlsym(RTLD_DEFAULT, "Py_DecRef"));
+  static ErrClear errClear = reinterpret_cast<ErrClear>(dlsym(RTLD_DEFAULT, "PyErr_Clear"));
+  static std::vector<std::string> prefixes = [] {
+    std::vector<std::string> v;
+    const char* e = getenv("GPUPERF_NPU_MODULES");
+    std::string list = e && *e ? e : "furiosa";
+    size_t i = 0;
+    while (i <= list.size()) {
+      size_t j = list.find(',', i);
+      if (j == std::string::npos) j = list.size();
+      if (j > i) v.push_back(list.substr(i, j - i));
+      i = j + 1;
+    }
+    return v;
+  }();
+  int64_t verdict = -1;
+  std::string method = f->ml && f->ml[0] ? f->ml[0] : "?";
+  if (getAttr && decRef && f->self) {
+    PyObject* type = reinterpret_cast<PyObject*>(*reinterpret_cast<void* const*>(
+        reinterpret_cast<const char*>(f->self) + sizeof(intptr_t)));
+    std::string owner, module;
+    if (PyObject* n = getAttr(type, "__name__")) { owner = pyStr(n); decRef(n); }
+    if (owner == "module") {  // module-level function: m_self is the module
+      if (PyObject* n = getAttr(f->self, "__name__")) { module = pyStr(n); decRef(n); }
+    } else if (PyObject* m = getAttr(type, "__module__")) {
+      module = pyStr(m);
+      decRef(m);
+    }
+    if (errClear) errClear();
+    bool match = false;
+    for (const std::string& p : prefixes)
+      if (module.compare(0, p.size(), p) == 0) match = true;
+    if (module.find("profiler") != std::string::npos) match = false;
+    if (match) {
+      std::string label = (owner == "module" ? module : owner) + "." + method;
+      std::lock_guard<std::mutex> lk(g_state->mu);
+      verdict = internName(label.c_str());
+    }
+  }
+  std::lock_guard<std::mutex> lk(g_decideMu);
+  g_decide.emplace(f->ml, verdict);
+  return verdict;
+}
+
+// caller must hold g_state->mu
+uint32_t internStack(void** frames, int n, std::vector<PythonFrame>&& py) {
+  State& s = *g_state;
+  uint64_t h = hashFrames(frames, n);
+  for (const auto& fr : py) {
+    h = hashBytes(h, fr.function.data(), fr.function.size());
+    h = hashBytes(h, fr.filename.data(), fr.filename.size());
+    h = hashBytes(h, &fr.line, sizeof(fr.line));
+  }
+  auto it = s.stackIds.find(h);
+  if (it != s.stackIds.end()) return it->second;
+  uint32_t id = static_cast<uint32_t>(s.stacks.size());
+  s.stacks.push_back({std::vector<void*>(frames, frames + n), std::move(py)});
+  s.stackIds.emplace(h, id);
+  return id;
+}
+
+int profileHook(PyObject*, PyFrameObject*, int what, PyObject* arg) {
+  static void* cfuncType = dlsym(RTLD_DEFAULT, "PyCFunction_Type");
+  static void* cmethodType = dlsym(RTLD_DEFAULT, "PyCMethod_Type");
+  if (g_state == nullptr || arg == nullptr) return 0;
+  if (what == kCCall) {
+    const auto* f = reinterpret_cast<const CFunc*>(arg);
+    if (f->type != cfuncType && f->type != cmethodType) return 0;
+    const int64_t nameId = decide(f);
+    if (nameId < 0) return 0;
+    const uint64_t b = realtimeNs();
+    void* frames[kMaxFrames];
+    int n = backtrace(frames, kMaxFrames);
+    // Below the evaluator that made the call sit this hook and CPython's
+    // tracing glue (call_trace, trace_call_function); start at the evaluator,
+    // so the stack ends where a CUDA launch stack ends -- at the caller.
+    int start = 0;
+    for (int i = 0; i < n; i++) {
+      Dl_info info;
+      if (dladdr(reinterpret_cast<char*>(frames[i]) - 1, &info) && info.dli_sname &&
+          strcmp(info.dli_sname, "_PyEval_EvalFrameDefault") == 0) {
+        start = i;
+        break;
+      }
+    }
+    std::vector<PythonFrame> py = capturePythonFrames();  // GIL is held in a profile hook
+    uint32_t stackId;
+    {
+      std::lock_guard<std::mutex> lk(g_state->mu);
+      stackId = internStack(frames + start, n > start ? n - start : 0, std::move(py));
+    }
+    t_pending.push_back({arg, b, static_cast<uint32_t>(nameId), stackId});
+  } else if (what == kCReturn || what == kCException) {
+    if (t_pending.empty() || t_pending.back().fn != arg) return 0;
+    Pending p = t_pending.back();
+    t_pending.pop_back();
+    const uint64_t e = realtimeNs();
+    const uint32_t tid = static_cast<uint32_t>(syscall(SYS_gettid));
+    std::lock_guard<std::mutex> lk(g_state->mu);
+    g_state->npuCalls.push_back({p.b, e, tid, p.nameId, p.stackId});
+  }
+  return 0;
+}
+
+}  // namespace npu
 
 const char* memcpyKindStr(uint8_t k) {
   switch (k) {
@@ -504,17 +682,25 @@ void dump(bool quiet = false) {
       if (n < 0) exe[0] = 0;
       uint64_t c1 = 0, r1 = 0;
       clockPair(&c1, &r1);
+      // (CUPTI, CLOCK_REALTIME) pair: the Furiosa profiler stamps with realtime,
+      // and npu-import maps its events onto the CUPTI timeline with this
+      uint64_t crt0 = 0, crt1 = 0;
+      cuptiGetTimestamp(&crt0);
+      const uint64_t rt = npu::realtimeNs();
+      cuptiGetTimestamp(&crt1);
+      const uint64_t crt = crt0 / 2 + crt1 / 2;
       fprintf(f,
               "{\"pid\":%d,\"exe\":\"%s\",\"records\":%zu,\"stacks\":%zu,\"dropped\":%" PRIu64
               ",\"sample_n\":%u,\"launches\":%" PRIu64 ",\"sampled\":%" PRIu64
               ",\"overhead_pct\":%.2f,\"duty_on_ms\":%.3f,\"duty_period_ms\":%.3f"
               ",\"pc_period\":%u,\"pc_samples\":%" PRIu64 ",\"pc_dropped\":%" PRIu64
               ",\"pc_buffer_full\":%d"
-              ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]}\n",
+              ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]"
+              ",\"clk_rt\":[%" PRIu64 ",%" PRIu64 "],\"npu_calls\":%zu}\n",
               getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped,
               g_sampleN.load(), g_launchSeq.load(), g_sampled.load(), g_overheadPct,
               g_dutyOn, g_dutyPeriod, g_pcPeriod, g_pcTotal, g_pcDropped, g_pcFull,
-              g_clk0_cupti, g_clk0_raw, c1, r1);
+              g_clk0_cupti, g_clk0_raw, c1, r1, crt, rt, s.npuCalls.size());
       dumpCommit(f, path);
     }
   }
@@ -603,6 +789,21 @@ void dump(bool quiet = false) {
         fprintf(f, "%u %u %u %" PRIu64 "\n", p.corr, p.stackId, p.apiNameId, p.ts);
       }
       s.dCorr = s.corr2stack.size();
+      fclose(f);
+    }
+  }
+
+  // npu_calls.jsonl — Python calls into the RNGD runtime (realtime ns)
+  if (!s.npuCalls.empty() || s.dNpuCalls) {
+    const std::string path = prefix + "npu_calls.jsonl";
+    FILE* f = fopen(path.c_str(), s.dNpuCalls ? "a" : "w");
+    if (f) {
+      for (size_t i = s.dNpuCalls; i < s.npuCalls.size(); i++) {
+        const auto& c = s.npuCalls[i];
+        fprintf(f, "{\"b\":%" PRIu64 ",\"e\":%" PRIu64 ",\"tid\":%u,\"n\":%u,\"st\":%u}\n",
+                c.b, c.e, c.tid, c.nameId, c.stackId);
+      }
+      s.dNpuCalls = s.npuCalls.size();
       fclose(f);
     }
   }
@@ -983,6 +1184,8 @@ void crashHandler(int sig) {
   raise(sig);
 }
 
+void dump_atexit() { dump(); }
+
 __attribute__((constructor)) void gpuperfInit() {
   if (const char* c = getenv("GPUPERF_CRASH_BT"); c && *c == '1') {
     signal(SIGSEGV, crashHandler);
@@ -998,8 +1201,9 @@ __attribute__((constructor)) void gpuperfInit() {
   if (r != CUPTI_SUCCESS) {
     const char* es = nullptr;
     cuptiGetResultString(r, &es);
-    fprintf(stderr, "[gpuperf] cuptiSubscribe failed: %s (another profiler active?)\n",
-            es ? es : "?");
+    fprintf(stderr, "[gpuperf] cuptiSubscribe failed: %s (another profiler active?) — "
+                    "GPU tracing off, NPU/marks still recorded\n", es ? es : "?");
+    atexit(dump_atexit);
     return;
   }
   clockPair(&g_clk0_cupti, &g_clk0_raw);
@@ -1049,6 +1253,17 @@ __attribute__((constructor)) void gpuperfInit() {
 }
 
 }  // namespace
+
+// Install the NPU host-call hook on the calling Python thread. Must run with the
+// GIL held -- from Python use ctypes.PyDLL, not CDLL, which drops the GIL.
+extern "C" int gpuperf_npu_install() {
+  using Tracefunc = int (*)(PyObject*, PyFrameObject*, int, PyObject*);
+  using SetProfile = void (*)(Tracefunc, PyObject*);
+  static SetProfile setProfile = reinterpret_cast<SetProfile>(dlsym(RTLD_DEFAULT, "PyEval_SetProfile"));
+  if (setProfile == nullptr || g_state == nullptr) return -1;
+  setProfile(npu::profileHook, nullptr);
+  return 0;
+}
 
 // Marker API: timestamped named event on the CUPTI clock, dumped to
 // <pid>.marks.jsonl. Request attribution uses "req:<id>:B[:label]" /

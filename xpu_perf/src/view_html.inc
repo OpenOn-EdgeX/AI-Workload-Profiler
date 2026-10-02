@@ -157,7 +157,7 @@ document.getElementById('hdr-in').textContent = D.input;
 document.getElementById('hdr-meta').textContent =
   D.records + ' GPU records · ' + D.stacks + ' unique launch stacks · GPU time ' +
   ms(T) + ' ms' + (D.totalCpu ? ' · CPU time ' + ms(D.totalCpu) + ' ms (perf)' : '') +
-  ' · ' + D.gpus.map(g => 'GPU' + g.dev + ' ' +
+  ' · ' + D.gpus.map(g => (g.dev >= 1000 ? 'NPU' + (g.dev - 1000) : 'GPU' + g.dev) + ' ' +
   (100*g.busy/g.wall).toFixed(1) + '% util').join(' · ');
 document.querySelectorAll('#evtog button').forEach(b => b.onclick = () => {
   ev = b.dataset.ev;
@@ -200,7 +200,7 @@ function renderTree(){
     const tm = document.createElement('span');
     tm.className = 'ms'; tm.textContent = ms(n.v) + 'ms';
     const nm = document.createElement('span');
-    nm.className = 'nm' + (n.n.startsWith('[GPU') ? ' gpu' : '');
+    nm.className = 'nm' + (/^\[(GPU|NPU)/.test(n.n) ? ' gpu' : '');
     const m = n.n.match(/^(.*?)(  \(.*\))?$/);
     nm.textContent = m[1];
     if (m[2]) { const l = document.createElement('span');
@@ -256,7 +256,7 @@ const PARENT = D.samples.map(s => {
   s.f.forEach((id, i) => {
     const f = F[id];
     if (f.t === 'py') py = i;
-    else if (f.t === '.' && f.m !== 'cuda-api') cpu = i;
+    else if (f.t === '.' && f.m !== 'cuda-api' && f.m !== 'npu-api') cpu = i;
   });
   return py >= 0 ? py : cpu;
 });
@@ -348,10 +348,10 @@ function renderFlat(){
     row.appendChild(span('c-cmd', r.cmd));
     const mod = span('c-mod', f.m); mod.title = f.m;
     row.appendChild(mod);
-    const sym = span('c-sym' + (f.t.startsWith('G') ? ' gpu' : ''), '');
+    const sym = span('c-sym' + (/^[GN]-/.test(f.t) ? ' gpu' : ''), '');
     sym.appendChild(span('tag', '[' + f.t + '] '));
     sym.appendChild(document.createTextNode(
-      f.t.startsWith('G') ? f.l.replace(/^\[GPU\] /, '') : f.l));
+      /^[GN]-/.test(f.t) ? f.l.replace(/^\[(GPU|NPU)\] /, '') : f.l));
     sym.title = f.l;
     row.appendChild(sym);
     row.onclick = () => {
@@ -429,6 +429,7 @@ function renderFlame(){
   function color(name){
     let h = 0; for (const ch of name) h = (h*31 + ch.charCodeAt(0)) >>> 0;
     if (name.startsWith('[GPU')) return 'hsl(' + (100+h%40) + ',50%,' + (52+h%12) + '%)';
+    if (name.startsWith('[NPU')) return 'hsl(' + (205+h%30) + ',55%,' + (55+h%12) + '%)';
     if (/Launch|Memcpy|Memset/.test(name))
       return 'hsl(' + (42+h%16) + ',75%,' + (55+h%10) + '%)';
     return 'hsl(' + (8+h%26) + ',65%,' + (58+h%12) + '%)';

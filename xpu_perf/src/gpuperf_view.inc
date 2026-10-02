@@ -92,8 +92,9 @@ static int64_t loadCpuSamples(const Profile& prof, const std::string& indir,
       for (long j = i; j >= 0; j--) {
         const Record& r = prof.records[(size_t)j];
         if (r.b <= t && t < r.e) {
-          ids.push_back(fid({"[GPU-wait] " + prof.names[(size_t)r.n],
-                             "GPU" + std::to_string(r.d), "G-w"}));
+          ids.push_back(fid({(isNpu(r.d) ? "[NPU-wait] " : "[GPU-wait] ") +
+                                 prof.names[(size_t)r.n],
+                             devName(r.d), devTag(r.d, "w")}));
           break;
         }
         if (t - r.b > maxdur) break;
@@ -151,7 +152,8 @@ static int cmdView(const Args& a) {
     std::vector<int64_t> ids;
     for (const OutFrame& f : buildFrames(prof, r, true, !a.noLines, &fcache))
       ids.push_back(fid({f.l, f.m, f.t}));
-    auto cit = cmdmap.find(r.pid);
+    // npu-import's npu<pid> is process <pid>
+    auto cit = cmdmap.find(r.pid.rfind("npu", 0) == 0 ? r.pid.substr(3) : r.pid);
     std::string cmd = cit != cmdmap.end() ? cit->second : "?";
     std::string key = cmd;
     key += '\x01';
@@ -171,8 +173,8 @@ static int cmdView(const Args& a) {
     for (const auto& kv : deviceWindows(prof)) {
       int64_t gap = kv.second.wall - kv.second.busy;
       if (gap <= 0) continue;
-      std::vector<int64_t> ids{fid({fmt("[GPU %ld idle]", (long)kv.first),
-                                    "GPU" + std::to_string(kv.first), "G-idle"})};
+      std::vector<int64_t> ids{fid({"[" + devTitle(kv.first) + " idle]",
+                                    devName(kv.first), devTag(kv.first, "idle")})};
       std::string key = "-";
       key += '\x01';
       key += std::to_string(ids[0]) + ",";

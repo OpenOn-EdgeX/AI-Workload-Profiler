@@ -130,6 +130,8 @@ static long convertPerfData(const std::string& perfData, const std::string& outd
   return nsamples;
 }
 
+static int cmdNpuImport(const Args& a);
+
 static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   std::string preloadLib = gRepo + "/lib/libgpuperf.so";
   if (!exists(preloadLib)) {
@@ -160,6 +162,15 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   std::string pyJson = outdir + "/py_samples.json";
   std::vector<std::string> inner{"env", "LD_PRELOAD=" + preload,
                                  "GPUPERF_OUT=" + outdir};
+  if (a.npu) {
+    // python/npu_site/sitecustomize.py installs the NPU host-call hook and
+    // starts the Furiosa SDK profiler once the program imports furiosa.torch
+    std::string site = gRepo + "/python/npu_site";
+    const char* pp = getenv("PYTHONPATH");
+    inner.push_back("PYTHONPATH=" + site + (pp && *pp ? std::string(":") + pp : ""));
+    const char* scope = getenv("GPUPERF_NPU_SCOPE");
+    inner.push_back(std::string("GPUPERF_NPU_SCOPE=") + (scope && *scope ? scope : "full"));
+  }
   inner.insert(inner.end(), cmdline.begin(), cmdline.end());
 
   if (a.withPy) {
@@ -236,6 +247,11 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
       }
     }
   }
+  if (a.npu && exists(outdir)) {
+    Args imp;
+    imp.input = outdir;
+    cmdNpuImport(imp);
+  }
   if (a.withPy && exists(pyJson))
     fprintf(stderr, "[gpuperf] python stacks in %s (%ld Hz, py-spy)\n",
             pyJson.c_str(), (long)a.pyRate);
@@ -243,7 +259,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
     fprintf(stderr, "\n[gpuperf] data in %s — try: gpuperf view -i %s\n",
             outdir.c_str(), a.output.c_str());
   else
-    fprintf(stderr, "\n[gpuperf] no data written (program did no CUDA work or "
+    fprintf(stderr, "\n[gpuperf] no data written (program did no CUDA/NPU work or "
                     "crashed before exit handlers ran)\n");
   return ret;
 }

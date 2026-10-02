@@ -104,6 +104,20 @@ struct Record {
 
 struct CorrEntry { int64_t stackId = -1, apiId = -1, ts = -1; };
 
+// NPU records (gpuperf npu-import) share the CUDA record format; their device
+// ids start here, so one device id names one GPU or one NPU chip
+static const int64_t kNpuDeviceBase = 1000;
+static bool isNpu(int64_t d) { return d >= kNpuDeviceBase; }
+static std::string devName(int64_t d) {  // "GPU0" / "NPU0"
+  return isNpu(d) ? "NPU" + std::to_string(d - kNpuDeviceBase) : "GPU" + std::to_string(d);
+}
+static std::string devTitle(int64_t d) {  // "GPU 0" / "NPU 0"
+  return isNpu(d) ? fmt("NPU %ld", (long)(d - kNpuDeviceBase)) : fmt("GPU %ld", (long)d);
+}
+static std::string devTag(int64_t d, const char* what) {  // "G-k" / "N-k"
+  return std::string(isNpu(d) ? "N-" : "G-") + what;
+}
+
 struct Profile {
   std::vector<Record> records;
   std::vector<std::vector<Frame>> stacks;
@@ -495,15 +509,16 @@ static std::vector<OutFrame> buildFrames(const Profile& prof, const Record& rec,
                                          FrameCache* cache = nullptr) {
   std::string leafName = prof.names[(size_t)rec.n];
   if (!fullNames && leafName.size() > 120) leafName = leafName.substr(0, 117) + "...";
-  OutFrame leaf{"[GPU] " + leafName, "GPU" + std::to_string(rec.d),
-                rec.k == 0 ? "G-k" : "G-io"};
+  OutFrame leaf{(isNpu(rec.d) ? "[NPU] " : "[GPU] ") + leafName, devName(rec.d),
+                devTag(rec.d, rec.k == 0 ? "k" : "io")};
   auto it = prof.corr.find({rec.pid, rec.c});
   if (it == prof.corr.end()) return {{"[unknown launch site]", "?", "."}, leaf};
 
   if (cache) {
     if (!cache->primed) { cache->showLoc = showLoc; cache->primed = true; }
     if (cache->showLoc != showLoc) { cache->prefix.clear(); cache->showLoc = showLoc; }
-    uint64_t key = (uint64_t)it->second.stackId << 32 | (uint32_t)it->second.apiId;
+    uint64_t key = ((uint64_t)it->second.stackId << 32 | (uint32_t)it->second.apiId) ^
+                   (isNpu(rec.d) ? 1ULL << 63 : 0);
     auto cit = cache->prefix.find(key);
     if (cit != cache->prefix.end()) {
       std::vector<OutFrame> out = cit->second;
@@ -538,9 +553,11 @@ static std::vector<OutFrame> buildFrames(const Profile& prof, const Record& rec,
         insertAt = i + 1;
     out.insert(out.begin() + insertAt, pyOut.begin(), pyOut.end());
   }
-  out.push_back({prof.names[(size_t)it->second.apiId], "cuda-api", "."});
+  out.push_back({prof.names[(size_t)it->second.apiId], isNpu(rec.d) ? "npu-api" : "cuda-api",
+                 "."});
   if (cache) {
-    uint64_t key = (uint64_t)it->second.stackId << 32 | (uint32_t)it->second.apiId;
+    uint64_t key = ((uint64_t)it->second.stackId << 32 | (uint32_t)it->second.apiId) ^
+                   (isNpu(rec.d) ? 1ULL << 63 : 0);
     cache->prefix.emplace(key, out);
   }
   out.push_back(leaf);
@@ -604,7 +621,7 @@ static std::vector<Sample> weightedSamples(const Profile& prof, int64_t period,
     for (const auto& kv : deviceWindows(prof)) {
       int64_t gap = kv.second.wall - kv.second.busy;
       if (gap > 0)
-        out.push_back({{fmt("[GPU %ld idle]", (long)kv.first)},
+        out.push_back({{"[" + devTitle(kv.first) + " idle]"},
                        (double)gap / period, gap});
     }
   return out;
