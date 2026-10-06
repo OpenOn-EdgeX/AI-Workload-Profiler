@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""내 기법: 그래프 기반 FLOPs + memory 예측 (5 CV + 5 LLM). CPU-only, 하드웨어 불필요.
+"""내 기법: 그래프 기반 FLOPs + memory 예측 (CV + LLM). CPU-only, 하드웨어 불필요.
 
 이 파일은 **예측(내 기법)만** 담당한다. 실측을 읽지도, 예측/실측을 대조하지도
 않는다 -- 그 대조/역검증은 measure.py(실측 + 대조)가 이 파일의 출력을 받아서 한다.
@@ -14,6 +14,7 @@
 
     python src/profiler/estimate.py                 # both, 표
     python src/profiler/estimate.py --device npu    # npu만
+    python src/profiler/estimate.py --device npu --kind cv   # npu CV만
     python src/profiler/estimate.py --json          # 기계 판독용 (measure --report가 소비)
 """
 
@@ -29,7 +30,8 @@ ONNX_DIR = ROOT / "src" / "onnx"
 FURIOSA_DIR = ROOT / "src" / "furiosa"
 MB = 1024 ** 2
 
-CV_MODELS = ["resnet50", "resnet101", "resnet18", "mobilenet_v3_small", "squeezenet1_1"]
+CV_MODELS = ["resnet50", "resnet101", "resnet18", "mobilenet_v3_small", "squeezenet1_1",
+             "efficientnet_b7", "vit_b_16", "mobilenet_v3_large"]
 
 # LLM artifact/onnx dir names differ from the model keys (some add -instruct).
 LLM_DIRS = {
@@ -38,10 +40,18 @@ LLM_DIRS = {
     "qwen2.5-1.5b": "qwen2.5-1.5b-instruct",
     "qwen2.5-3b": "qwen2.5-3b-instruct",
     "llama-3.2-3b": "llama-3.2-3b-instruct",
+    "qwen3-1.7b": "qwen3-1.7b",
+    "tinyllama-1.1b-chat": "tinyllama-1.1b-chat",
+    "llama-3.2-1b": "llama-3.2-1b",
+    "exaone-4.0-1.2b": "exaone-4.0-1.2b",
 }
 
 LLM_SEQ = 128                      # prefill length for the LLM graph estimate
 NPU_LLM_IO_RESERVED_MB = 2048.0    # furiosa-llm fixed IO reservation (from load plan)
+
+
+def _skip(name: str, device: str, why: str) -> None:
+    print(f"[estimate] skip {name} ({device}): {why}", file=sys.stderr)
 
 
 def _load_module(name: str, path: Path):
@@ -53,15 +63,18 @@ def _load_module(name: str, path: Path):
     return module
 
 
-def _estimate_gpu() -> list:
+def _estimate_gpu(kinds: tuple = ("cv", "llm")) -> list:
     """GPU: ONNX graph analysis with the GPU execution model."""
     import onnx
     sys.path.insert(0, str(ONNX_DIR))
     from onnx_analyzer import analyze_cv_model, analyze_llm_model, calculate_total_flops
 
     rows: list = []
-    for name in CV_MODELS:
+    for name in (CV_MODELS if "cv" in kinds else []):
         path = ROOT / "outputs" / "gpu_artifacts" / "cv" / name / "model_224x224.onnx"
+        if not path.exists():
+            _skip(name, "gpu", f"no ONNX at {path.relative_to(ROOT)}")
+            continue
         model = onnx.load(str(path))
         flops, _ = calculate_total_flops(model, batch_size=1, img_height=224, img_width=224,
                                          model_type="cv", gpu_execution_model=True)
@@ -71,8 +84,11 @@ def _estimate_gpu() -> list:
         rows.append({"model": name, "kind": "cv", "device": "gpu",
                      "flops_g": flops / 1e9, "memory_mb": mr["total_memory_mb"]})
 
-    for name, subdir in LLM_DIRS.items():
+    for name, subdir in (LLM_DIRS.items() if "llm" in kinds else []):
         path = ROOT / "outputs" / "gpu_artifacts" / "llm" / subdir / "model.onnx"
+        if not path.exists():
+            _skip(name, "gpu", f"no ONNX at {path.relative_to(ROOT)}")
+            continue
         model = onnx.load(str(path))
         flops, _ = calculate_total_flops(model, batch_size=1, seq_len=LLM_SEQ,
                                          model_type="llm", gpu_execution_model=True)
@@ -84,7 +100,7 @@ def _estimate_gpu() -> list:
     return rows
 
 
-def _estimate_npu() -> list:
+def _estimate_npu(kinds: tuple = ("cv", "llm")) -> list:
     """NPU: analyzed from the actual execution objects, NOT from ONNX.
 
     CV  -> the torchvision model that bench.py compiles on the fly.
@@ -100,7 +116,7 @@ def _estimate_npu() -> list:
     fprof = _load_module("furiosa_profile", FURIOSA_DIR / "profile.py")
 
     rows: list = []
-    for name in CV_MODELS:
+    for name in (CV_MODELS if "cv" in kinds else []):
         model, example = bench.build_model(name, 224, "bf16")
         weights_b = sum(p.numel() * p.element_size() for p in model.parameters()) \
             + sum(b.numel() * b.element_size() for b in model.buffers())
@@ -108,8 +124,13 @@ def _estimate_npu() -> list:
         art = ROOT / "outputs" / "furiosa_artifacts" / "cv" / name
         if (art / "artifact.json").exists():
             flops, _detail = aflops.cv_artifact_flops(art)
+            source = "artifact graph"
         else:
-            fp32 = getattr(__import__("torchvision.models", fromlist=[name]), name)(weights=None).eval()
+            source = "torch profiler (no artifact)"
+            # Count the module that actually runs on the NPU (bench.prepare_for_rngd): for ViT
+            # that is explicit matmul attention -- the stock SDPA op is invisible to the profiler.
+            fp32 = bench.prepare_for_rngd(
+                getattr(__import__("torchvision.models", fromlist=[name]), name)(weights=None).eval())
             x = torch.randn(1, 3, 224, 224)
             with torch.no_grad(), profile(activities=[ProfilerActivity.CPU], with_flops=True) as prof:
                 fp32(x)
@@ -119,10 +140,14 @@ def _estimate_npu() -> list:
             out = model(*example)
         io_b = sum(t.numel() * t.element_size() for t in example) + out.numel() * out.element_size()
         rows.append({"model": name, "kind": "cv", "device": "npu",
-                     "flops_g": flops / 1e9, "memory_mb": (weights_b + io_b) / MB})
+                     "flops_g": flops / 1e9, "memory_mb": (weights_b + io_b) / MB,
+                     "flops_source": source})
 
-    for name in LLM_DIRS:
+    for name in (LLM_DIRS if "llm" in kinds else []):
         art = ROOT / "outputs" / "furiosa_artifacts" / "llm" / name
+        if not (art / "artifact.json").exists():
+            _skip(name, "npu", f"no RNGD artifact at {art.relative_to(ROOT)}")
+            continue
         # weights: only the param shards artifact.json actually references
         text = (art / "artifact.json").read_text()
         referenced = set(re.findall(r"params-[\w.\-=]+\.safetensors", text))
@@ -142,22 +167,24 @@ def _estimate_npu() -> list:
     return rows
 
 
-def estimate(device: str) -> list:
+def estimate(device: str, kinds: tuple = ("cv", "llm")) -> list:
     """Graph estimate (내 기법) for one device: list of {model, kind, device,
     flops_g, memory_mb}. Consumed by measure.py --report for the comparison."""
-    return _estimate_gpu() if device == "gpu" else _estimate_npu()
+    return _estimate_gpu(kinds) if device == "gpu" else _estimate_npu(kinds)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="내 기법: 그래프 FLOPs/memory 예측 (예측 전용)")
     ap.add_argument("--device", choices=["gpu", "npu", "both"], default="both")
+    ap.add_argument("--kind", choices=["cv", "llm", "both"], default="both")
     ap.add_argument("--json", action="store_true", help="기계 판독용 (measure --report가 소비)")
     args = ap.parse_args()
 
     devices = ["gpu", "npu"] if args.device == "both" else [args.device]
+    kinds = ("cv", "llm") if args.kind == "both" else (args.kind,)
     rows: list = []
     for dev in devices:
-        rows += estimate(dev)
+        rows += estimate(dev, kinds)
 
     if args.json:
         print(json.dumps(rows, indent=1, ensure_ascii=False))
@@ -171,6 +198,12 @@ def main() -> int:
         print("-" * 54)
         for r in drows:
             print(f"{r['model']:22} {dev.upper():>6} {r['flops_g']:>10.2f} {r['memory_mb']:>12.1f}")
+        by_src: dict = {}
+        for r in drows:
+            if r.get("flops_source"):
+                by_src.setdefault(r["flops_source"], []).append(r["model"])
+        for src, names in by_src.items():
+            print(f"  FLOPs from {src}: {', '.join(names)}")
         print()
     return 0
 
