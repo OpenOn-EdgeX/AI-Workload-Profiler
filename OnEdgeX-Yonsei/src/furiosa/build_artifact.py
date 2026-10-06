@@ -26,6 +26,7 @@ ROOT = THIS_DIR.parents[1]
 DEFAULT_ARTIFACT_ROOT = ROOT / "outputs" / "furiosa_artifacts"
 DEFAULT_LLM_OUTPUT = DEFAULT_ARTIFACT_ROOT / "llm" / "qwen2.5-0.5b-instruct"
 DEFAULT_SMALL_LLM_BUCKET_LEN = int(os.getenv("FURIOSA_SMALL_LLM_BUCKET_LEN", "128"))
+RNGD_PES_PER_NPU = 8
 
 
 def ensure_stdlib_profile_module() -> None:
@@ -90,6 +91,22 @@ def _shim_tactic_kernel_module() -> None:
 
     if not hasattr(furiosa_torch, "TacticKernelModule") and hasattr(furiosa_torch, "TclModule"):
         furiosa_torch.TacticKernelModule = furiosa_torch.TclModule
+
+
+def _build_worker_setup() -> None:
+    """Per-process setup for the build: SDK shim, then pin the furiosa device.
+
+    Tracing opens a stream on the *current* furiosa device (thread-local, default
+    furiosa:0). If another process holds that NPU, the open panics across the FFI
+    boundary and the Ray worker dies with SIGABRT -- so point it at --npu instead.
+    The index comes from FURIOSA_BUILD_NPU (Ray cannot export a partial as the hook).
+    At fusion=1 furiosa:N counts PEs, not chips (furiosa:8 = npu1 PE0), hence * 8.
+    """
+    _shim_tactic_kernel_module()
+    import torch
+
+    npu = int(os.environ.get("FURIOSA_BUILD_NPU", "0"))
+    torch.furiosa.exchange_device(torch.device("furiosa", npu * RNGD_PES_PER_NPU))
 
 
 @contextlib.contextmanager
@@ -176,6 +193,9 @@ def parse_args() -> argparse.Namespace:
         help="Rebuild even if a complete artifact already exists at --output. "
              "By default a finished artifact is skipped so re-running a batch is cheap.",
     )
+    parser.add_argument("--npu", type=int, default=int(os.getenv("FURIOSA_BUILD_NPU", "0")),
+                        help="LLM build: physical NPU the tracing step opens (default 0). It must "
+                             "not be held by another process.")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.download:
@@ -424,6 +444,21 @@ def build_with_python_api(args: argparse.Namespace) -> int:
         }
         if args.cache_dir:
             build_kwargs["cache_dir"] = args.cache_dir
+        # The pipeline builder runs in Ray actors -- fresh interpreters that re-import
+        # furiosa-models and hit the TacticKernelModule ImportError our in-process shim
+        # fixed. furiosa-llm only calls ray.init() when Ray is not up yet, so start it
+        # here with the shim as a worker setup hook. The hook imports torch before Ray
+        # blanks CUDA_VISIBLE_DEVICES for the (num_gpus=0) actor, which leaves torch
+        # believing CUDA exists with zero devices (dynamo IndexError in has_triton);
+        # the build never uses a GPU, so hide it from process start.
+        import ray
+
+        os.environ["FURIOSA_BUILD_NPU"] = str(args.npu)
+        _build_worker_setup()
+        if not ray.is_initialized():
+            ray.init(runtime_env={
+                "worker_process_setup_hook": _build_worker_setup,
+                "env_vars": {"CUDA_VISIBLE_DEVICES": "", "FURIOSA_BUILD_NPU": str(args.npu)}})
         builder.build(args.output, **build_kwargs)
     return 0
 
@@ -567,8 +602,26 @@ def fuse_conv_bn_general(model: Any, torch_mod: Any) -> Any:
         return model
 
 
+def swap_attention_for_furiosa(model: Any, nn_mod: Any) -> int:
+    """nn.MultiheadAttention -> explicit matmul attention, same as the bench.py run path.
+
+    Furiosa's decompose cannot handle MHA's SDPA output layout (ViT fails with
+    "Cannot view a tensor with shape [197, 1, 12, 64] ..."); see bench._explicit_attention.
+    """
+    import importlib.util
+
+    before = sum(isinstance(m, nn_mod.MultiheadAttention) for m in model.modules())
+    if before:
+        spec = importlib.util.spec_from_file_location("furiosa_bench", THIS_DIR / "bench.py")
+        bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bench)
+        bench._explicit_attention(model)
+    return before - sum(isinstance(m, nn_mod.MultiheadAttention) for m in model.modules())
+
+
 def patch_cv_model_for_furiosa(model: Any, model_name: str, torch_mod: Any, nn_mod: Any) -> dict[str, int]:
-    counts = {"conv_bn_fusions": 0, "split_output_conv2d_modules": 0, "conv_max_pool2d_modules": 0}
+    counts = {"conv_bn_fusions": 0, "split_output_conv2d_modules": 0, "conv_max_pool2d_modules": 0,
+              "explicit_attention_modules": swap_attention_for_furiosa(model, nn_mod)}
     if model_name.startswith("resnet"):
         counts["conv_bn_fusions"] = fuse_resnet_conv_bn_for_furiosa(model, torch_mod, nn_mod)
         counts["split_output_conv2d_modules"] = split_large_resnet_3x3_convs_for_furiosa(model, torch_mod, nn_mod)
@@ -933,6 +986,24 @@ def rewrite_max_pool2d_with_indices_for_furiosa(exported: Any, torch_mod: Any) -
     return changed
 
 
+def write_graph_shapes(exported: Any, out_dir: Path) -> Path:
+    """Record each graph node's tensor shape (graph_shapes.json, keyed by node name).
+
+    The FX text dump has no shapes, so artifact_flops.py would otherwise have to
+    re-derive them op by op -- and any op it cannot propagate (e.g. the slice/maximum
+    max-pool rewrite) silently zeroes everything downstream. The exported graph
+    already carries the shapes in node.meta, so the artifact keeps them.
+    """
+    shapes: dict[str, list[int]] = {}
+    for node in exported.graph_module.graph.nodes:
+        shape = _shape_of(node)
+        if shape is not None:
+            shapes[node.name] = [int(d) for d in shape]
+    path = out_dir / "graph_shapes.json"
+    path.write_text(json.dumps(shapes), encoding="utf-8")
+    return path
+
+
 def apply_furiosa_cv_rewrites(exported: Any, torch_mod: Any) -> dict[str, int]:
     return {
         "var_mean_rewrites": rewrite_var_mean_for_furiosa(exported, torch_mod),
@@ -1129,6 +1200,7 @@ def compile_cv_component(
     after_graph = str(decomposed.graph_module.graph)
     after_path = component_dir / "torch_export_graph_after_decompose.txt"
     after_path.write_text(after_graph, encoding="utf-8")
+    write_graph_shapes(decomposed, after_path.parent)
 
     with torch_mod.inference_mode():
         expected = module(example)
@@ -1330,6 +1402,7 @@ def build_cv_artifact(args: argparse.Namespace) -> int:
     after_graph = str(decomposed.graph_module.graph)
     after_path = out_dir / "torch_export_graph_after_decompose.txt"
     after_path.write_text(after_graph, encoding="utf-8")
+    write_graph_shapes(decomposed, after_path.parent)
 
     verification = {"checked": False}
     if args.verify_rewrites:

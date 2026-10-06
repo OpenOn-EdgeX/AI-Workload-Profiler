@@ -92,12 +92,12 @@ _ELEMENTWISE = {
     "relu", "relu_", "hardswish", "hardswish_", "hardsigmoid", "hardtanh",
     "hardtanh_", "sigmoid", "silu", "gelu", "clamp", "clamp_min", "clamp_max",
     "add", "add_", "sub", "mul", "mul_", "div", "neg", "exp", "sqrt", "rsqrt",
-    "pow", "erf", "tanh",
+    "pow", "erf", "tanh", "maximum", "minimum", "_softmax", "softmax",
 }
 # shape-preserving, no math worth counting
 _PASSTHROUGH = {
     "clone", "dropout", "detach", "contiguous", "alias", "to", "_to_copy",
-    "getitem", "expand", "slice",
+    "getitem", "expand", "slice", "select", "constant_pad_nd",
 }
 
 
@@ -128,7 +128,11 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
             key_prefix = art.name + "_"
     weights = _weight_shapes(model_name) if model_name else {}
 
-    shapes: Dict[str, List[int]] = {}
+    # Shapes the build recorded for every node (graph_shapes.json). When present they
+    # are authoritative: no op-by-op propagation that one unhandled op can break.
+    shapes_path = art / "graph_shapes.json"
+    recorded: Dict[str, List[int]] = json.loads(shapes_path.read_text()) if shapes_path.exists() else {}
+    shapes: Dict[str, List[int]] = dict(recorded)
     total = 0
     by_op: Dict[str, Dict[str, int]] = {}
     unknown: Dict[str, int] = {}
@@ -157,6 +161,8 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
             target = m.group(3)
             # parameters/buffers carry a p_/b_/c_ prefix; anything else
             # (x, source, arg0, ...) is the graph input
+            if name in recorded:
+                continue
             if not target.startswith(("p_", "b_", "c_")):
                 shapes[name] = in_shape
             else:
@@ -205,6 +211,13 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
                 ndim = b[-1] if b[-2] == k else b[-2]
                 out_shape = [mdim, ndim]
                 flops = 2 * mdim * k * ndim
+
+        elif op == "bmm":  # [b, m, k] @ [b, k, n]
+            a = shapes.get(args[0][1]) if isinstance(args[0], tuple) else None
+            b = shapes.get(args[1][1]) if isinstance(args[1], tuple) else None
+            if a and b and len(a) == 3 and len(b) == 3:
+                out_shape = [a[0], a[1], b[2]]
+                flops = 2 * a[0] * a[1] * a[2] * b[2]
 
         elif op in ("max_pool2d", "max_pool2d_with_indices", "avg_pool2d"):
             inp = first_node_shape(args)
@@ -285,7 +298,9 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
                 out_shape = list(inp)  # shape passthrough so the chain survives
             unknown[op] = unknown.get(op, 0) + 1
 
-        if out_shape:
+        if name in recorded:
+            shapes[name] = recorded[name]
+        elif out_shape:
             shapes[name] = out_shape
         total += flops
         rec = by_op.setdefault(op, {"count": 0, "flops": 0})
@@ -293,7 +308,8 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
         rec["flops"] += flops
 
     return total, {"by_op": by_op, "unknown_ops": unknown,
-                   "input_shape": in_shape, "graph": str(graph_path)}
+                   "input_shape": in_shape, "graph": str(graph_path),
+                   "shapes": "recorded" if recorded else "propagated"}
 
 
 if __name__ == "__main__":

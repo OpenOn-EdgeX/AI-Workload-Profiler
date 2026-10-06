@@ -96,9 +96,55 @@ def _fuse_conv_bn(model: Any) -> Any:
         return model
 
 
+def _explicit_attention(model: Any) -> Any:
+    """
+    Swap nn.MultiheadAttention for the same self-attention written as matmuls.
+
+    On CPU, scaled_dot_product_attention returns its (B, H, L, D) output laid out
+    as (B, L, H, D), so MHA's permute(2, 0, 1, 3).contiguous() is a no-op and
+    torch.export drops the copy. The Furiosa decomposition of SDPA produces a
+    standard-layout output, and the uncopied view then fails (ViT: "Cannot view
+    a tensor with shape [197, 1, 12, 64] ... as (197, 768)"). Plain matmuls keep
+    the copy in the graph. Same weights and math (self-attention, no mask, eval).
+    """
+    import torch
+    import torch.nn.functional as F
+
+    class ExplicitSelfAttention(torch.nn.Module):
+        def __init__(self, mha: Any) -> None:
+            super().__init__()
+            self.num_heads = mha.num_heads
+            self.head_dim = mha.embed_dim // mha.num_heads
+            self.in_proj_weight = mha.in_proj_weight
+            self.in_proj_bias = mha.in_proj_bias
+            self.out_proj = mha.out_proj
+
+        def forward(self, query: Any, key: Any, value: Any, need_weights: bool = False, **_: Any):
+            assert key is query and value is query, "self-attention only"
+            b, l, e = query.shape
+            qkv = F.linear(query, self.in_proj_weight, self.in_proj_bias)
+            qkv = qkv.view(b, l, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
+            q, k, v = qkv[0], qkv[1], qkv[2]
+            attn = torch.softmax(q @ k.transpose(-2, -1) * self.head_dim ** -0.5, dim=-1) @ v
+            return self.out_proj(attn.transpose(1, 2).reshape(b, l, e)), None
+
+    for parent in list(model.modules()):
+        for child_name, child in list(parent.named_children()):
+            if (isinstance(child, torch.nn.MultiheadAttention) and child.batch_first
+                    and child._qkv_same_embed_dim and child.bias_k is None
+                    and not child.add_zero_attn):
+                setattr(parent, child_name, ExplicitSelfAttention(child))
+    return model
+
+
+def prepare_for_rngd(model: Any) -> Any:
+    """Inference-time rewrites every RNGD compile needs: explicit attention, conv-bn fold."""
+    return _fuse_conv_bn(_explicit_attention(model))
+
+
 def build_model(name: str, image_size: int, dtype: str = "bf16") -> Tuple[Any, Tuple[Any, ...]]:
     """
-    Return an eval-mode, conv-bn-fused torchvision model and one example input.
+    Return an eval-mode, RNGD-prepared torchvision model and one example input.
 
     Defaults to bfloat16: RNGD computes in bf16, and fp32 convolutions fail to
     lower ("TransposedLower[f32]") in the current SDK.
@@ -112,7 +158,7 @@ def build_model(name: str, image_size: int, dtype: str = "bf16") -> Tuple[Any, T
     torch_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dtype]
 
     model = getattr(tvm, name)(weights=None).eval()
-    model = _fuse_conv_bn(model).to(torch_dtype)
+    model = prepare_for_rngd(model).to(torch_dtype)
     example = (torch.randn(1, 3, image_size, image_size, dtype=torch_dtype),)
     return model, example
 
