@@ -10,6 +10,8 @@ A tool for analyzing AI model resource usage (memory, FLOPs) and recommending op
 - **EfficientNet-B7** (`efficientnet_b7`)
 - **ViT-B/16** (`vit_b_16`)
 - **MobileNetV3-Large** (`mobilenet_v3_large`)
+- **ConvNeXt-Tiny** (`convnext_tiny`)
+- **RegNetY-800MF** (`regnet_y_800mf`)
 
 ### Large Language Models (≤3B, RNGD-buildable)
 
