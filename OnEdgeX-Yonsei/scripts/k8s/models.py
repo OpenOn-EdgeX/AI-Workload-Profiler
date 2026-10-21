@@ -26,6 +26,8 @@ MODELS = {
     "efficientnet_b7":    ("cv", "efficientnet_b7", None),
     "vit_b_16":           ("cv", "vit_b_16", None),
     "mobilenet_v3_large": ("cv", "mobilenet_v3_large", None),
+    "mobilenet_v2":       ("cv", "mobilenet_v2", None),
+    "regnet_y_800mf":     ("cv", "regnet_y_800mf", None),
     "qwen2.5-0.5b":       ("llm", "Qwen/Qwen2.5-0.5B-Instruct", LLM_FILES),
     "qwen3-0.6b":         ("llm", "Qwen/Qwen3-0.6B", LLM_FILES),
     "tinyllama-1.1b":     ("llm", "TinyLlama/TinyLlama-1.1B-Chat-v1.0", LLM_FILES),
