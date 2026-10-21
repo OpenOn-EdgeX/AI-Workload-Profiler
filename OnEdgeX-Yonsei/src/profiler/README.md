@@ -10,6 +10,8 @@
   - EfficientNet-B7 (`efficientnet_b7`)
   - ViT-B/16 (`vit_b_16`)
   - MobileNetV3-Large (`mobilenet_v3_large`)
+  - MobileNetV2 (`mobilenet_v2`)
+  - RegNetY-800MF (`regnet_y_800mf`)
 - `llm`
   - GPT-2 (`openai-community/gpt2`)
   - Qwen3-0.6B (`Qwen/Qwen3-0.6B`)

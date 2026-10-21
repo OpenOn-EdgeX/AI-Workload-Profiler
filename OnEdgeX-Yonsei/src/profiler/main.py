@@ -32,6 +32,10 @@ CV_MODEL_ALIASES = {
     "mobilenet_v3_large": "mobilenet_v3_large",
     "mobilenetv3_large": "mobilenet_v3_large",
     "mobilenet-v3-large": "mobilenet_v3_large",
+    "mobilenet_v2": "mobilenet_v2",
+    "mobilenetv2": "mobilenet_v2",
+    "regnet_y_800mf": "regnet_y_800mf",
+    "regnety_800mf": "regnet_y_800mf",
 }
 
 LLM_MODEL_ALIASES = {
@@ -501,6 +505,8 @@ def load_cv_model(model_name: str, device: str, no_pretrained: bool):
         efficientnet_b7, EfficientNet_B7_Weights,
         vit_b_16, ViT_B_16_Weights,
         mobilenet_v3_large, MobileNet_V3_Large_Weights,
+        mobilenet_v2, MobileNet_V2_Weights,
+        regnet_y_800mf, RegNet_Y_800MF_Weights,
     )
 
     name = model_name.lower()
@@ -510,11 +516,13 @@ def load_cv_model(model_name: str, device: str, no_pretrained: bool):
         "efficientnet_b7": (efficientnet_b7, EfficientNet_B7_Weights.DEFAULT),
         "vit_b_16": (vit_b_16, ViT_B_16_Weights.DEFAULT),
         "mobilenet_v3_large": (mobilenet_v3_large, MobileNet_V3_Large_Weights.DEFAULT),
+        "mobilenet_v2": (mobilenet_v2, MobileNet_V2_Weights.DEFAULT),
+        "regnet_y_800mf": (regnet_y_800mf, RegNet_Y_800MF_Weights.DEFAULT),
     }
     if name not in constructors:
         raise ValueError(
             f"Unsupported cv model: {model_name}. "
-            "Supported: resnet50, resnet101, efficientnet_b7, vit_b_16, mobilenet_v3_large"
+            "Supported: resnet50, resnet101, efficientnet_b7, vit_b_16, mobilenet_v3_large, mobilenet_v2, regnet_y_800mf"
         )
 
     ctor, default_weights = constructors[name]
