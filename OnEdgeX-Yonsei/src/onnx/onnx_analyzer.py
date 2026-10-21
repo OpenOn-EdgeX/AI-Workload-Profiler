@@ -3468,14 +3468,12 @@ def export_cv_to_onnx (model_name :str ,img_height :int =224 ,img_width :int =22
     
     Supported models: vgg16, resnet50, resnet101, densenet121, inception_v3,
     convnext_base, efficientnet_b7, vit(vit_b_16), mobilenet_v3_large,
-    convnext_tiny, regnet_y_800mf
+    mobilenet_v2, regnet_y_800mf
     """
     import torch 
     from torchvision .models import (
     convnext_base ,
     ConvNeXt_Base_Weights ,
-    convnext_tiny ,
-    ConvNeXt_Tiny_Weights ,
     densenet121 ,
     DenseNet121_Weights ,
     inception_v3 ,
@@ -3492,6 +3490,8 @@ def export_cv_to_onnx (model_name :str ,img_height :int =224 ,img_width :int =22
     ViT_B_16_Weights ,
     mobilenet_v3_large ,
     MobileNet_V3_Large_Weights ,
+    mobilenet_v2 ,
+    MobileNet_V2_Weights ,
     regnet_y_800mf ,
     RegNet_Y_800MF_Weights ,
     )
@@ -3511,8 +3511,8 @@ def export_cv_to_onnx (model_name :str ,img_height :int =224 ,img_width :int =22
         model_name_norm ="densenet121"
     elif model_name_norm =="mobilenetv3_large":
         model_name_norm ="mobilenet_v3_large"
-    elif model_name_norm =="convnexttiny":
-        model_name_norm ="convnext_tiny"
+    elif model_name_norm =="mobilenetv2":
+        model_name_norm ="mobilenet_v2"
     elif model_name_norm =="regnety_800mf":
         model_name_norm ="regnet_y_800mf"
 
@@ -3562,9 +3562,9 @@ def export_cv_to_onnx (model_name :str ,img_height :int =224 ,img_width :int =22
     elif model_name_norm =="mobilenet_v3_large":
         ctor =mobilenet_v3_large 
         default_weights =MobileNet_V3_Large_Weights .DEFAULT
-    elif model_name_norm =="convnext_tiny":
-        ctor =convnext_tiny
-        default_weights =ConvNeXt_Tiny_Weights .DEFAULT
+    elif model_name_norm =="mobilenet_v2":
+        ctor =mobilenet_v2
+        default_weights =MobileNet_V2_Weights .DEFAULT
     elif model_name_norm =="regnet_y_800mf":
         ctor =regnet_y_800mf
         default_weights =RegNet_Y_800MF_Weights .DEFAULT
@@ -3573,7 +3573,7 @@ def export_cv_to_onnx (model_name :str ,img_height :int =224 ,img_width :int =22
         f"Unknown model: {model_name }. "
         f"Supported models: 'vgg16', 'resnet50', 'resnet101', 'densenet121', "
         f"'inception_v3', 'convnext_base', 'efficientnet_b7', 'vit'(or 'vit_b_16'), 'mobilenet_v3_large', "
-        f"'convnext_tiny', 'regnet_y_800mf'"
+        f"'mobilenet_v2', 'regnet_y_800mf'"
         )
 
     try :
