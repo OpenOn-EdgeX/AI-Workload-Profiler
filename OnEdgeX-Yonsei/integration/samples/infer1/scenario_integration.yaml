@@ -1,0 +1,20 @@
+name: infer1-integration
+description: infer1 (resnet50_image) on 9x A100 40GB, catalog rebuilt by integration from OnEdge profile + SliceWise measurements.
+policyRef: ../../../mig-gpu-provisioning/k8s-extension-go/planner-engine/app/mock/policies/migrant-default.yaml
+migRulesRef: ../../../mig-gpu-provisioning/k8s-extension-go/planner-engine/app/mock/mig-rules/a100-40gb.yaml
+sourceStateRef: ../../../mig-gpu-provisioning/k8s-extension-go/planner-engine/app/mock/gpu-states/migrant-empty-9-a100.yaml
+targetStateRef: target0
+workloadOrder:
+  - resnet50_image
+workloadRefs:
+  resnet50_image: ../../../mig-gpu-provisioning/k8s-extension-go/planner-engine/app/manifests/examples/workloadrequests/resnet50_image.yaml
+profileCatalogRefs:
+  resnet50_image: ./resnet50_image.catalog.yaml
+sourceArrival:
+  resnet50_image: 0
+targetArrival:
+  resnet50_image: 1000
+transition:
+  from: source0
+  to: target0
+  kind: bootstrap

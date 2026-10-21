@@ -1,0 +1,2 @@
+gpuModel: NVIDIA A100 40GB
+migRules: ../../mig-gpu-provisioning/k8s-extension-go/planner-engine/app/mock/mig-rules/a100-40gb.yaml
