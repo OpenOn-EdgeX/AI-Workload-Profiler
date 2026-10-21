@@ -81,6 +81,9 @@ outputs/furiosa_artifacts/cv/<model>/rewrite_summary.json
 | EfficientNet-B7 | 통과 | native compile 300초 timeout |
 | MobileNetV3-Large | 통과 | native compile 300초 timeout |
 | ViT-B/16 | 통과 | full native compile이 길어서 이전에 timeout |
+| MobileNetV2 | 통과 | `bench.py --fusion 4` (224, bf16) compile/실행 성공 |
+| RegNetY-800MF | 통과 | `bench.py --fusion 4` (224, bf16) compile/실행 성공 |
+| ConvNeXt-Tiny | 미실행 | `bench.py --fusion 4` lower 실패: `TensorOperation must not have non-tile operations` (ResNet101과 같은 에러) |
 
 성능 영향은 op별 benchmark field로 별도 저장하지 않는다. 현재 저장되는 값은
 `rewrite_summary.json`의 CPU 출력 동등성 검증값이며, 실제 runtime 성능은
