@@ -1,0 +1,61 @@
+# OnEdge 모델 이름 <-> SliceWise 워크로드 이름 대응표.
+#
+# 필드:
+#   onedge.name / onedge.modelType   src/onnx/main.py 의 -model_name / -model_type 값
+#   slicewise.workload               카탈로그 metadata.workload (planner 가 찾는 이름)
+#   slicewise.modelMatch             카탈로그 metadata.modelMatch (placementGroup 기본값)
+#   slicewise.runtimeModel           model-runtime 의 MODEL_NAME
+#   conditions                       워크로드의 고정 요청 형태
+#   status                           both = 양쪽에 있음, onedge-only, slicewise-only
+
+workloads:
+  # ---- CV: 양쪽에 있음 ----
+  - onedge: {name: resnet50, modelType: cv}
+    slicewise: {workload: resnet50_image, modelMatch: resnet50, runtimeModel: resnet50}
+    conditions: {imgHeight: 224, imgWidth: 224}
+    status: both
+
+  - onedge: {name: vit_b_16, modelType: cv}
+    slicewise: {workload: vit_base_image, modelMatch: vit_base, runtimeModel: vit_base}
+    conditions: {imgHeight: 224, imgWidth: 224}
+    status: both
+
+  - onedge: {name: vgg16, modelType: cv}   # onnx_analyzer 분기에는 있으나 README 목록에는 없음
+    slicewise: {workload: vgg16_image, modelMatch: vgg16, runtimeModel: vgg16}
+    conditions: {imgHeight: 224, imgWidth: 224}
+    status: both
+
+  # ---- LLM: 양쪽에 있음 ----
+  - onedge: {name: meta-llama/Llama-3.2-3B, modelType: llm}
+    slicewise: {workload: llama_p1024_o128, modelMatch: llama, runtimeModel: llama}
+    conditions: {promptLen: 1024, outputTokens: 128}
+    status: both
+
+  - onedge: {name: meta-llama/Llama-3.2-3B, modelType: llm}
+    slicewise: {workload: llama_p2048_o64, modelMatch: llama, runtimeModel: llama}
+    conditions: {promptLen: 2048, outputTokens: 64}
+    status: both
+
+  # SliceWise 의 gpt2 는 gpt2-medium. 
+  # OnEdge 는 GPT-2 를 ONNX 정적 분석만 지원.
+  - onedge: {name: gpt2-medium, modelType: llm}
+    slicewise: {workload: gpt2_p64_o64, modelMatch: gpt2, runtimeModel: gpt2}
+    conditions: {promptLen: 64, outputTokens: 64}
+    status: both
+
+  - onedge: {name: gpt2-medium, modelType: llm}
+    slicewise: {workload: gpt2_p512_o512, modelMatch: gpt2, runtimeModel: gpt2}
+    conditions: {promptLen: 512, outputTokens: 512}
+    status: both
+
+  # ---- OnEdge 에만 있음: SliceWise 카탈로그를 연세대 프로파일로 새로 만들어야 함 ----
+  - onedge: {name: resnet101, modelType: cv}
+    status: onedge-only
+  - onedge: {name: efficientnet_b7, modelType: cv}
+    status: onedge-only
+  - onedge: {name: mobilenet_v3_large, modelType: cv}
+    status: onedge-only
+  - onedge: {name: mobilenet_v2, modelType: cv}
+    status: onedge-only
+  - onedge: {name: regnet_y_800mf, modelType: cv}
+    status: onedge-only
