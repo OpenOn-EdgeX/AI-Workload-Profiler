@@ -33,7 +33,8 @@ TRACE_DIR = OUT_DIR / "npu_trace"
 RESULTS_PATH = OUT_DIR / "smoke.json"
 MARK = "@@SMOKE "
 
-CV_MODELS = ["resnet50", "resnet101", "efficientnet_b7", "vit_b_16", "mobilenet_v3_large"]
+CV_MODELS = ["resnet50", "resnet101", "efficientnet_b7", "vit_b_16", "mobilenet_v3_large",
+             "mobilenet_v2", "regnet_y_800mf"]
 
 # name -> HF id. name 은 NPU 아티팩트 디렉토리 이름(outputs/furiosa_artifacts/llm/<name>)이기도 하다.
 LLM_MODELS = {
@@ -76,7 +77,7 @@ def child_cv(name: str, device: str, npu: int, fusion: int) -> dict:
     import torchvision.models as tvm
 
     # pretrained 가중치: weights=None 랜덤 초기화는 출력이 ~0 (vit 헤드는 0 초기화)이라
-    # cos 비교가 무의미하다. 5종 모두 ~/.cache/torch/hub/checkpoints 에 있음.
+    # cos 비교가 무의미하다. 처음 실행 시 ~/.cache/torch/hub/checkpoints 로 받는다.
     torch.manual_seed(0)
     x = torch.randn(1, 3, 224, 224)
 
@@ -95,7 +96,9 @@ def child_cv(name: str, device: str, npu: int, fusion: int) -> dict:
     bench = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bench)
 
-    dev = f"furiosa:{npu}"
+    # furiosa:K 는 fusion 개 PE 묶음 번호다 (NPU 하나 = PE 8개). fusion=4 에서 furiosa:1 은
+    # npu1 이 아니라 npu0 PE4-7 이므로 물리 NPU 번호를 묶음 번호로 바꾼다.
+    dev = f"furiosa:{npu * 8 // fusion}"
     xb = x.to(torch.bfloat16)
     model = bench.prepare_for_rngd(getattr(tvm, name)(weights="DEFAULT").eval()).to(torch.bfloat16)
     runnable, lifted = bench.compile_for_rngd(model, (xb,), dev, fusion)

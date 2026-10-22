@@ -58,7 +58,8 @@ MB = 1024 ** 2
 # (3x3 convs fail to tile in a single PE's SRAM), so 4 is the uniform choice.
 CV_MODELS = {"resnet50": 4, "resnet101": 4, "resnet18": 4,
              "mobilenet_v3_small": 4, "squeezenet1_1": 4,
-             "efficientnet_b7": 4, "vit_b_16": 4, "mobilenet_v3_large": 4}
+             "efficientnet_b7": 4, "vit_b_16": 4, "mobilenet_v3_large": 4,
+             "mobilenet_v2": 4, "regnet_y_800mf": 4}
 
 LLM_MODELS = {
     "qwen2.5-0.5b-instruct": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -284,7 +285,9 @@ def measure_cv_npu(name: str, fusion: int, bench: Any, device_index: int = 0,
     import furiosa_smi_py as smi
     smi.init()
 
-    dev = f"furiosa:{device_index}"
+    # furiosa:K indexes groups of `fusion` PEs (8 PEs per NPU), so at fusion=4
+    # furiosa:1 is npu0 PE4-7, not npu1 -- map the physical NPU to its first group.
+    dev = f"furiosa:{device_index * 8 // fusion}"
     model, example = bench.build_model(name, image_size, "bf16")
     runnable, lifted = bench.compile_for_rngd(model, example, dev, fusion)
     inputs = [t.to(dev) for t in example]

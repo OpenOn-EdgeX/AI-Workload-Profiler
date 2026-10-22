@@ -31,7 +31,8 @@ FURIOSA_DIR = ROOT / "src" / "furiosa"
 MB = 1024 ** 2
 
 CV_MODELS = ["resnet50", "resnet101", "resnet18", "mobilenet_v3_small", "squeezenet1_1",
-             "efficientnet_b7", "vit_b_16", "mobilenet_v3_large"]
+             "efficientnet_b7", "vit_b_16", "mobilenet_v3_large", "mobilenet_v2",
+             "regnet_y_800mf"]
 
 # LLM artifact/onnx dir names differ from the model keys (some add -instruct).
 LLM_DIRS = {
