@@ -176,6 +176,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--append-bucket", action="append", default=[], help="batch,attention,input_ids triple. Example: 1,1024,128")
     parser.add_argument("--tokenwise-seq-len", action="append", type=int, default=[])
     parser.add_argument(
+        "--skip-q-len",
+        action="append",
+        type=int,
+        default=[],
+        help="With the preset buckets: drop every bucket whose tokenwise q_len (batch x input "
+             "tokens) is this value -- for a shape the compiler has no tactic for "
+             "(EXAONE-4.0-1.2B: 2).",
+    )
+    parser.add_argument(
         "--bucket-mode",
         choices=["small", "preset"],
         default=os.getenv("FURIOSA_BUCKET_MODE", "small"),
@@ -273,7 +282,37 @@ def apply_llm_bucket_defaults(args: argparse.Namespace) -> None:
 
 
 def has_python_api_only_options(args: argparse.Namespace) -> bool:
-    return bool(args.append_bucket or args.tokenwise_seq_len or (args.model_dtype and args.model_dtype != "auto"))
+    return bool(args.append_bucket or args.tokenwise_seq_len or args.skip_q_len
+                or (args.model_dtype and args.model_dtype != "auto"))
+
+
+def preset_without_q_lens(args: argparse.Namespace, skip: set[int]) -> tuple[list, list, list, list]:
+    """The preset furiosa-llm would pick for this model, minus every bucket whose
+    tokenwise q_len (batch x input tokens) is in `skip`.
+
+    find_preset falls back to the nearest preset of the same model_type, so
+    EXAONE-4.0-1.2B gets the EXAONE-4.0-32B buckets, whose q_len 2 (tokenwise 2,
+    batch-2 decode) has no einsum_rope_q tactic at head_dim 64. Keeping the rest
+    of the preset keeps the artifact comparable with the other models' builds.
+    """
+    from transformers import AutoConfig
+    from furiosa_llm.artifact.presets import filter_preset_by_max_model_len, find_preset
+
+    config = AutoConfig.from_pretrained(args.model, revision=args.revision,
+                                        trust_remote_code=args.trust_remote_code)
+    preset = find_preset(config.model_type, config.hidden_size, config.intermediate_size,
+                         is_generative=True)
+    if preset is None:
+        raise SystemExit(f"--skip-q-len: no bucket preset for model_type={config.model_type}")
+    preset = filter_preset_by_max_model_len(preset, args.max_model_len)
+    # q_len per bucket: prefill (batch, seq) -> batch*seq, decode (batch, ctx) -> batch
+    # (one new token each), append (batch, attn, input) -> batch*input.
+    return (
+        [b for b in preset.prefill_buckets if b[0] * b[1] not in skip],
+        [b for b in preset.decode_buckets if b[0] not in skip],
+        [b for b in preset.append_buckets if b[0] * b[2] not in skip],
+        [s for s in preset.tokenwise_seq_lens if s not in skip],
+    )
 
 
 def llm_hf_overrides(args: argparse.Namespace) -> dict[str, Any]:
@@ -415,6 +454,15 @@ def build_with_python_api(args: argparse.Namespace) -> int:
         prefill_buckets = [parse_int_tuple(bucket, 2, "--prefill-bucket") for bucket in args.prefill_bucket]
         decode_buckets = [parse_int_tuple(bucket, 2, "--decode-bucket") for bucket in args.decode_bucket]
         append_buckets = [parse_int_tuple(bucket, 3, "--append-bucket") for bucket in args.append_bucket]
+        tokenwise_seq_lens = list(args.tokenwise_seq_len)
+        if args.skip_q_len:
+            if prefill_buckets or decode_buckets or append_buckets or tokenwise_seq_lens:
+                raise SystemExit("--skip-q-len filters the preset; do not pass explicit buckets with it")
+            prefill_buckets, decode_buckets, append_buckets, tokenwise_seq_lens = \
+                preset_without_q_lens(args, set(args.skip_q_len))
+            print(f"[furiosa-llm] preset minus q_len {sorted(set(args.skip_q_len))}: "
+                  f"prefill={len(prefill_buckets)} decode={len(decode_buckets)} "
+                  f"append={len(append_buckets)} tokenwise={tokenwise_seq_lens}")
 
         builder = ArtifactBuilder(
             args.model,
@@ -433,7 +481,7 @@ def build_with_python_api(args: argparse.Namespace) -> int:
                 prefill_buckets=tuple(prefill_buckets),
                 decode_buckets=tuple(decode_buckets),
                 append_buckets=tuple(append_buckets),
-                tokenwise_seq_lens=tuple(args.tokenwise_seq_len),
+                tokenwise_seq_lens=tuple(tokenwise_seq_lens),
             ),
             compiler_config=CompilerConfig(),
             artifact_config=ArtifactConfig(bundle_binaries=not args.no_bundle_binaries),

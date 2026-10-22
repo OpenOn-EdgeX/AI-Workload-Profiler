@@ -36,7 +36,9 @@ export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 
 CV_MODELS="resnet50 resnet101 efficientnet_b7 vit_b_16 mobilenet_v3_large mobilenet_v2 regnet_y_800mf"
 
-# <NPU 아티팩트 이름> <HF id>  (이름은 measure.py / smoke_run.py 의 LLM_MODELS 키)
+# <NPU 아티팩트 이름> <HF id> [NPU 빌드에 더 줄 옵션]  (이름은 measure.py / smoke_run.py 의 LLM_MODELS 키)
+# EXAONE-4.0-1.2B: 같은 계열 프리셋이 32B 것뿐이라 그걸 쓰는데, 그 중 q_len 2 (tokenwise 2, batch 2 decode)는
+# head_dim 64 에서 einsum_rope_q tactic 이 없어 컴파일이 죽는다 -> 그 버킷만 뺀다
 LLM_MODELS="
 qwen2.5-0.5b-instruct Qwen/Qwen2.5-0.5B-Instruct
 qwen3-0.6b Qwen/Qwen3-0.6B
@@ -44,7 +46,7 @@ qwen3-1.7b Qwen/Qwen3-1.7B
 tinyllama-1.1b-chat TinyLlama/TinyLlama-1.1B-Chat-v1.0
 llama-3.2-1b meta-llama/Llama-3.2-1B
 llama-3.2-3b meta-llama/Llama-3.2-3B
-exaone-4.0-1.2b LGAI-EXAONE/EXAONE-4.0-1.2B
+exaone-4.0-1.2b LGAI-EXAONE/EXAONE-4.0-1.2B --skip-q-len 2
 "
 
 # SDK 2026.3 이 컴파일 못 하는 LLM -> NPU 빌드만 건너뛴다 (GPU ONNX 는 만든다)
@@ -159,7 +161,7 @@ fi
 
 if want llm; then
     echo "== LLM: Hugging Face 다운로드"
-    while read -r name id; do
+    while read -r name id _; do
         [ -n "$name" ] || continue
         run "download.llm.$name" hf download "$id" --exclude "original/*"
     done << EOF
@@ -176,7 +178,7 @@ EOF
         FAILED="$FAILED venv.onnx"
         onnx_ok=""
     fi
-    while read -r name id; do
+    while read -r name id _; do
         [ -n "$name" ] && [ -n "$onnx_ok" ] || continue
         run "onnx.llm.$name" "$ONNX_PY" -c "import sys; sys.path.insert(0, 'src/onnx'); import onnx_analyzer as a; print(a.export_llm_to_onnx('$id'))"
     done << EOF
@@ -184,7 +186,7 @@ $LLM_MODELS
 EOF
 
     echo "== LLM: NPU 아티팩트 (NPU=$NPU)"
-    while read -r name id; do
+    while read -r name id extra; do
         [ -n "$name" ] || continue
         out=outputs/furiosa_artifacts/llm/$name
         if why=$(npu_unsupported "$name"); then
@@ -202,7 +204,7 @@ EOF
             n=$(wait_npu < /dev/null)
             LABEL="npu.llm.$name (npu$n)"
             if attempt "npu.llm.$name" env CUDA_VISIBLE_DEVICES= $PY src/furiosa/build_artifact.py \
-                --type llm --model "$id" --mode build --bucket-mode preset --npu "$n" --output "$out"; then
+                --type llm --model "$id" --mode build --bucket-mode preset --npu "$n" $extra --output "$out"; then
                 break
             fi
             if [ "$tries" -lt 3 ] && grep -q ActorDiedError "$LOG/npu.llm.$name.log"; then
