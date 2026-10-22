@@ -34,15 +34,16 @@ CV_MODELS = ["resnet50", "resnet101", "resnet18", "mobilenet_v3_small", "squeeze
              "efficientnet_b7", "vit_b_16", "mobilenet_v3_large", "mobilenet_v2",
              "regnet_y_800mf"]
 
-# LLM artifact/onnx dir names differ from the model keys (some add -instruct).
+# GPU ONNX dir = lower-cased HF repo name (export_llm_to_onnx); the keys are the
+# NPU artifact names, which drop suffixes like -v1.0.
 LLM_DIRS = {
     "qwen2.5-0.5b-instruct": "qwen2.5-0.5b-instruct",
     "qwen3-0.6b": "qwen3-0.6b",
     "qwen2.5-1.5b": "qwen2.5-1.5b-instruct",
     "qwen2.5-3b": "qwen2.5-3b-instruct",
-    "llama-3.2-3b": "llama-3.2-3b-instruct",
+    "llama-3.2-3b": "llama-3.2-3b",
     "qwen3-1.7b": "qwen3-1.7b",
-    "tinyllama-1.1b-chat": "tinyllama-1.1b-chat",
+    "tinyllama-1.1b-chat": "tinyllama-1.1b-chat-v1.0",
     "llama-3.2-1b": "llama-3.2-1b",
     "exaone-4.0-1.2b": "exaone-4.0-1.2b",
 }
