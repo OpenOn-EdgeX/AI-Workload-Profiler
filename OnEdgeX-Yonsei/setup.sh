@@ -5,7 +5,7 @@
 #   conda activate edge
 #   sh setup.sh               # 전부
 #   ONLY=cv sh setup.sh       # cv 만 (llm 만은 ONLY=llm)
-#   NPU=0 sh setup.sh         # LLM 빌드가 여는 물리 NPU (기본 1). 다른 프로세스가 잡고 있으면 빌드가 죽는다
+#   NPU=0 sh setup.sh         # LLM 빌드가 여는 물리 NPU. 기본 auto = npu1, npu0 중 빈 쪽 (둘 다 차 있으면 빌 때까지 기다림)
 #
 # 만드는 것 (estimate.py / measure.py 가 읽는 위치)
 #   outputs/gpu_artifacts/cv/<model>/model_224x224.onnx
@@ -13,17 +13,22 @@
 #   outputs/furiosa_artifacts/cv/<model>/      artifact.json + aten 그래프 + graph_shapes.json
 #   outputs/furiosa_artifacts/llm/<name>/      artifact.json + binary_bundle.zip
 #   outputs/setup_logs/<단계>.log               단계별 로그
+#   .venv-onnx/                                 LLM ONNX 변환 전용 venv (아래)
 #
 # CV 의 NPU 아티팩트는 그래프까지만 만든다 (--skip-compile). NPU 실행(measure.py, smoke_run.py)은
 # 매번 즉석 컴파일하고, EDF 네이티브 컴파일은 ResNet101 에서 실패한다.
+# LLM ONNX 변환(optimum-onnx 0.1.0)은 transformers<4.58 에서만 돌고, edge 의 transformers 는
+# furiosa-llm 때문에 5.1.0 고정이라 변환만 따로 만든 .venv-onnx 에서 한다.
 # Diffusion / Text-to-Audio 는 측정 대상이 아니라 뺐다.
 
 cd "$(dirname "$0")" || exit 1
 
 PY=${PYTHON:-python}
-NPU=${NPU:-1}
+NPU=${NPU:-auto}
 ONLY=${ONLY:-all}
 LOG=outputs/setup_logs
+ONNX_VENV=.venv-onnx
+ONNX_PY=$ONNX_VENV/bin/python
 
 # GPU 는 PRO 6000 (PCI 순서 0번). 순서를 안 정하면 CUDA 0 이 L40S 가 된다.
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
@@ -50,7 +55,7 @@ npu_unsupported() {
     esac
 }
 
-if ! $PY -c "import torchvision, optimum.exporters.onnx, furiosa_llm" > /dev/null 2>&1; then
+if ! $PY -c "import torchvision, furiosa_llm" > /dev/null 2>&1; then
     echo "필요한 패키지가 없습니다. edge env 에서 실행하세요:  conda activate edge && sh setup.sh" >&2
     exit 1
 fi
@@ -59,27 +64,71 @@ command -v hf > /dev/null || { echo "hf CLI 가 없습니다 (huggingface_hub)" 
 mkdir -p "$LOG"
 FAILED=""
 
-# run <단계 이름> <명령...> : 출력은 $LOG/<단계 이름>.log 로, 실패해도 다음 단계로 넘어간다
-run() {
+# attempt <단계 이름> <명령...> : 출력은 $LOG/<단계 이름>.log 로. 실패하면 1
+# (화면에 단계 이름 대신 LABEL 을 보여줄 수 있다)
+attempt() {
     _name=$1
     shift
-    printf '%-40s ' "$_name"
+    printf '%-44s ' "${LABEL:-$_name}"
     _t0=$(date +%s)
     if "$@" < /dev/null > "$LOG/$_name.log" 2>&1; then
         echo "ok    $(($(date +%s) - _t0))s"
-    else
-        echo "FAIL  $(($(date +%s) - _t0))s  -> $LOG/$_name.log"
-        tail -n 5 "$LOG/$_name.log" | sed 's/^/      /'
-        FAILED="$FAILED $_name"
+        return 0
     fi
+    echo "FAIL  $(($(date +%s) - _t0))s  -> $LOG/$_name.log"
+    tail -n 5 "$LOG/$_name.log" | sed 's/^/      /'
+    return 1
+}
+
+# run: attempt 하고, 실패하면 마지막 요약에 남긴 뒤 다음 단계로 넘어간다
+run() {
+    attempt "$@" || FAILED="$FAILED $1"
 }
 
 skip() {
-    printf '%-40s skip  %s\n' "$1" "$2"
+    printf '%-44s skip  %s\n' "$1" "$2"
 }
 
 want() {
     [ "$ONLY" = all ] || [ "$ONLY" = "$1" ]
+}
+
+# 물리 NPU 가 비었나: PE 가 하나라도 점유돼 있으면 사용 중 (다른 사용자 프로세스도 보인다)
+npu_free() {
+    furiosa-smi status --format json 2> /dev/null | $PY -c "
+import json, sys
+dev = {d['device']: d for d in json.load(sys.stdin)}
+sys.exit(any(p['pe_occupancy'] for p in dev['npu$1']['pe_utilizations']))"
+}
+
+# 빈 NPU 번호를 출력한다. NPU=auto 면 npu1, npu0 순으로 보고, 다 차 있으면 30초마다 다시 본다.
+# LLM 빌드는 트레이싱 중에 NPU 를 여는데, 그때 다른 프로세스가 잡고 있으면 Ray 워커가 SIGABRT 로 죽는다.
+wait_npu() {
+    _cands=$NPU
+    [ "$NPU" = auto ] && _cands="1 0"
+    _said=""
+    while :; do
+        for _n in $_cands; do
+            if npu_free "$_n"; then
+                echo "$_n"
+                return
+            fi
+        done
+        if [ -z "$_said" ]; then
+            echo "      npu($_cands) 사용 중 -- 빌 때까지 30초마다 확인 (NPU=<번호> 로 지정 가능)" >&2
+            furiosa-smi ps 2> /dev/null | sed 's/^/      /' >&2
+            _said=1
+        fi
+        sleep 30
+    done
+}
+
+make_onnx_venv() {
+    # torch 2.8 CPU + transformers 4.57 + optimum-onnx 0.1.0: Qwen2.5 / Qwen3 / EXAONE-4 변환을 확인한 조합
+    $PY -m venv "$ONNX_VENV" &&
+        "$ONNX_PY" -m pip install -q --upgrade pip &&
+        "$ONNX_PY" -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu &&
+        "$ONNX_PY" -m pip install -q "transformers>=4.54,<4.58" optimum-onnx==0.1.0 onnx onnxruntime numpy
 }
 
 if want cv; then
@@ -117,25 +166,53 @@ if want llm; then
 $LLM_MODELS
 EOF
 
-    echo "== LLM: GPU ONNX"
+    echo "== LLM: GPU ONNX (CPU 에서 변환, $ONNX_VENV)"
+    if "$ONNX_PY" -c "import optimum.exporters.onnx.__main__, onnxruntime" > /dev/null 2>&1; then
+        skip "venv.onnx" "$ONNX_VENV 있음"
+        onnx_ok=1
+    elif attempt "venv.onnx" make_onnx_venv; then
+        onnx_ok=1
+    else
+        FAILED="$FAILED venv.onnx"
+        onnx_ok=""
+    fi
     while read -r name id; do
-        [ -n "$name" ] || continue
-        run "onnx.llm.$name" $PY -c "import sys; sys.path.insert(0, 'src/onnx'); import onnx_analyzer as a; print(a.export_llm_to_onnx('$id'))"
+        [ -n "$name" ] && [ -n "$onnx_ok" ] || continue
+        run "onnx.llm.$name" "$ONNX_PY" -c "import sys; sys.path.insert(0, 'src/onnx'); import onnx_analyzer as a; print(a.export_llm_to_onnx('$id'))"
     done << EOF
 $LLM_MODELS
 EOF
 
-    echo "== LLM: NPU 아티팩트 (npu$NPU)"
+    echo "== LLM: NPU 아티팩트 (NPU=$NPU)"
     while read -r name id; do
         [ -n "$name" ] || continue
+        out=outputs/furiosa_artifacts/llm/$name
         if why=$(npu_unsupported "$name"); then
             skip "npu.llm.$name" "$why"
             continue
         fi
-        # 완성된 아티팩트(artifact.json + binary_bundle.zip)는 build_artifact.py 가 알아서 건너뛴다
-        run "npu.llm.$name" env CUDA_VISIBLE_DEVICES= $PY src/furiosa/build_artifact.py \
-            --type llm --model "$id" --mode build --bucket-mode preset --npu "$NPU" \
-            --output "outputs/furiosa_artifacts/llm/$name"
+        if [ -f "$out/artifact.json" ] && [ -f "$out/binary_bundle.zip" ]; then
+            skip "npu.llm.$name" "$out 있음"
+            continue
+        fi
+        # 빈 NPU 를 확인한 뒤 트레이싱 전에 다른 프로세스가 잡을 수 있어서, 그렇게 죽으면 3번까지 다시 한다
+        tries=0
+        while :; do
+            tries=$((tries + 1))
+            n=$(wait_npu < /dev/null)
+            LABEL="npu.llm.$name (npu$n)"
+            if attempt "npu.llm.$name" env CUDA_VISIBLE_DEVICES= $PY src/furiosa/build_artifact.py \
+                --type llm --model "$id" --mode build --bucket-mode preset --npu "$n" --output "$out"; then
+                break
+            fi
+            if [ "$tries" -lt 3 ] && grep -q ActorDiedError "$LOG/npu.llm.$name.log"; then
+                echo "      Ray 워커가 죽음 (NPU 를 뺏겼을 가능성) -> 다시 시도 $((tries + 1))/3"
+                continue
+            fi
+            FAILED="$FAILED npu.llm.$name"
+            break
+        done
+        LABEL=""
     done << EOF
 $LLM_MODELS
 EOF

@@ -3216,6 +3216,25 @@ def analyze_llm_config_model(
     return result
 
 
+# Decoder model types optimum-onnx 0.1.0 has no OnnxConfig for.
+_LLAMA_IO_MODEL_TYPES ={"exaone4"}
+
+
+def _llama_io_onnx_configs (model_name :str ,task :str )->Optional [Dict [str ,Any ]]:
+    """
+    Llama's OnnxConfig for the model types in _LLAMA_IO_MODEL_TYPES (None otherwise).
+    It only fixes the inputs/outputs (input_ids, attention_mask, position_ids -> logits);
+    the graph is still traced from the real model, so the FLOPs are the model's own
+    (EXAONE-4.0-1.2B: exported logits within 5e-5 of PyTorch).
+    """
+    from transformers import AutoConfig
+    config =AutoConfig .from_pretrained (model_name )
+    if config .model_type not in _LLAMA_IO_MODEL_TYPES :
+        return None
+    from optimum .exporters .onnx .model_configs import LlamaOnnxConfig
+    return {"model":LlamaOnnxConfig (config ,task =task )}
+
+
 def export_llm_to_onnx (model_name :str )->Path :
     """
     Download LLM from Hugging Face Hub and export to ONNX.
@@ -3266,8 +3285,9 @@ def export_llm_to_onnx (model_name :str )->Path :
             output =str (tmp_export_dir ),
             task =task ,
             device =device ,
+            custom_onnx_configs =_llama_io_onnx_configs (resolved_model_name ,task ),
             )
-            last_error =None 
+            last_error =None
             break 
         except Exception as exc :
             last_error =exc 
