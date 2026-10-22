@@ -57,7 +57,8 @@ MB = 1024 ** 2
 # write-once set_fusion headaches). fusion=1 is NOT an option for the resnets
 # (3x3 convs fail to tile in a single PE's SRAM), so 4 is the uniform choice.
 CV_MODELS = {"resnet50": 4, "resnet101": 4, "resnet18": 4,
-             "mobilenet_v3_small": 4, "squeezenet1_1": 4}
+             "mobilenet_v3_small": 4, "squeezenet1_1": 4,
+             "efficientnet_b7": 4, "vit_b_16": 4, "mobilenet_v3_large": 4}
 
 LLM_MODELS = {
     "qwen2.5-0.5b-instruct": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -65,6 +66,15 @@ LLM_MODELS = {
     "qwen2.5-1.5b": "Qwen/Qwen2.5-1.5B-Instruct",
     "qwen2.5-3b": "Qwen/Qwen2.5-3B-Instruct",
     "llama-3.2-3b": "meta-llama/Llama-3.2-3B-Instruct",
+    "qwen3-1.7b": "Qwen/Qwen3-1.7B",
+    "tinyllama-1.1b-chat": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    "llama-3.2-1b": "meta-llama/Llama-3.2-1B",
+    "exaone-4.0-1.2b": "LGAI-EXAONE/EXAONE-4.0-1.2B",
+}
+
+# LLMs the RNGD SDK (2026.3) cannot compile, so they have no artifact to measure.
+NPU_UNSUPPORTED = {
+    "tinyllama-1.1b-chat": "compile fails: einsum_rope_k has no tactic with 4 KV heads (tp 8 and tp 4)",
 }
 
 
@@ -106,7 +116,15 @@ def measure_ncu_gpu(kind: str, name: str, python: str) -> dict:
     cmd = ["ncu", "--nvtx", "--nvtx-include", "MEASURE/", "--csv",
            "--metrics", NCU_METRICS, "--target-processes", "all",
            python, str(NCU_RUNNER), kind, name]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=3600).stdout
+    # ncu takes its lock at $TMPDIR/nsight-compute-lock (default /tmp). Once another
+    # user has created /tmp/nsight-compute-lock, fs.protected_regular=2 forbids us
+    # from opening it (sticky /tmp, even at mode 666) -> InterprocessLockFailed and
+    # zero kernels profiled. Keep the lock in a directory we own.
+    env = dict(os.environ)
+    env["TMPDIR"] = str(Path.home() / ".cache" / "ncu-tmp")
+    Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
+    cp = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
+    out = cp.stdout
     lines = [l for l in out.splitlines() if not l.startswith("==")]
     rows = [r for r in csv.DictReader(io.StringIO("\n".join(lines))) if r.get("Metric Name")]
 
@@ -117,7 +135,9 @@ def measure_ncu_gpu(kind: str, name: str, python: str) -> dict:
         except (ValueError, KeyError):
             pass
     if not rows:
-        raise RuntimeError("ncu produced no kernel rows (NVTX range not captured?)")
+        errs = [l for l in (cp.stdout + cp.stderr).splitlines() if l.startswith("==ERROR==")]
+        raise RuntimeError("ncu produced no kernel rows: "
+                           + ("; ".join(errs[:2]) if errs else "NVTX range not captured?"))
 
     dram = agg.get("dram__bytes_read.sum", 0) + agg.get("dram__bytes_write.sum", 0)
     tensor = agg.get("sm__ops_path_tensor_src_bf16_dst_fp32.sum", 0)
@@ -696,6 +716,8 @@ def main() -> int:
                         if kind == "cv":
                             m = measure_cv_npu(name, meta, bench, device_index=npu_index)
                         else:
+                            if name in NPU_UNSUPPORTED:
+                                raise RuntimeError(f"NPU unsupported: {NPU_UNSUPPORTED[name]}")
                             art = ROOT / "outputs" / "furiosa_artifacts" / "llm" / name
                             m = measure_llm_npu(name, art,
                                                 device_index=npu_index if npu_explicit else None)

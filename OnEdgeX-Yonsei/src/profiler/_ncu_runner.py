@@ -19,6 +19,10 @@ LLM_HF = {
     "qwen2.5-1.5b": "Qwen/Qwen2.5-1.5B-Instruct",
     "qwen2.5-3b": "Qwen/Qwen2.5-3B-Instruct",
     "llama-3.2-3b": "meta-llama/Llama-3.2-3B-Instruct",
+    "qwen3-1.7b": "Qwen/Qwen3-1.7B",
+    "tinyllama-1.1b-chat": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    "llama-3.2-1b": "meta-llama/Llama-3.2-1B",
+    "exaone-4.0-1.2b": "LGAI-EXAONE/EXAONE-4.0-1.2B",
 }
 
 

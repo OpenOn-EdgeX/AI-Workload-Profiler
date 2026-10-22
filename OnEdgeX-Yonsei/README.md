@@ -25,11 +25,12 @@ statically analyzed.
 - **TinyLlama-1.1B-Chat** (`TinyLlama/TinyLlama-1.1B-Chat-v1.0`) — llama
 - **Llama-3.2-1B** (`meta-llama/Llama-3.2-1B`) — llama
 - **Llama-3.2-3B** (`meta-llama/Llama-3.2-3B`) — llama
-- **EXAONE-3.5-2.4B-Instruct** (`LGAI-EXAONE/EXAONE-3.5-2.4B-Instruct`) — exaone
+- **EXAONE-4.0-1.2B** (`LGAI-EXAONE/EXAONE-4.0-1.2B`) — exaone4
 
 SDK-supported architecture families: `llama`, `qwen2`, `qwen3`, `qwen3_moe`,
-`mistral`, `phi3`, `exaone`, `exaone4`, `gpt_oss`. Note that `gpt2` and `phi`
-(Phi-1/Phi-2) are **not** supported for building — use a Phi-3 model instead.
+`mistral`, `phi3`, `exaone4`, `gpt_oss`. Note that `gpt2`, `phi`
+(Phi-1/Phi-2) and EXAONE 3.x (`exaone`) are **not** supported for building — use
+a Phi-3 or EXAONE 4 model instead.
 GPT-2 can still be statically analyzed via the ONNX path below.
 
 ### Diffusion Models
