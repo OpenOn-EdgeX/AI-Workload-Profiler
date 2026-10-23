@@ -24,8 +24,11 @@ Food-101 로 resnet50 을 학습하는 워크로드 이미지. 정해진 step �
 ## 이미지 불러오기
 
 ```bash
-sha256sum -c resnet50-train_0.1.tar.gz.sha256
-docker load -i resnet50-train_0.1.tar.gz
+# 체크섬 확인
+sha256sum -c resnet50-train_0.1.tar.sha256
+
+# 도커 로드
+docker load -i resnet50-train_0.1.tar
 ```
 
 ## 실행
