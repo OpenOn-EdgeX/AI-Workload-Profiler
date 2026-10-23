@@ -31,7 +31,7 @@ docker load -i resnet50-train_0.1.tar
 ## 실행
 
 ```bash
-docker run --rm --gpus all --shm-size=4g onedgex/resnet50-train:0.1 --max-steps 200
+docker run --rm --gpus all --shm-size=4g onedgex/resnet50-train:0.1 --max-steps 200 --batch-size 256
 ```
 
 인자를 주지 않으면 `--max-steps 1000` 으로 실행한다. 마지막 줄이 `result` 이고 종료 코드가 0 이면 정상이다.
