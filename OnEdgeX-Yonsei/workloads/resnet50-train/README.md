@@ -7,6 +7,15 @@ Food-101 로 resnet50 을 학습하는 워크로드 이미지. 정해진 step �
 - 베이스: `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime`
 - 데이터: Food-101 학습 세트 (101 클래스, 75,750장). 이미지 안 `/data/food-101` 에 포함
 
+## 전달 파일
+
+| 파일 | 위치 | 설명 |
+|---|---|---|
+| `resnet50-train_0.1.tar` | `C:\docker-export\` | 이미지 파일 (압축 안 함) |
+| `resnet50-train_0.1.tar.sha256` | `C:\docker-export\` | 파일 손상 확인용 |
+| `README.md` | `workloads/resnet50-train/` | 사용 설명 |
+| `job.yaml` | `workloads/resnet50-train/` | 쿠버네티스 Job 예시 |
+
 ## 요구 사항
 
 - NVIDIA GPU 1개, 드라이버 570 이상
@@ -82,20 +91,3 @@ docker run --rm --gpus all --shm-size=4g -v "$PWD/ckpt:/ckpt" onedgex/resnet50-t
 | 0 | `--max-steps` 도달 |
 | 1 | GPU 없음, 또는 `/data` 에 Food-101 없음 |
 | 143 | SIGTERM 을 받아 중단. `--ckpt-dir` 이 있으면 저장 후 종료 |
-
-## 쿠버네티스
-
-레지스트리 없이 쓰므로 GPU 노드마다 이미지를 넣는다.
-
-```bash
-gunzip -c resnet50-train_0.1.tar.gz | sudo ctr -n k8s.io images import -
-kubectl apply -f job.yaml
-kubectl logs -f job/train-resnet50
-```
-
-`job.yaml` 은 `imagePullPolicy: Never`, GPU 1개, `/dev/shm` 4 GiB, 체크포인트 `emptyDir` 이다.
-파드가 바뀌어도 이어서 학습하려면 체크포인트 볼륨을 PVC 나 hostPath 로 바꾼다.
-
-## 데이터셋 출처
-
-Food-101: Bossard et al., ECCV 2014. https://data.vision.ee.ethz.ch/cvl/datasets_extra/food-101/
