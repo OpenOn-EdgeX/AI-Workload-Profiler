@@ -1,11 +1,11 @@
 # resnet50-train
 
-Food-101 로 resnet50 을 학습하는 워크로드 이미지. 정해진 step 수만큼 학습하고 종료한다.
+MNIST 로 resnet50 을 학습하는 워크로드 이미지. 정해진 step 수만큼 학습하고 종료한다.
 진행 상황은 stdout 에 JSON 한 줄씩 출력한다.
 
 - 이미지: `onedgex/resnet50-train:0.1`
 - 베이스: `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime`
-- 데이터: Food-101 학습 세트 (101 클래스, 75,750장). 이미지 안 `/data/food-101` 에 포함
+- 데이터: MNIST 학습 세트 (10 클래스, 60,000장, 약 50 MB). 이미지 안 `/data/MNIST` 에 포함
 
 ## 요구 사항
 
@@ -14,20 +14,18 @@ Food-101 로 resnet50 을 학습하는 워크로드 이미지. 정해진 step �
 
 ## 빌드 및 전달 파일 만들기
 
-빌드 중 Food-101 (약 5 GB) 을 내려받는다.
+빌드 중 MNIST 를 내려받는다.
 
 ```bash
 docker build -t onedgex/resnet50-train:0.1 .
-docker save onedgex/resnet50-train:0.1 | gzip > resnet50-train_0.1.tar.gz
-sha256sum resnet50-train_0.1.tar.gz > resnet50-train_0.1.tar.gz.sha256
+docker save -o C:\docker-export\resnet50-train_0.1.tar onedgex/resnet50-train:0.1
+
+# 그 다음 resnet50-train_0.1.tar, job.yaml, README_배포용 포함해서 압축한다
 ```
 
 ## 이미지 불러오기
 
 ```bash
-# 체크섬 확인
-sha256sum -c resnet50-train_0.1.tar.sha256
-
 # 도커 로드
 docker load -i resnet50-train_0.1.tar
 ```
@@ -40,6 +38,8 @@ docker run --rm --gpus all --shm-size=4g onedgex/resnet50-train:0.1 --max-steps 
 
 인자를 주지 않으면 `--max-steps 1000` 으로 실행한다. 마지막 줄이 `result` 이고 종료 코드가 0 이면 정상이다.
 
+GPU 가 여러 개면 비어 있는 GPU 하나를 지정한다 (`nvidia-smi` 의 번호): `--gpus '"device=1"'`
+
 ## 인자
 
 | 인자 | 기본값 | 설명 |
@@ -51,7 +51,7 @@ docker run --rm --gpus all --shm-size=4g onedgex/resnet50-train:0.1 --max-steps 
 
 환경변수 `WORKLOAD_ID` 를 주면 `start`, `result` 로그에 들어간다.
 
-고정값: 입력 224×224, SGD (lr 0.1, momentum 0.9, weight decay 1e-4, cosine), 로그 20 step 마다,
+고정값: 입력 224×224 (MNIST 28×28 흑백을 키우고 3채널로 복제), SGD (lr 0.1, momentum 0.9, weight decay 1e-4, cosine), 로그 20 step 마다,
 체크포인트 200 step 마다, 데이터 로딩 프로세스 `min(8, CPU 수)`.
 
 ## 출력
@@ -83,5 +83,5 @@ docker run --rm --gpus all --shm-size=4g -v "$PWD/ckpt:/ckpt" onedgex/resnet50-t
 | 코드 | 의미 |
 |---|---|
 | 0 | `--max-steps` 도달 |
-| 1 | GPU 없음, 또는 `/data` 에 Food-101 없음 |
+| 1 | GPU 없음 또는 사용 불가 (다른 프로세스 점유, Exclusive Process 모드, MIG 활성화), 또는 `/data` 에 MNIST 없음 |
 | 143 | SIGTERM 을 받아 중단. `--ckpt-dir` 이 있으면 저장 후 종료 |

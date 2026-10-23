@@ -45,13 +45,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def make_loader(batch_size: int):
+    # MNIST 28x28 흑백을 resnet50 입력 형태(3채널, 224x224)로 바꿈
     tf = transforms.Compose([
-        transforms.RandomResizedCrop(IMAGE_SIZE),
-        transforms.RandomHorizontalFlip(),
+        transforms.Resize(IMAGE_SIZE),
+        transforms.Grayscale(num_output_channels=3),
         transforms.ToTensor(),
-        transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+        transforms.Normalize([0.1307] * 3, [0.3081] * 3),
     ])
-    dataset = torchvision.datasets.Food101(DATA_DIR, split="train", transform=tf, download=False)
+    dataset = torchvision.datasets.MNIST(DATA_DIR, train=True, transform=tf, download=False)
     loader = torch.utils.data.DataLoader(
         dataset, batch_size=batch_size, shuffle=True, drop_last=True,
         num_workers=WORKERS, pin_memory=True, persistent_workers=WORKERS > 0,
@@ -89,12 +90,17 @@ def main() -> int:
         emit("error", message="CUDA device not available")
         return 1
     device = torch.device("cuda")
+    try:
+        torch.zeros(1, device=device)
+    except RuntimeError as exc:
+        emit("error", message=f"CUDA device unusable (busy, exclusive mode, or MIG enabled): {exc}")
+        return 1
     torch.backends.cudnn.benchmark = True
 
     try:
         loader, num_classes, num_samples = make_loader(args.batch_size)
     except RuntimeError as exc:
-        emit("error", message=f"Food-101 not found under {DATA_DIR}: {exc}")
+        emit("error", message=f"MNIST not found under {DATA_DIR}: {exc}")
         return 1
 
     model = torchvision.models.resnet50(num_classes=num_classes).to(device).to(memory_format=torch.channels_last)
@@ -116,7 +122,7 @@ def main() -> int:
         emit("resume", step=start_step)
 
     emit("start", workloadId=WORKLOAD_ID, device=torch.cuda.get_device_name(0),
-         dataset="food101", trainSamples=num_samples, numClasses=num_classes,
+         dataset="mnist", trainSamples=num_samples, numClasses=num_classes,
          batchSize=args.batch_size, imageSize=IMAGE_SIZE, precision=args.precision,
          maxSteps=args.max_steps, startStep=start_step, workers=WORKERS, torch=torch.__version__)
 

@@ -5,9 +5,8 @@ ARG INCLUDE_DATA=1
 
 WORKDIR /app
 RUN if [ "$INCLUDE_DATA" = "1" ]; then \
-      python -c "import torchvision; torchvision.datasets.Food101('/data', split='train', download=True)" && \
-      rm -f /data/food-101.tar.gz && \
-      ls /data/food-101/images | wc -l; \
+      python -c "import torchvision; print(len(torchvision.datasets.MNIST('/data', train=True, download=True)))" && \
+      rm -f /data/MNIST/raw/*.gz; \
     fi
 
 COPY train.py /app/train.py
