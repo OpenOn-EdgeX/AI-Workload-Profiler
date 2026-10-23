@@ -1,0 +1,43 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-resnet50
+  labels:
+    app: train-resnet50
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app: train-resnet50
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: train
+          image: onedgex/resnet50-train:0.1
+          imagePullPolicy: Never
+          args:
+            - --max-steps=1000
+            - --batch-size=32
+            - --precision=fp16
+            - --ckpt-dir=/ckpt
+          env:
+            - name: WORKLOAD_ID
+              value: train1
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: ckpt
+              mountPath: /ckpt
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: ckpt
+          emptyDir: {}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
