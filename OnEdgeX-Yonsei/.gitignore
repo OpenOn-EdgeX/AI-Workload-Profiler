@@ -64,3 +64,8 @@ scripts/k8s/hami-values.generated.yaml
 
 # LLM ONNX export venv (setup.sh; needs transformers<4.58)
 .venv-onnx/
+
+# integration 샘플 실행 결과 (run.sh 가 생성)
+integration/samples/*/profile_b*.json
+integration/samples/*/*.catalog.yaml
+integration/samples/*/plan_*.json
