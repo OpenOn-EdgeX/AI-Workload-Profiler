@@ -11,7 +11,7 @@
 //
 //   nvcc -g -lineinfo -Xcompiler -O0,-g,-fno-omit-frame-pointer,-fno-optimize-sibling-calls \
 //        -I/usr/local/cuda/include test/pc_workload.cu -o test/pc_workload -lcupti -lcuda
-//   gpuperf record -- test/pc_workload 300
+//   xpuperf record -- test/pc_workload 300
 #include <cupti_pcsampling.h>
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -20,7 +20,7 @@
 #include <vector>
 #include <map>
 #include <string>
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define CK(x) do{cudaError_t e=(x); if(e!=cudaSuccess){ \
   fprintf(stderr,"CUDA %s:%d %s\n",#x,__LINE__,cudaGetErrorString(e)); exit(1);} }while(0)
@@ -143,10 +143,10 @@ static void pc_end(const char* out){
 }
 
 __attribute__((noinline)) static void transformer_block(const Bufs& b,int iter){
-  char tag[48]; snprintf(tag,sizeof tag,"req:%d:B:block",iter); GPUPERF_MARK(tag);
+  char tag[48]; snprintf(tag,sizeof tag,"req:%d:B:block",iter); XPUPERF_MARK(tag);
   layernorm_step(b); attention_step(b); residual_step(b);
   CK(cudaDeviceSynchronize());
-  snprintf(tag,sizeof tag,"req:%d:E",iter); GPUPERF_MARK(tag);
+  snprintf(tag,sizeof tag,"req:%d:E",iter); XPUPERF_MARK(tag);
   if((iter%20)==19) drain();      // 버퍼가 차기 전에 비운다
 }
 __attribute__((noinline)) static void run_model(const Bufs& b,int iters){

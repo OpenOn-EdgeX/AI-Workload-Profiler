@@ -3,7 +3,7 @@
 // its \\u escapes are resolved by the interpreter before they reach the page).
 // `/*DATA*/null` is replaced with the serialized profile at render time.
 static const char* kViewHtml = R"VIEWHTML(<!doctype html>
-<html><head><meta charset="utf-8"><title>gpuperf view</title>
+<html><head><meta charset="utf-8"><title>xpuperf view</title>
 <style>
   :root { --bg:#14181d; --fg:#d6d6d6; --dim:#7d8590; --bar:rgba(70,130,210,.28);
           --hl:#1f2630; --acc:#58a6ff; --gpu:#7ec97e; }
@@ -70,7 +70,7 @@ static const char* kViewHtml = R"VIEWHTML(<!doctype html>
     <button data-ev="g" class="on">GPU time</button>
     <button data-ev="c">CPU time</button>
   </span>
-  <b>gpuperf view</b> — <span id="hdr-in"></span>
+  <b>xpuperf view</b> — <span id="hdr-in"></span>
   <div class="meta" id="hdr-meta"></div>
 </header>
 <nav>

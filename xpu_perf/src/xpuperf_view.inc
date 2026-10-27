@@ -189,7 +189,7 @@ static int cmdView(const Args& a) {
       slot.first += gap;
     }
   if (va.agg.vals.empty()) {
-    fprintf(stderr, "gpuperf: no GPU activity recorded\n");
+    fprintf(stderr, "xpuperf: no GPU activity recorded\n");
     return 1;
   }
   int64_t cpuTotal = loadCpuSamples(prof, indir, va, fid, cmdmap);
@@ -258,10 +258,10 @@ static int cmdView(const Args& a) {
   if (!a.output.empty()) {
     ensureParent(a.output);
     FILE* f = fopen(a.output.c_str(), "w");
-    if (!f) { perror("gpuperf"); return 1; }
+    if (!f) { perror("xpuperf"); return 1; }
     fwrite(html.data(), 1, html.size(), f);
     fclose(f);
-    fprintf(stderr, "[gpuperf] view -> %s\n", a.output.c_str());
+    fprintf(stderr, "[xpuperf] view -> %s\n", a.output.c_str());
     return 0;
   }
 
@@ -274,12 +274,12 @@ static int cmdView(const Args& a) {
   addr.sin_port = htons((uint16_t)a.port);
   if (bind(srv, (sockaddr*)&addr, sizeof addr) != 0) {
     addr.sin_port = 0;  // port taken: let the kernel pick, like the Python one
-    if (bind(srv, (sockaddr*)&addr, sizeof addr) != 0) { perror("gpuperf"); return 1; }
+    if (bind(srv, (sockaddr*)&addr, sizeof addr) != 0) { perror("xpuperf"); return 1; }
   }
   socklen_t alen = sizeof addr;
   getsockname(srv, (sockaddr*)&addr, &alen);
   listen(srv, 16);
-  fprintf(stderr, "[gpuperf] serving %s at http://localhost:%d/  (Ctrl-C to stop)\n",
+  fprintf(stderr, "[xpuperf] serving %s at http://localhost:%d/  (Ctrl-C to stop)\n",
           a.input.c_str(), ntohs(addr.sin_port));
   std::string head = fmt("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                          "Content-Length: %zu\r\nConnection: close\r\n\r\n", html.size());

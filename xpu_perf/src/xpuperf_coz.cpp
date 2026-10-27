@@ -1,4 +1,4 @@
-// gpuperf_coz.cpp — online causal profiling (COZ for GPU).
+// xpuperf_coz.cpp — online causal profiling (COZ for GPU).
 //
 // Virtual speedup of a target (kernel-name substring or CUPTI stream id):
 // whenever the target executes on the GPU, everything else must fall behind by
@@ -10,12 +10,12 @@
 //     its unpaid share.
 // A scheduler thread cycles virtual-speedup percentages (baseline p=0 rounds
 // interleaved), snapshotting user progress-point counters per round. The
-// per-round records go to <out>/<pid>.coz.jsonl; `gpuperf coz` turns them into
+// per-round records go to <out>/<pid>.coz.jsonl; `xpuperf coz` turns them into
 // a measured causal-speedup curve.
 //
-// Enable with GPUPERF_COZ=kernel:<substr> or GPUPERF_COZ=stream:<id>.
-// Tunables: GPUPERF_COZ_PS (default "0,10,0,25,0,50,0,75"),
-//           GPUPERF_COZ_ROUND_MS (default 300), GPUPERF_COZ_WARMUP_MS (1000).
+// Enable with XPUPERF_COZ=kernel:<substr> or XPUPERF_COZ=stream:<id>.
+// Tunables: XPUPERF_COZ_PS (default "0,10,0,25,0,50,0,75"),
+//           XPUPERF_COZ_ROUND_MS (default 300), XPUPERF_COZ_WARMUP_MS (1000).
 
 #include <cuda.h>
 #include <cupti.h>  // pulls in generated_cuda_meta.h (launch param structs)
@@ -40,7 +40,7 @@
 #include <string>
 #include <vector>
 
-namespace gpuperf_coz {
+namespace xpuperf_coz {
 
 constexpr uint64_t kMinChunkNs = 30'000;      // don't inject/sleep below this
 // Cap per-launch spin size: debt arrives in flush-period lumps, and a single
@@ -53,7 +53,7 @@ const char* kDelayPtx =
     ".version 7.0\n"
     ".target sm_52\n"
     ".address_size 64\n"
-    ".visible .entry gpuperf_delay(.param .u64 _ns)\n"
+    ".visible .entry xpuperf_delay(.param .u64 _ns)\n"
     "{\n"
     "  .reg .pred %p1;\n"
     "  .reg .u64 %ns, %t0, %t1, %d;\n"
@@ -75,7 +75,7 @@ struct Progress {
 // Progress points and GPU work often live in different processes — vLLM counts
 // requests in the APIServer but runs kernels in EngineCore, and a per-process
 // counter leaves the scheduler with progress=0 forever. So the counters live in
-// a small mmap'd file under $GPUPERF_OUT that every process in the job shares.
+// a small mmap'd file under $XPUPERF_OUT that every process in the job shares.
 struct SharedProgress {
   std::atomic<int> n;
   Progress slot[8];
@@ -83,8 +83,8 @@ struct SharedProgress {
 SharedProgress* g_shared = nullptr;
 
 void openSharedProgress() {
-  const char* outEnv = getenv("GPUPERF_OUT");
-  std::string dir = outEnv && *outEnv ? outEnv : "gperf.data";
+  const char* outEnv = getenv("XPUPERF_OUT");
+  std::string dir = outEnv && *outEnv ? outEnv : "xpuperf.data";
   mkdir(dir.c_str(), 0777);
   std::string path = dir + "/progress.shm";
   int fd = open(path.c_str(), O_RDWR | O_CREAT, 0666);
@@ -118,7 +118,7 @@ struct State {
   std::atomic<double> curP{0.0};
   std::atomic<uint64_t> actSeen{0}, actTarget{0};  // activity records (debug)
   std::atomic<uint64_t> actTargetInP{0}, lagSum{0}, lagMax{0};
-  // Slow-target mode (GPUPERF_COZ_SLOW=1): instead of delaying every other
+  // Slow-target mode (XPUPERF_COZ_SLOW=1): instead of delaying every other
   // executor, make the target itself p% slower by queueing a spin right before
   // it on its own stream. Delay-everyone-else has nowhere to land when the
   // workload is one serial stream with few sync points (vLLM decode): the GPU
@@ -174,7 +174,7 @@ uint64_t nowTs() {
 }
 
 // ---- progress points (exported; header binds weakly) ----
-extern "C" void gpuperf_progress(const char* name) {
+extern "C" void xpuperf_progress(const char* name) {
   // The counting process may be a sibling that never touches the GPU (no COZ
   // state of its own), so this must work off the shared region alone.
   if (g_shared == nullptr) {
@@ -207,7 +207,7 @@ CUfunction delayFnLocked(CUcontext ctx) {
   CUfunction fn = nullptr;
   cuCtxPushCurrent(ctx);
   if (cuModuleLoadData(&mod, kDelayPtx) == CUDA_SUCCESS)
-    cuModuleGetFunction(&fn, mod, "gpuperf_delay");
+    cuModuleGetFunction(&fn, mod, "xpuperf_delay");
   cuCtxPopCurrent(nullptr);
   g->delayFn[ctx] = fn;  // cache nullptr on failure too
   return fn;
@@ -304,7 +304,7 @@ bool onTargetExecutorLocked(const CUpti_CallbackData* cb, CUcontext ctx,
          strstr(cb->symbolName, g->targetSubstr.c_str()) != nullptr;
 }
 
-// ---- hooks called from gpuperf_preload's CUPTI callback ----
+// ---- hooks called from xpuperf_preload's CUPTI callback ----
 void onCallback(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
                 const CUpti_CallbackData* cb) {
   if (g == nullptr || !g->enabled || tl_injecting || cb == nullptr) return;
@@ -488,9 +488,9 @@ void* schedulerMain(void*) {
   return nullptr;
 }
 
-// ---- lifecycle, called from gpuperf_preload ----
+// ---- lifecycle, called from xpuperf_preload ----
 void init() {
-  const char* spec = getenv("GPUPERF_COZ");
+  const char* spec = getenv("XPUPERF_COZ");
   if (spec == nullptr || *spec == 0) return;
   g = new State();  // leaked on purpose, same reason as the tracer state
   if (strncmp(spec, "kernel:", 7) == 0) {
@@ -500,11 +500,11 @@ void init() {
     g->targetStream = (uint32_t)atoi(spec + 7);
     g->targetSids.insert(g->targetStream);
   } else {
-    fprintf(stderr, "[gpuperf-coz] bad GPUPERF_COZ=%s (kernel:<substr>|stream:<id>)\n",
+    fprintf(stderr, "[xpuperf-coz] bad XPUPERF_COZ=%s (kernel:<substr>|stream:<id>)\n",
             spec);
     return;
   }
-  if (const char* e = getenv("GPUPERF_COZ_PS")) {
+  if (const char* e = getenv("XPUPERF_COZ_PS")) {
     g->ps.clear();
     for (const char* q = e; *q;) {
       g->ps.push_back(atof(q));
@@ -513,17 +513,17 @@ void init() {
     }
     if (g->ps.empty()) g->ps = {0, 10, 0, 25, 0, 50, 0, 75};
   }
-  if (const char* e = getenv("GPUPERF_COZ_SLOW"))
+  if (const char* e = getenv("XPUPERF_COZ_SLOW"))
     g->slowTarget = *e && strcmp(e, "0") != 0;
-  if (const char* e = getenv("GPUPERF_COZ_ROUND_MS"))
+  if (const char* e = getenv("XPUPERF_COZ_ROUND_MS"))
     g->roundNs = (uint64_t)atol(e) * 1'000'000;
-  if (const char* e = getenv("GPUPERF_COZ_WARMUP_MS"))
+  if (const char* e = getenv("XPUPERF_COZ_WARMUP_MS"))
     g->warmupNs = (uint64_t)atol(e) * 1'000'000;
   g->enabled = true;
   openSharedProgress();  // the counting process may be a sibling (see SharedProgress)
   pthread_create(&g->injThread, nullptr, injectorMain, nullptr);
   pthread_create(&g->thread, nullptr, schedulerMain, nullptr);
-  fprintf(stderr, "[gpuperf-coz] causal experiments on: target %s, rounds %" PRIu64
+  fprintf(stderr, "[xpuperf-coz] causal experiments on: target %s, rounds %" PRIu64
           " ms, ps={", spec, g->roundNs / 1'000'000);
   for (double p : g->ps) fprintf(stderr, "%g,", p);
   fprintf(stderr, "}\n");
@@ -540,7 +540,7 @@ void dump(const std::string& prefix, bool final) {
   FILE* f = fopen((prefix + "coz.jsonl.tmp").c_str(), "w");
   if (f == nullptr) return;
   std::lock_guard<std::mutex> lk(g->roundsMu);
-  const char* target = getenv("GPUPERF_COZ");
+  const char* target = getenv("XPUPERF_COZ");
   int np = g_shared ? g_shared->n.load() : 0;
   for (auto& r : g->rounds) {
     fprintf(f, "{\"target\":\"%s\",\"p\":%g,\"dur\":%" PRIu64 ",\"tbusy\":%" PRIu64
@@ -555,7 +555,7 @@ void dump(const std::string& prefix, bool final) {
   rename((prefix + "coz.jsonl.tmp").c_str(), (prefix + "coz.jsonl").c_str());
   if (!final) return;
   uint64_t nt = g->actTarget.load();
-  fprintf(stderr, "[gpuperf-coz] wrote %zu experiment rounds "
+  fprintf(stderr, "[xpuperf-coz] wrote %zu experiment rounds "
           "(activity: %" PRIu64 " records, %" PRIu64 " target, %" PRIu64
           " in-p, lag avg %.1f ms max %.1f ms)\n",
           g->rounds.size(), g->actSeen.load(), nt, g->actTargetInP.load(),
@@ -563,4 +563,4 @@ void dump(const std::string& prefix, bool final) {
           g->lagMax.load() / 1e6);
 }
 
-}  // namespace gpuperf_coz
+}  // namespace xpuperf_coz

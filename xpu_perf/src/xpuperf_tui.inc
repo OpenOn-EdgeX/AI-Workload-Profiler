@@ -1,4 +1,4 @@
-// tui: the perf-report-style curses browser. Included by gpuperf_cmds.inc.
+// tui: the perf-report-style curses browser. Included by xpuperf_cmds.inc.
 #include <clocale>
 #include <ncursesw/curses.h>
 
@@ -232,7 +232,7 @@ static int cmdTui(Args& a) {
   symbolize(prof);
   std::vector<TuiSample> samples = tuiSamples(prof, a);
   if (samples.empty()) {
-    fprintf(stderr, "gpuperf: no GPU activity recorded\n");
+    fprintf(stderr, "xpuperf: no GPU activity recorded\n");
     return 1;
   }
   int64_t totalNs = 0;
@@ -248,7 +248,7 @@ static int cmdTui(Args& a) {
                 kv.second.wall ? 100.0 * kv.second.busy / kv.second.wall : 0.0);
   }
   if (!isatty(1)) {
-    fprintf(stderr, "gpuperf tui: needs a terminal (use `gpuperf report` for "
+    fprintf(stderr, "xpuperf tui: needs a terminal (use `xpuperf report` for "
                     "plain text)\n");
     return 1;
   }
@@ -310,7 +310,7 @@ static int cmdTui(Args& a) {
     sel = std::max(0, std::min(sel, (int)rows.size() - 1));
     top = std::max(std::min(top, sel), std::max(sel - body + 1, 0));
     erase();
-    std::string l0 = " gpuperf report — " + title;
+    std::string l0 = " xpuperf report — " + title;
     if (badkey >= 0) l0 += fmt("   [key %d — 인식 안 됨. 한영 상태 확인]", badkey);
     attrset(HEAD | A_BOLD);
     mvaddnstr(0, 0, l0.c_str(), w - 1);

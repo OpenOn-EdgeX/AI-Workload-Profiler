@@ -3,13 +3,13 @@
 
 Measures end-to-end wall time of the same workload under:
   baseline            no profiler
-  gpuperf             GPU timeline + launch callchains (CUPTI)
-  gpuperf --with-perf + periodic CPU sampling (perf), merged data
+  xpuperf             GPU timeline + launch callchains (CUPTI)
+  xpuperf --with-perf + periodic CPU sampling (perf), merged data
   nsys                full trace (every CUDA API call + OS runtime events)
 
     python test/bench_overhead.py [--python PY] [--iters 2000] [--reps 3]
 
-Caveats printed with the results: gpuperf --with-perf and nsys walls include
+Caveats printed with the results: xpuperf --with-perf and nsys walls include
 their post-run conversion/report step; baseline run-to-run variance bounds
 how small an overhead this can resolve.
 """
@@ -22,7 +22,7 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GPUPERF = os.path.join(REPO, "bin", "gpuperf")
+XPUPERF = os.path.join(REPO, "bin", "xpuperf")
 EXAMPLE = os.path.join(REPO, "test", "torch_example.py")
 
 
@@ -57,19 +57,19 @@ def main():
 
     os.makedirs(args.outdir, exist_ok=True)
     workload = [args.python, EXAMPLE, "--iters", str(args.iters)]
-    gp_data = os.path.join(args.outdir, "gpuperf.data")
-    gpp_data = os.path.join(args.outdir, "gpuperf-perf.data")
+    gp_data = os.path.join(args.outdir, "xpuperf.data")
+    gpp_data = os.path.join(args.outdir, "xpuperf-perf.data")
     nsys_out = os.path.join(args.outdir, "nsys")
 
     configs = [("baseline", workload, None)]
-    configs.append(("gpuperf",
-                    [GPUPERF, "record", "-o", gp_data, "--"] + workload, gp_data))
+    configs.append(("xpuperf",
+                    [XPUPERF, "record", "-o", gp_data, "--"] + workload, gp_data))
     if shutil.which("perf"):
-        configs.append(("gpuperf --with-perf",
-                        [GPUPERF, "record", "--with-perf", "-o", gpp_data, "--"]
+        configs.append(("xpuperf --with-perf",
+                        [XPUPERF, "record", "--with-perf", "-o", gpp_data, "--"]
                         + workload, gpp_data))
     else:
-        print("# perf not found — skipping gpuperf --with-perf", file=sys.stderr)
+        print("# perf not found — skipping xpuperf --with-perf", file=sys.stderr)
     if shutil.which("nsys"):
         configs.append(("nsys full trace",
                         ["nsys", "profile", "-o", nsys_out,
@@ -107,7 +107,7 @@ def main():
     print(f"\n# notes:")
     print(f"# - baseline run-to-run sd {base_sd:.2f}s "
           f"({100.0 * base_sd / base_mean:.1f}%) bounds the resolvable overhead")
-    print(f"# - gpuperf --with-perf wall includes post-run perf-script conversion;")
+    print(f"# - xpuperf --with-perf wall includes post-run perf-script conversion;")
     print(f"#   nsys wall includes post-run report generation")
 
 

@@ -7,7 +7,7 @@ it by construction. This workload makes those stages large and gives each one a
 distinct, nested call path so it is obvious whether either sampling path --
 the CUPTI callback or `perf record --with-perf` -- recovers them.
 
-    ./bin/gpuperf record --with-perf -o /tmp/mix.data -- python test/mixed_pipeline.py
+    ./bin/xpuperf record --with-perf -o /tmp/mix.data -- python test/mixed_pipeline.py
 
 Stages, by what they exercise:
     tokenize_batch  -> normalize_text -> fold_case    pure Python, GIL held
@@ -26,9 +26,9 @@ import torch
 
 
 def make_progress():
-    """Bind gpuperf's COZ progress point; no-op when not running under gpuperf."""
+    """Bind xpuperf's COZ progress point; no-op when not running under xpuperf."""
     try:
-        fn = ctypes.CDLL(None).gpuperf_progress
+        fn = ctypes.CDLL(None).xpuperf_progress
         fn.argtypes = [ctypes.c_char_p]
         return lambda: fn(b"iter")
     except Exception:
@@ -36,11 +36,11 @@ def make_progress():
 
 
 def make_mark():
-    """Bind gpuperf_mark(). Phase marks are the only way a CPU-only stage gets a
+    """Bind xpuperf_mark(). Phase marks are the only way a CPU-only stage gets a
     name: the CUPTI callback never fires there, and perf unwinds native frames
     only, so `tokenize` is otherwise just anonymous interpreter time."""
     try:
-        fn = ctypes.CDLL(None).gpuperf_mark
+        fn = ctypes.CDLL(None).xpuperf_mark
         fn.argtypes = [ctypes.c_char_p]
         return lambda s: fn(s.encode())
     except Exception:

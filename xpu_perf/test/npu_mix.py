@@ -1,15 +1,15 @@
-"""CPU + GPU + NPU demo for `gpuperf record`.
+"""CPU + GPU + NPU demo for `xpuperf record`.
 
 resnet18 compiled for one FuriosaAI RNGD device, run N times; when there is a
 GPU the same model also runs on it in between (the L40S if present, else the
 first GPU), so one trace holds host stacks, GPU kernels and NPU device ops of a
 single process.
 
-    gpuperf record -o outputs/npu_mix -- python test/npu_mix.py [--iters 50] [--no-gpu]
-    gpuperf report -i outputs/npu_mix
+    xpuperf record -o outputs/npu_mix -- python test/npu_mix.py [--iters 50] [--no-gpu]
+    xpuperf report -i outputs/npu_mix
 
 Needs the furiosa-torch SDK (2026.3 or 2026.4) and, for the GPU half, a CUDA
-build of torch. Do not open a furiosa.torch.profiler.Profiler here: gpuperf
+build of torch. Do not open a furiosa.torch.profiler.Profiler here: xpuperf
 opens one for its op samples and the SDK allows only one.
 """
 import argparse

@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""gpuperf PyTorch example: transformer-block inference loop.
+"""xpuperf PyTorch example: transformer-block inference loop.
 
 Distinct Python functions (attention_block / mlp_block / forward_layer) make
-the native callchains in `gpuperf report` easy to read, and a COZ progress
-point is marked every iteration so `gpuperf coz` works too.
+the native callchains in `xpuperf report` easy to read, and a COZ progress
+point is marked every iteration so `xpuperf coz` works too.
 
-    gpuperf record -- python test/torch_example.py --iters 50
-    gpuperf report --min-pct 2
-    gpuperf whatif
-    gpuperf flamegraph -o torch_flame.svg
+    xpuperf record -- python test/torch_example.py --iters 50
+    xpuperf report --min-pct 2
+    xpuperf whatif
+    xpuperf flamegraph -o torch_flame.svg
 
     # online causal profiling (which kernel family is worth optimizing?)
-    GPUPERF_COZ="kernel:cutlass" gpuperf record -- \
+    XPUPERF_COZ="kernel:cutlass" xpuperf record -- \
         python test/torch_example.py --iters 2000
-    gpuperf coz
+    xpuperf coz
 
 (Note: this example is forward-only; the torch 2.10.0+cu128 build on this
-machine has a broken autograd stream assert, unrelated to gpuperf.)
+machine has a broken autograd stream assert, unrelated to xpuperf.)
 """
 import argparse
 import time
@@ -26,9 +26,9 @@ import torch
 
 
 def make_progress():
-    """Bind gpuperf's COZ progress point; no-op when not running under gpuperf."""
+    """Bind xpuperf's COZ progress point; no-op when not running under xpuperf."""
     try:
-        fn = ctypes.CDLL(None).gpuperf_progress
+        fn = ctypes.CDLL(None).xpuperf_progress
         fn.argtypes = [ctypes.c_char_p]
         return lambda: fn(b"iter")
     except Exception:

@@ -1,4 +1,4 @@
-"""gpuperf NPU side, loaded at interpreter start by `gpuperf record --npu`.
+"""xpuperf NPU side, loaded at interpreter start by `xpuperf record --npu`.
 
 record puts this directory first on PYTHONPATH, so CPython imports it as
 sitecustomize before the traced program runs. (Per-task device time comes from
@@ -6,13 +6,13 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
 
 1. Launch sites. Each submission to the FuriosaAI runtime is recorded with its
    span and callchain -- the NPU's equivalent of a CUDA launch site -- by the
-   tracer (libgpuperf.so, already preloaded). Two ways, GPUPERF_NPU_HOOK:
+   tracer (libxpuperf.so, already preloaded). Two ways, XPUPERF_NPU_HOOK:
 
    wrap (default)  wraps the submit paths -- furiosa-torch's Runnable.forward
                    and TpModule.forward, furiosa-llm's LLM.generate -- in a
-                   Python function that calls gpuperf_npu_begin/end. Costs a
+                   Python function that calls xpuperf_npu_begin/end. Costs a
                    few us per submission and nothing anywhere else.
-   profile         installs a C-level profile hook (gpuperf_npu_install) on
+   profile         installs a C-level profile hook (xpuperf_npu_install) on
                    every thread that records any call into a furiosa built-in
                    method. Needs no knowledge of the framework, but a profile
                    hook puts CPython on its slow path for every call in the
@@ -23,11 +23,11 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
    (TuExec, DMA, ParallelCopy ...) only the Furiosa SDK Profiler sees, at
    +18% while it runs. Two ways:
 
-   GPUPERF_NPU_DETAIL=N (default 5, wrap mode) samples it: each Runnable's
+   XPUPERF_NPU_DETAIL=N (default 5, wrap mode) samples it: each Runnable's
    submissions 2..N+1 (the first is warm-up) run under a Profiler, written
    to <pid>.npu_sample.<k>.json; npu-import spreads that op mix over the
    program's other tasks. Closing a window costs ~40 ms, once.
-   GPUPERF_NPU_SCOPE=full (record --npu-trace) traces everything instead:
+   XPUPERF_NPU_SCOPE=full (record --npu-trace) traces everything instead:
    one Profiler from backend registration to exit, <pid>.npu_trace.json.
 
    The traced program must not start a Profiler of its own: the SDK allows
@@ -43,7 +43,7 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
    buckets). Its EDF profiler logs every program run with its cycles, at no
    measurable cost (qwen2.5-0.5b, 64 tokens: 502/520 vs 514/492 ms); this turns
    it on (TUC_PROFILE_LEVEL=info, EDF_PROFILER_OUTPUT_PATH=<pid>.npu_edf.csv)
-   unless GPUPERF_NPU_EDF=0 or the program set either itself, and npu-import
+   unless XPUPERF_NPU_EDF=0 or the program set either itself, and npu-import
    names each counter task after its program. It cannot run alongside
    FURIOSA_PROFILER_OUTPUT_PATH, so that one being set turns it off too.
 
@@ -63,7 +63,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _log(msg):
-    print(f"[gpuperf] {msg}", file=sys.stderr, flush=True)
+    print(f"[xpuperf] {msg}", file=sys.stderr, flush=True)
 
 
 def _chain():
@@ -72,7 +72,7 @@ def _chain():
             continue
         path = os.path.join(entry, "sitecustomize.py")
         if os.path.isfile(path):
-            spec = importlib.util.spec_from_file_location("_gpuperf_chained_site", path)
+            spec = importlib.util.spec_from_file_location("_xpuperf_chained_site", path)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             return
@@ -84,17 +84,17 @@ def _tracer(name):
     try:
         return getattr(ctypes.PyDLL(None), name)
     except AttributeError:
-        _log("libgpuperf.so is not preloaded -- NPU launch sites not recorded")
+        _log("libxpuperf.so is not preloaded -- NPU launch sites not recorded")
         return None
 
 
 def _install_profile_hook():
-    install = _tracer("gpuperf_npu_install")
+    install = _tracer("xpuperf_npu_install")
     if install is None:
         return
     install.restype = ctypes.c_int
     if install() != 0:
-        _log("gpuperf_npu_install failed -- NPU launch sites not recorded")
+        _log("xpuperf_npu_install failed -- NPU launch sites not recorded")
         return
 
     # Threads started later get a one-shot Python profile function whose first
@@ -142,10 +142,10 @@ class _DetailSampler:
 
 
 def _wrap_calls(owner, attrs, begin, end):
-    """Wraps owner.<attr> for each attr in gpuperf_npu_begin/end."""
+    """Wraps owner.<attr> for each attr in xpuperf_npu_begin/end."""
     for attr in attrs:
         orig = owner.__dict__.get(attr)
-        if orig is None or getattr(orig, "_gpuperf", False):
+        if orig is None or getattr(orig, "_xpuperf", False):
             continue
         label = f"{owner.__name__}.{attr}".encode()
 
@@ -157,14 +157,14 @@ def _wrap_calls(owner, attrs, begin, end):
                     return orig(*args, **kwargs)
                 finally:
                     end()
-            call._gpuperf = True
+            call._xpuperf = True
             return call
 
         setattr(owner, attr, make(orig, label))
 
 
 def _tracer_calls():
-    begin, end = _tracer("gpuperf_npu_begin"), _tracer("gpuperf_npu_end")
+    begin, end = _tracer("xpuperf_npu_begin"), _tracer("xpuperf_npu_end")
     if begin is None or end is None:
         return None, None
     begin.argtypes, begin.restype = [ctypes.c_char_p, ctypes.c_int], None
@@ -189,9 +189,9 @@ def _wrap_submit(module):
     import torch
 
     sampler = None
-    if os.environ.get("GPUPERF_NPU_SCOPE", "off").lower() != "full":
+    if os.environ.get("XPUPERF_NPU_SCOPE", "off").lower() != "full":
         try:
-            n = int(os.environ.get("GPUPERF_NPU_DETAIL", "5"))
+            n = int(os.environ.get("XPUPERF_NPU_DETAIL", "5"))
         except ValueError:
             n = 5
         if n > 0:
@@ -200,7 +200,7 @@ def _wrap_submit(module):
 
     def wrap(cls, attr):
         orig = cls.__dict__.get(attr)
-        if orig is None or getattr(orig, "_gpuperf", False):
+        if orig is None or getattr(orig, "_xpuperf", False):
             return
         label = f"{cls.__name__}.{attr}".encode()
 
@@ -219,7 +219,7 @@ def _wrap_submit(module):
                 if sampler is not None:
                     sampler.after(key)
 
-        submit._gpuperf = True
+        submit._xpuperf = True
         setattr(cls, attr, submit)
 
     for name in ("Runnable", "TpModule"):
@@ -229,7 +229,7 @@ def _wrap_submit(module):
 
 
 def _profiler_open(name, quiet=False):
-    """A running SDK Profiler at op/DMA detail writing GPUPERF_OUT/name."""
+    """A running SDK Profiler at op/DMA detail writing XPUPERF_OUT/name."""
     try:
         from furiosa.torch.profiler import Profiler
     except ImportError as e:
@@ -240,7 +240,7 @@ def _profiler_open(name, quiet=False):
         kw = {"scope": ProfileScope.Full}
     except ImportError:
         kw = {}
-    out = os.environ.get("GPUPERF_OUT") or "gperf.data"
+    out = os.environ.get("XPUPERF_OUT") or "xpuperf.data"
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, name)
     try:
@@ -266,7 +266,7 @@ _profiler = None
 
 def _start_profiler():
     global _profiler
-    if os.environ.get("GPUPERF_NPU_SCOPE", "off").lower() != "full" or _profiler:
+    if os.environ.get("XPUPERF_NPU_SCOPE", "off").lower() != "full" or _profiler:
         return
     _profiler = _profiler_open(f"{os.getpid()}.npu_trace.json")
     if _profiler is not None:
@@ -300,19 +300,19 @@ class _AfterImport(importlib.abc.MetaPathFinder):
 
 
 def _enable_edf():
-    if os.environ.get("GPUPERF_NPU_EDF", "1") == "0":
+    if os.environ.get("XPUPERF_NPU_EDF", "1") == "0":
         return
     # set by this hook in a parent process (children inherit the environment):
     # re-point it at this process's own file rather than share the parent's
-    inherited = bool(os.environ.get("GPUPERF_EDF_OWNER"))
+    inherited = bool(os.environ.get("XPUPERF_EDF_OWNER"))
     if not inherited and any(os.environ.get(v) for v in (
             "EDF_PROFILER_OUTPUT_PATH", "TUC_PROFILE_LEVEL", "FURIOSA_PROFILER_OUTPUT_PATH")):
         return  # the program profiles itself; leave it alone
-    out = os.environ.get("GPUPERF_OUT") or "gperf.data"
+    out = os.environ.get("XPUPERF_OUT") or "xpuperf.data"
     os.makedirs(out, exist_ok=True)
     os.environ["TUC_PROFILE_LEVEL"] = "info"
     os.environ["EDF_PROFILER_OUTPUT_PATH"] = os.path.join(out, f"{os.getpid()}.npu_edf.csv")
-    os.environ["GPUPERF_EDF_OWNER"] = str(os.getpid())
+    os.environ["XPUPERF_EDF_OWNER"] = str(os.getpid())
 
 
 def _npu_profile_level():
@@ -320,8 +320,8 @@ def _npu_profile_level():
     (default info, task level); op detail needs trace. Set before furiosa.torch
     loads, and only when this hook opens a Profiler at all; a value the program
     set is left alone. 2026.3 ignores the variable."""
-    wants = (os.environ.get("GPUPERF_NPU_SCOPE", "off").lower() == "full"
-             or int(os.environ.get("GPUPERF_NPU_DETAIL", "0") or 0) > 0)
+    wants = (os.environ.get("XPUPERF_NPU_SCOPE", "off").lower() == "full"
+             or int(os.environ.get("XPUPERF_NPU_DETAIL", "0") or 0) > 0)
     if wants and "FURIOSA_TORCH_PROFILE" not in os.environ:
         os.environ["FURIOSA_TORCH_PROFILE"] = "trace"
 
@@ -330,7 +330,7 @@ _chain()
 _enable_edf()
 _npu_profile_level()
 _hooks = {}
-_mode = os.environ.get("GPUPERF_NPU_HOOK", "wrap").lower()
+_mode = os.environ.get("XPUPERF_NPU_HOOK", "wrap").lower()
 if _mode == "profile":
     _install_profile_hook()
 elif _mode == "wrap":

@@ -1,7 +1,7 @@
-// npu-import: the FuriosaAI RNGD device timeline as gpuperf records.
-// Included by gpuperf_cmds.inc.
+// npu-import: the FuriosaAI RNGD device timeline as xpuperf records.
+// Included by xpuperf_cmds.inc.
 //
-// `gpuperf record --npu` leaves, per process, <pid>.npu_calls.jsonl -- the
+// `xpuperf record --npu` leaves, per process, <pid>.npu_calls.jsonl -- the
 // Python calls into the RNGD runtime the tracer hooked (span + callchain,
 // CLOCK_REALTIME) -- and one of two device-side files:
 //
@@ -37,7 +37,7 @@
 // runs without a GPU). Counter times come from a least-squares fit of the
 // device cycle counter against the poll times that bracket each change.
 
-// record "d" = kNpuDeviceBase (1000) + chip index, see gpuperf_analyze.cpp
+// record "d" = kNpuDeviceBase (1000) + chip index, see xpuperf_analyze.cpp
 
 static int64_t jsonNum(const gj::Value& v, int64_t dflt = -1) {
   if (v.type == gj::Value::INT) return v.asInt();
@@ -578,14 +578,14 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   if (trace) {
     if (!npuOpsFromTrace(src + "npu_trace.json", calls, ops, &tasks, &subs, &late,
                          &fromLaunch)) {
-      fprintf(stderr, "gpuperf npu-import: %snpu_trace.json unreadable\n", src.c_str());
+      fprintf(stderr, "xpuperf npu-import: %snpu_trace.json unreadable\n", src.c_str());
       return 1;
     }
     // The SDK profiler sees only work that runs through furiosa-torch's
     // runtime; furiosa-llm's native engine leaves it an empty trace, while the
     // PE counters, recorded in every mode, still hold every task.
     if (ops.empty() && exists(src + "npu_counters.jsonl")) {
-      fprintf(stderr, "gpuperf npu-import: no device ops in %snpu_trace.json; "
+      fprintf(stderr, "xpuperf npu-import: no device ops in %snpu_trace.json; "
                       "using the PE counters\n", src.c_str());
       trace = false;
       tasks = subs = late = 0;
@@ -595,14 +595,14 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   if (!trace && !npuOpsFromCounters(src + "npu_counters.jsonl", calls,
                                     npuReadEdf(src + "npu_edf.csv"), ops, &groups, &subs,
                                     &late, &edfNamed)) {
-    fprintf(stderr, "gpuperf npu-import: no NPU device data for pid %s\n", pid.c_str());
+    fprintf(stderr, "xpuperf npu-import: no NPU device data for pid %s\n", pid.c_str());
     return 1;
   }
   if (ops.empty()) {
-    fprintf(stderr, trace ? "gpuperf npu-import: no device ops in %snpu_trace.json "
+    fprintf(stderr, trace ? "xpuperf npu-import: no device ops in %snpu_trace.json "
                             "(the SDK profiler must run at op detail: ProfileScope.Full, or "
                             "FURIOSA_TORCH_PROFILE=trace on 2026.4)\n"
-                          : "gpuperf npu-import: no NPU task finished in %snpu_counters.jsonl\n",
+                          : "xpuperf npu-import: no NPU task finished in %snpu_counters.jsonl\n",
             src.c_str());
     return 1;
   }
@@ -654,7 +654,7 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   FILE* fc = fopen((dst + "corr2stack.txt").c_str(), "w");
   FILE* fs = fopen((dst + "stacks.jsonl").c_str(), "w");
   if (!fr || !fc || !fs) {
-    fprintf(stderr, "gpuperf npu-import: cannot write %s*\n", dst.c_str());
+    fprintf(stderr, "xpuperf npu-import: cannot write %s*\n", dst.c_str());
     if (fr) fclose(fr);
     if (fc) fclose(fc);
     if (fs) fclose(fs);
@@ -719,14 +719,14 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   }
   if (trace)
     fprintf(stderr,
-            "[gpuperf] npu%s: %zu device ops in %zu tasks, %zu submissions (%s), "
+            "[xpuperf] npu%s: %zu device ops in %zu tasks, %zu submissions (%s), "
             "%ld ops linked to a launch site%s\n",
             pid.c_str(), ops.size(), tasks, subs,
             fromLaunch ? "runtime Stream::launch" : "outermost hooked calls", (long)linked,
             late ? fmt(" — %zu tasks had no submission of their own", late).c_str() : "");
   else
     fprintf(stderr,
-            "[gpuperf] npu%s: %zu tasks from PE counters (%zu PE group%s), %zu submissions, "
+            "[xpuperf] npu%s: %zu tasks from PE counters (%zu PE group%s), %zu submissions, "
             "%ld records linked to a launch site%s%s%s\n",
             pid.c_str(), tasks, groups, groups == 1 ? "" : "s", subs, (long)linked,
             edfNamed ? fmt("; %zu tasks named from the EDF profiler", edfNamed).c_str() : "",
@@ -752,7 +752,7 @@ static int cmdNpuImport(const Args& a) {
     else failed++;
   }
   if (!imported && !failed)
-    fprintf(stderr, "gpuperf npu-import: no NPU data in '%s' "
+    fprintf(stderr, "xpuperf npu-import: no NPU data in '%s' "
                     "(the recorded program ran nothing on an NPU)\n", indir.c_str());
   return imported ? 0 : 1;
 }

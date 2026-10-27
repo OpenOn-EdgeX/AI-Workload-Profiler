@@ -19,14 +19,14 @@
 #   kubectl create secret generic hf-token --from-literal=token=hf_xxx   # meta-llama 게이트 모델용
 #   kubectl apply -f models.yaml
 #
-# gpuperf 요청별 GPU 프로파일링 (~/Edge/gpu_perf, 호스트 빌드 .so를 마운트):
+# xpuperf 요청별 GPU 프로파일링 (~/Edge/xpu_perf, 호스트 빌드 .so를 마운트):
 #   **기본 켜짐** — LD_PRELOAD가 env에 박혀 있어 배포만 하면 모든 HTTP 요청이
 #   자동으로 마킹되고 GPU 커널이 요청별로 귀속된다 (5초 주기 라이브 덤프).
 #   끄기 (파드 재시작됨):  ./setup.sh profile <deploy이름|all> off
 #   다시 켜기:             ./setup.sh profile <deploy이름|all> on   (또는 재배포)
 #   분석 (호스트에서, 모델별 디렉토리):
-#     bin/gpuperf requests -i outputs/serving/qwen3-1.7b --kernels 3
-#     bin/gpuperf report   -i outputs/serving/qwen3-1.7b --request <id>
+#     bin/xpuperf requests -i outputs/serving/qwen3-1.7b --kernels 3
+#     bin/xpuperf report   -i outputs/serving/qwen3-1.7b --request <id>
 #   주의: 트레이스는 메모리에 누적되므로 상시 켜두는 용도가 아니라 세션 단위로 쓸 것.
 #   vLLM은 --enforce-eager라 커널별 correlation이 살아 있음 (CUDA Graph면 뭉개짐).
 ---
@@ -51,9 +51,9 @@ data:
     app = FastAPI()
     try:
         import sys
-        sys.path.insert(0, "/gpuperf/python")
-        from gpuperf_asgi import GpuperfASGI
-        app.add_middleware(GpuperfASGI)   # LD_PRELOAD 없으면 no-op
+        sys.path.insert(0, "/xpuperf/python")
+        from xpuperf_asgi import XpuperfASGI
+        app.add_middleware(XpuperfASGI)   # LD_PRELOAD 없으면 no-op
     except Exception:
         pass
 
@@ -93,9 +93,9 @@ data:
     app = FastAPI()
     try:
         import sys
-        sys.path.insert(0, "/gpuperf/python")
-        from gpuperf_asgi import GpuperfASGI
-        app.add_middleware(GpuperfASGI)   # LD_PRELOAD 없으면 no-op
+        sys.path.insert(0, "/xpuperf/python")
+        from xpuperf_asgi import XpuperfASGI
+        app.add_middleware(XpuperfASGI)   # LD_PRELOAD 없으면 no-op
     except Exception:
         pass
 
@@ -151,21 +151,21 @@ spec:
               sleep 5
             done
           }
-          rm -rf /gpuperf-out/llama-3.2-3b /gpuperf-out/llama-3.2-1b  # 이전 세션 트레이스 제거
-          export GPUPERF_OUT=/gpuperf-out/llama-3.2-3b GPUPERF_TAG=llama-3.2-3b
+          rm -rf /xpuperf-out/llama-3.2-3b /xpuperf-out/llama-3.2-1b  # 이전 세션 트레이스 제거
+          export XPUPERF_OUT=/xpuperf-out/llama-3.2-3b XPUPERF_TAG=llama-3.2-3b
           launch 8001 meta-llama/Llama-3.2-3B --served-model-name llama-3.2-3b \
             --gpu-memory-utilization 0.45 --max-model-len 4096 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
-          export GPUPERF_OUT=/gpuperf-out/llama-3.2-1b GPUPERF_TAG=llama-3.2-1b
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/llama-3.2-1b XPUPERF_TAG=llama-3.2-1b
           launch 8002 meta-llama/Llama-3.2-1B --served-model-name llama-3.2-1b \
             --gpu-memory-utilization 0.22 --max-model-len 4096 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
+            --middleware xpuperf_asgi.XpuperfASGI
           wait -n
         env:
-        - {name: PYTHONPATH, value: /gpuperf/python}
-        - {name: LD_PRELOAD, value: /gpuperf/lib/libgpuperf.so}
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
         - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
-        - {name: GPUPERF_FLUSH_SEC, value: "5"}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
         - name: HF_TOKEN
           valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
         ports:
@@ -175,21 +175,21 @@ spec:
           limits: {nvidia.com/mig-1g.24gb: 1}
         volumeMounts:
         - {name: hf-cache, mountPath: /root/.cache/huggingface}
-        - {name: gpuperf-lib, mountPath: /gpuperf/lib, readOnly: true}
-        - {name: gpuperf-py, mountPath: /gpuperf/python, readOnly: true}
-        - {name: gpuperf-out, mountPath: /gpuperf-out}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
         - {name: shm, mountPath: /dev/shm}
       volumes:
       - name: hf-cache
         hostPath: {path: /home/seungwon/.cache/huggingface, type: DirectoryOrCreate}
       # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
       # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
-      - name: gpuperf-lib
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/lib, type: Directory}
-      - name: gpuperf-py
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/python, type: Directory}
-      - name: gpuperf-out
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
       - name: shm
         emptyDir: {medium: Memory, sizeLimit: 8Gi}
 ---
@@ -235,26 +235,26 @@ spec:
               sleep 5
             done
           }
-          rm -rf /gpuperf-out/exaone-3.5-2.4b /gpuperf-out/qwen2.5-0.5b /gpuperf-out/qwen3-0.6b
-          export GPUPERF_OUT=/gpuperf-out/exaone-3.5-2.4b GPUPERF_TAG=exaone-3.5-2.4b
+          rm -rf /xpuperf-out/exaone-3.5-2.4b /xpuperf-out/qwen2.5-0.5b /xpuperf-out/qwen3-0.6b
+          export XPUPERF_OUT=/xpuperf-out/exaone-3.5-2.4b XPUPERF_TAG=exaone-3.5-2.4b
           launch 8003 LGAI-EXAONE/EXAONE-3.5-2.4B-Instruct \
             --served-model-name exaone-3.5-2.4b --trust-remote-code \
             --gpu-memory-utilization 0.40 --max-model-len 4096 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
-          export GPUPERF_OUT=/gpuperf-out/qwen2.5-0.5b GPUPERF_TAG=qwen2.5-0.5b
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/qwen2.5-0.5b XPUPERF_TAG=qwen2.5-0.5b
           launch 8004 Qwen/Qwen2.5-0.5B-Instruct --served-model-name qwen2.5-0.5b \
             --gpu-memory-utilization 0.15 --max-model-len 4096 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
-          export GPUPERF_OUT=/gpuperf-out/qwen3-0.6b GPUPERF_TAG=qwen3-0.6b
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/qwen3-0.6b XPUPERF_TAG=qwen3-0.6b
           launch 8005 Qwen/Qwen3-0.6B --served-model-name qwen3-0.6b \
             --gpu-memory-utilization 0.15 --max-model-len 4096 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
+            --middleware xpuperf_asgi.XpuperfASGI
           wait -n
         env:
-        - {name: PYTHONPATH, value: /gpuperf/python}
-        - {name: LD_PRELOAD, value: /gpuperf/lib/libgpuperf.so}
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
         - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
-        - {name: GPUPERF_FLUSH_SEC, value: "5"}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
         - name: HF_TOKEN
           valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
         ports:
@@ -265,21 +265,21 @@ spec:
           limits: {nvidia.com/mig-1g.24gb: 1}
         volumeMounts:
         - {name: hf-cache, mountPath: /root/.cache/huggingface}
-        - {name: gpuperf-lib, mountPath: /gpuperf/lib, readOnly: true}
-        - {name: gpuperf-py, mountPath: /gpuperf/python, readOnly: true}
-        - {name: gpuperf-out, mountPath: /gpuperf-out}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
         - {name: shm, mountPath: /dev/shm}
       volumes:
       - name: hf-cache
         hostPath: {path: /home/seungwon/.cache/huggingface, type: DirectoryOrCreate}
       # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
       # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
-      - name: gpuperf-lib
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/lib, type: Directory}
-      - name: gpuperf-py
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/python, type: Directory}
-      - name: gpuperf-out
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
       - name: shm
         emptyDir: {medium: Memory, sizeLimit: 8Gi}
 ---
@@ -327,24 +327,24 @@ spec:
               sleep 5
             done
           }
-          rm -rf /gpuperf-out/qwen3-1.7b /gpuperf-out/tinyllama-1.1b /gpuperf-out/cv
-          export GPUPERF_OUT=/gpuperf-out/qwen3-1.7b GPUPERF_TAG=qwen3-1.7b
+          rm -rf /xpuperf-out/qwen3-1.7b /xpuperf-out/tinyllama-1.1b /xpuperf-out/cv
+          export XPUPERF_OUT=/xpuperf-out/qwen3-1.7b XPUPERF_TAG=qwen3-1.7b
           launch 8006 Qwen/Qwen3-1.7B --served-model-name qwen3-1.7b \
             --gpu-memory-utilization 0.35 --max-model-len 4096 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
-          export GPUPERF_OUT=/gpuperf-out/tinyllama-1.1b GPUPERF_TAG=tinyllama-1.1b
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/tinyllama-1.1b XPUPERF_TAG=tinyllama-1.1b
           launch 8007 TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
             --served-model-name tinyllama-1.1b-chat \
             --gpu-memory-utilization 0.25 --max-model-len 2048 --enforce-eager \
-            --middleware gpuperf_asgi.GpuperfASGI
-          export GPUPERF_OUT=/gpuperf-out/cv GPUPERF_TAG=cv
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/cv XPUPERF_TAG=cv
           uvicorn app:app --app-dir /srv/cv --host 0.0.0.0 --port 8008 &
           wait -n
         env:
-        - {name: PYTHONPATH, value: /gpuperf/python}
-        - {name: LD_PRELOAD, value: /gpuperf/lib/libgpuperf.so}
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
         - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
-        - {name: GPUPERF_FLUSH_SEC, value: "5"}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
         - name: HF_TOKEN
           valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
         ports:
@@ -357,9 +357,9 @@ spec:
         - {name: hf-cache, mountPath: /root/.cache/huggingface}
         - {name: torch-cache, mountPath: /root/.cache/torch}
         - {name: cv-app, mountPath: /srv/cv}
-        - {name: gpuperf-lib, mountPath: /gpuperf/lib, readOnly: true}
-        - {name: gpuperf-py, mountPath: /gpuperf/python, readOnly: true}
-        - {name: gpuperf-out, mountPath: /gpuperf-out}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
         - {name: shm, mountPath: /dev/shm}
       volumes:
       - name: hf-cache
@@ -370,12 +370,12 @@ spec:
         configMap: {name: cv-app}
       # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
       # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
-      - name: gpuperf-lib
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/lib, type: Directory}
-      - name: gpuperf-py
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/python, type: Directory}
-      - name: gpuperf-out
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
       - name: shm
         emptyDir: {medium: Memory, sizeLimit: 8Gi}
 ---
@@ -413,14 +413,14 @@ spec:
         args:
         - |
           pip install -q diffusers accelerate
-          rm -rf /gpuperf-out/sdxl  # 이전 세션 트레이스 제거
-          export GPUPERF_OUT=/gpuperf-out/sdxl GPUPERF_TAG=sdxl
+          rm -rf /xpuperf-out/sdxl  # 이전 세션 트레이스 제거
+          export XPUPERF_OUT=/xpuperf-out/sdxl XPUPERF_TAG=sdxl
           uvicorn app:app --app-dir /srv/sd --host 0.0.0.0 --port 8009
         env:
-        - {name: PYTHONPATH, value: /gpuperf/python}
-        - {name: LD_PRELOAD, value: /gpuperf/lib/libgpuperf.so}
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
         - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
-        - {name: GPUPERF_FLUSH_SEC, value: "5"}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
         - name: SD_MODEL
           value: stabilityai/stable-diffusion-xl-base-1.0   # SD3.5는 게이트 → hf-token 필요
         - name: HF_TOKEN
@@ -432,9 +432,9 @@ spec:
         volumeMounts:
         - {name: hf-cache, mountPath: /root/.cache/huggingface}
         - {name: sd-app, mountPath: /srv/sd}
-        - {name: gpuperf-lib, mountPath: /gpuperf/lib, readOnly: true}
-        - {name: gpuperf-py, mountPath: /gpuperf/python, readOnly: true}
-        - {name: gpuperf-out, mountPath: /gpuperf-out}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
         - {name: shm, mountPath: /dev/shm}
       volumes:
       - name: hf-cache
@@ -443,12 +443,12 @@ spec:
         configMap: {name: sd-app}
       # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
       # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
-      - name: gpuperf-lib
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/lib, type: Directory}
-      - name: gpuperf-py
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/python, type: Directory}
-      - name: gpuperf-out
-        hostPath: {path: /home/seungwon/Edge/gpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
       - name: shm
         emptyDir: {medium: Memory, sizeLimit: 8Gi}
 ---

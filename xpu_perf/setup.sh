@@ -9,7 +9,7 @@
 #   ./setup.sh download        # 모델 12종을 사용자 HF 캐시에 미리 다운로드 (일반 유저로 실행)
 #   ./setup.sh deploy          # 스모크 테스트 + manifests/models.yaml 배포
 #                              #   (HF_TOKEN=hf_xxx 로 주면 meta-llama 게이트 모델용 secret 생성)
-#   ./setup.sh profile mig-llm-c on   # 해당 파드 gpuperf 요청별 프로파일링 켜기 (off로 끔, all 가능)
+#   ./setup.sh profile mig-llm-c on   # 해당 파드 xpuperf 요청별 프로파일링 켜기 (off로 끔, all 가능)
 #   ./setup.sh off             # 모델 배포 전부 내리기 (MIG/k3s는 유지)
 #   ./setup.sh status          # MIG/노드/파드 상태 확인
 #   sudo ./setup.sh unmig      # 롤백: 인스턴스 삭제 + MIG 모드 해제
@@ -285,7 +285,7 @@ do_deploy() {
     echo "  curl localhost:30809/generate -H 'Content-Type: application/json' -d '{\"prompt\":\"a cat\"}'"
 }
 
-# gpuperf 요청별 프로파일링 토글 — 배선(마운트/미들웨어)은 models.yaml에 상시,
+# xpuperf 요청별 프로파일링 토글 — 배선(마운트/미들웨어)은 models.yaml에 상시,
 # LD_PRELOAD env만 넣고 빼면 된다 (해당 파드 재시작됨). CUPTI는 vLLM 이미지의
 # triton 번들 경로를 쓴다.
 CUPTI_DIR=/usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti
@@ -296,15 +296,15 @@ do_profile() {
     [ "$target" = all ] && target="mig-llm-a mig-llm-b mig-llm-c mig-sd"
     for d in $target; do
         if [ "$mode" = on ]; then
-            kubectl set env "deploy/$d" LD_PRELOAD=/gpuperf/lib/libgpuperf.so \
-                LD_LIBRARY_PATH="$CUPTI_DIR" GPUPERF_FLUSH_SEC=5
+            kubectl set env "deploy/$d" LD_PRELOAD=/xpuperf/lib/libxpuperf.so \
+                LD_LIBRARY_PATH="$CUPTI_DIR" XPUPERF_FLUSH_SEC=5
         else
-            kubectl set env "deploy/$d" LD_PRELOAD- LD_LIBRARY_PATH- GPUPERF_FLUSH_SEC-
+            kubectl set env "deploy/$d" LD_PRELOAD- LD_LIBRARY_PATH- XPUPERF_FLUSH_SEC-
         fi
     done
     echo "적용됨 (해당 파드 재시작). 분석:"
-    echo "  $SCRIPT_DIR/bin/gpuperf requests -i $SCRIPT_DIR/outputs/serving/<모델이름> --kernels 3"
-    echo "  $SCRIPT_DIR/bin/gpuperf report   -i $SCRIPT_DIR/outputs/serving/<모델이름> --request <id>"
+    echo "  $SCRIPT_DIR/bin/xpuperf requests -i $SCRIPT_DIR/outputs/serving/<모델이름> --kernels 3"
+    echo "  $SCRIPT_DIR/bin/xpuperf report   -i $SCRIPT_DIR/outputs/serving/<모델이름> --request <id>"
     echo "트레이스는 메모리에 누적되므로 세션 단위로 켰다 끌 것."
 }
 

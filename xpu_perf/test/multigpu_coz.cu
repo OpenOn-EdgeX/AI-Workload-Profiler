@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define DIM (1 << 21)
 
@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
       cudaSetDevice(1);
       cudaStreamSynchronize(s1);
     }
-    GPUPERF_PROGRESS("iter");
+    XPUPERF_PROGRESS("iter");
   }
   cudaSetDevice(0);
   cudaDeviceSynchronize();

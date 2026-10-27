@@ -1,4 +1,4 @@
-// Common-timebase sampling and the py-spy join. Included by gpuperf_analyze.cpp.
+// Common-timebase sampling and the py-spy join. Included by xpuperf_analyze.cpp.
 
 // raw(CLOCK_MONOTONIC_RAW) ns -> CUPTI ns, from the clock pairs in meta.json
 struct ClockMap {
@@ -328,12 +328,12 @@ static int cmdGrid(const Args& a) {
   std::vector<std::pair<int64_t, PyStack>> pyOwn;
   GridResult g = gridSamples(prof, indir, a.period, !a.allThreads, &pyOwn);
   if (g.rows.empty()) {
-    fprintf(stderr, "gpuperf: no grid points — needs a trace with GPU records\n");
+    fprintf(stderr, "xpuperf: no grid points — needs a trace with GPU records\n");
     return 1;
   }
   size_t n = g.rows.size();
   double span = (g.rows.back().t - g.rows.front().t) / 1e9;
-  printf("# gpuperf grid — %ld ns period, anchored at k*period on the CUPTI "
+  printf("# xpuperf grid — %ld ns period, anchored at k*period on the CUPTI "
          "timeline\n", (long)a.period);
   printf("# %zu instants over %.2f s   (both sides read at the same t_k, not "
          "merely at the same rate)\n", n, span);

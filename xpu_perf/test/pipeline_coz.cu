@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define DIM (1 << 21)
 
@@ -41,7 +41,7 @@ __attribute__((noinline)) static void run_layer(const float* q, const float* k,
   }
   // bounded queue depth so progress tracks real completion, like a train loop
   if (it % 8 == 7) cudaStreamSynchronize(s_main);
-  GPUPERF_PROGRESS("iter");
+  XPUPERF_PROGRESS("iter");
 }
 
 int main(int argc, char** argv) {

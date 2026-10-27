@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""gpuperf — perf-style sampling profiler for the GPU timeline.
+"""xpuperf — perf-style sampling profiler for CPU, GPU and NPU.
 
 Records every kernel/memcpy executed on the GPU together with the CPU callchain
-that launched it (via the libgpuperf.so LD_PRELOAD tracer), then projects the
+that launched it (via the libxpuperf.so LD_PRELOAD tracer), then projects the
 GPU timeline into periodic samples exactly like `perf record -c <period>` does
 for CPU time. Each sample's stack is:
 
     main -> ... -> user_code() -> cudaLaunchKernel -> [GPU] my_kernel
 
-Usage (data defaults to outputs/gperf.data):
-    gpuperf record [--with-perf] [-o outputs/gperf.data] -- <cmd> [args...]
-    gpuperf report [-i DATA] [-c PERIOD_NS] [--min-pct P] [--idle]
-    gpuperf script [-i DATA] [-c PERIOD_NS] [--limit N]
-    gpuperf folded [-i DATA] [-o out.folded] [--idle]
-    gpuperf flamegraph [-i DATA] [-o outputs/gpu_flame.svg] [--idle]
-    gpuperf view [-i DATA] [-p 8123] [-o view.html]
+Usage (data defaults to outputs/xpuperf.data):
+    xpuperf record [--with-perf] [-o outputs/xpuperf.data] -- <cmd> [args...]
+    xpuperf report [-i DATA] [-c PERIOD_NS] [--min-pct P] [--idle]
+    xpuperf script [-i DATA] [-c PERIOD_NS] [--limit N]
+    xpuperf folded [-i DATA] [-o out.folded] [--idle]
+    xpuperf flamegraph [-i DATA] [-o outputs/gpu_flame.svg] [--idle]
+    xpuperf view [-i DATA] [-p 8123] [-o view.html]
 """
 
 import argparse
@@ -32,11 +32,11 @@ import bisect
 from collections import defaultdict
 
 # realpath, not abspath: the CLI is usually run through a symlink on PATH
-# (~/.local/bin/gpuperf), and lib/libgpuperf.so must resolve to the real repo.
+# (~/.local/bin/xpuperf), and lib/libxpuperf.so must resolve to the real repo.
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-PRELOAD_LIB = os.path.join(REPO, "lib", "libgpuperf.so")
+PRELOAD_LIB = os.path.join(REPO, "lib", "libxpuperf.so")
 DEFAULT_PERIOD = 1_000_000  # 1ms of GPU time per sample, like -c 1000000 w/ task-clock
-DEFAULT_DATA = os.path.join("outputs", "gperf.data")
+DEFAULT_DATA = os.path.join("outputs", "xpuperf.data")
 
 
 def ensure_parent(path):
@@ -44,11 +44,11 @@ def ensure_parent(path):
     os.makedirs(parent, exist_ok=True)
 
 # modules whose frames are profiler/driver plumbing, not user callchain
-SKIP_MODULES = ("libgpuperf", "libcupti", "libcuda.so", "libcudart", "libnvperf")
+SKIP_MODULES = ("libxpuperf", "libcupti", "libcuda.so", "libcudart", "libnvperf")
 
 KIND_NAMES = {0: "kernel", 1: "memcpy", 2: "memset"}
 
-# NPU records (gpuperf npu-import) share the CUDA record format; their device
+# NPU records (xpuperf npu-import) share the CUDA record format; their device
 # ids start here, so one device id names one GPU or one NPU chip
 NPU_DEVICE_BASE = 1000
 
@@ -83,7 +83,7 @@ class Profile:
         self.names = []     # nameId -> str
         self.corr = {}      # (pid, corrId) -> (stackId, apiNameId)
         self.metas = []
-        self.marks = []     # (cupti_ts, name, pid) from gpuperf_mark()
+        self.marks = []     # (cupti_ts, name, pid) from xpuperf_mark()
 
 
 def resolve_input(indir):
@@ -100,15 +100,15 @@ def load(indir):
     prof = Profile()
     metas = sorted(glob.glob(os.path.join(indir, "*.meta.json")))
     if not metas:
-        sys.exit(f"gpuperf: no *.meta.json in {indir!r} — did the traced program "
-                 f"run any CUDA work? (run `gpuperf record -- <cmd>` first)")
+        sys.exit(f"xpuperf: no *.meta.json in {indir!r} — did the traced program "
+                 f"run any CUDA work? (run `xpuperf record -- <cmd>` first)")
     for metapath in metas:
         pid = os.path.basename(metapath).split(".")[0]
         prefix = os.path.join(indir, pid + ".")
         if not all(os.path.exists(prefix + s)
                    for s in ("names.jsonl", "stacks.jsonl", "corr2stack.txt",
                              "records.jsonl")):
-            print(f"gpuperf: skipping incomplete data for pid {pid}", file=sys.stderr)
+            print(f"xpuperf: skipping incomplete data for pid {pid}", file=sys.stderr)
             continue
         with open(metapath) as f:
             prof.metas.append(json.load(f))
@@ -415,7 +415,7 @@ def weighted_samples(prof, period, idle=False, full_names=False, show_loc=False,
 
 # ------------------------------------------------- per-request attribution
 #
-# gpuperf_mark("req:<id>:B[:label]") / gpuperf_mark("req:<id>:E") pairs define
+# xpuperf_mark("req:<id>:B[:label]") / xpuperf_mark("req:<id>:E") pairs define
 # request windows on the CUPTI clock (global across processes, so marks from an
 # API-server process join cleanly with GPU records from its engine subprocess —
 # vLLM's APIServer/EngineCore split). GPU records are attributed to every window
@@ -498,8 +498,8 @@ def filter_to_request(prof, rid):
     """Keep only GPU records overlapping request `rid`'s window(s)."""
     wins = [w for w in request_windows(prof) if w["id"] == rid]
     if not wins:
-        sys.exit(f"gpuperf: request {rid!r} not found "
-                 f"(try `gpuperf requests` to list them)")
+        sys.exit(f"xpuperf: request {rid!r} not found "
+                 f"(try `xpuperf requests` to list them)")
     prof.records = [r for r in prof.records
                     if any(r["e"] > w["b"] and r["b"] < w["e"] for w in wins)]
 
@@ -508,9 +508,9 @@ def cmd_requests(args):
     prof = load(args.input)
     wins = request_windows(prof)
     if not wins:
-        sys.exit("gpuperf: no request marks in the trace — instrument the app "
-                 "with gpuperf_mark(\"req:<id>:B\")/(\"...:E\") "
-                 "(HTTP servers: python/gpuperf_asgi.py middleware)")
+        sys.exit("xpuperf: no request marks in the trace — instrument the app "
+                 "with xpuperf_mark(\"req:<id>:B\")/(\"...:E\") "
+                 "(HTTP servers: python/xpuperf_asgi.py middleware)")
     stats = gpu_by_request(prof, wins)
     total_gpu = sum(max(r["e"] - r["b"], 0) for r in prof.records)
     attributed = sum(st["share_ns"] for st in stats.values())
@@ -610,7 +610,7 @@ def parse_target(prof, spec):
         ids = {i for i, n in enumerate(prof.names) if rest in n}
         used = ids & {r["n"] for r in prof.records}
         if not used:
-            sys.exit(f"gpuperf: no GPU records match kernel substring {rest!r}")
+            sys.exit(f"xpuperf: no GPU records match kernel substring {rest!r}")
         return f"kernel: {rest!r} ({len(used)} name(s))", lambda r: r["n"] in ids
     if kind == "stream" and rest:
         d, s = (int(x) for x in rest.split(":"))
@@ -622,7 +622,7 @@ def parse_target(prof, spec):
         # every kernel on the device, copies excluded (what a bigger GPU speeds up)
         d = int(rest)
         return f"kernels: dev{d}", lambda r: r["d"] == d and r["k"] == 0
-    sys.exit("gpuperf: --target must be kernel:<substr> | stream:<dev>:<id> | gpu:<dev> | kernels:<dev>")
+    sys.exit("xpuperf: --target must be kernel:<substr> | stream:<dev>:<id> | gpu:<dev> | kernels:<dev>")
 
 
 def cmd_whatif(args):
@@ -636,7 +636,7 @@ def cmd_whatif(args):
         print(f"# note: {npu} NPU records left out — whatif replays in-order "
               "streams, and RNGD DMA/compute engines run concurrently", file=sys.stderr)
     if not prof.records:
-        sys.exit("gpuperf: no GPU activity recorded")
+        sys.exit("xpuperf: no GPU activity recorded")
     if any(launch_ts_of(prof, r) is None for r in prof.records[:100]):
         print("# note: trace has no launch timestamps (old tracer) — CPU-side "
               "constraints approximated by preserving all gaps\n", file=sys.stderr)
@@ -650,7 +650,7 @@ def cmd_whatif(args):
         span = replay(prof, lambda r: scale if match(r) else 1.0)
         return 100.0 * (baseline - span) / baseline
 
-    print(f"# gpuperf whatif — baseline replay span {baseline / 1e6:.2f} ms "
+    print(f"# xpuperf whatif — baseline replay span {baseline / 1e6:.2f} ms "
           f"(measured {measured / 1e6:.2f} ms), GPU time {total_gpu / 1e6:.2f} ms")
 
     if args.target:
@@ -687,14 +687,14 @@ def cmd_coz(args):
                 if r["prog"] > 0 and r["dur"] > 0:
                     rounds.append(r)
     if not rounds:
-        sys.exit(f"gpuperf: no experiment rounds with progress in {args.input!r} — "
-                 "run under GPUPERF_COZ with GPUPERF_PROGRESS() in the app")
+        sys.exit(f"xpuperf: no experiment rounds with progress in {args.input!r} — "
+                 "run under XPUPERF_COZ with XPUPERF_PROGRESS() in the app")
 
     target = rounds[0]["target"]
     nbase = sum(1 for r in rounds if r["p"] == 0)
     nexp = len(rounds) - nbase
     if not nbase or not nexp:
-        sys.exit("gpuperf: need both baseline (p=0) and experiment rounds")
+        sys.exit("xpuperf: need both baseline (p=0) and experiment rounds")
 
     # COZ math per round: measured period minus the per-progress delay that was
     # injected equals the period of the virtual (target-sped) world. Compare
@@ -718,7 +718,7 @@ def cmd_coz(args):
     base_period = (sum(r["dur"] for r in rounds if r["p"] == 0)
                    / sum(r["prog"] for r in rounds if r["p"] == 0))
     n_iters = sum(r["prog"] for r in rounds)
-    print(f"# gpuperf coz — online causal profiling, target {target}")
+    print(f"# xpuperf coz — online causal profiling, target {target}")
     print(f"# {nbase} baseline + {nexp} experiment rounds, "
           f"{n_iters} progress hits, mean baseline period {base_period / 1e3:.1f} us")
     print(f"\n# virtual speedup   program speedup (measured)")
@@ -739,10 +739,10 @@ def convert_perf_data(perf_data, outdir):
              "-F", "comm,pid,tid,time,ip,sym,dso"],
             capture_output=True, text=True, timeout=600)
     except Exception as e:
-        print(f"[gpuperf] perf script failed: {e}", file=sys.stderr)
+        print(f"[xpuperf] perf script failed: {e}", file=sys.stderr)
         return 0
     if out.returncode != 0:
-        print(f"[gpuperf] perf script failed: {out.stderr.strip()}", file=sys.stderr)
+        print(f"[xpuperf] perf script failed: {out.stderr.strip()}", file=sys.stderr)
         return 0
     head = re.compile(r"^(\S+)\s+(\d+)/(\d+)\s+(\d+)\.(\d+):")
     frame = re.compile(r"^\s+([0-9a-f]+)\s+(.*?)(?:\s+\((.*)\))?$")
@@ -776,7 +776,7 @@ def convert_perf_data(perf_data, outdir):
 def cmd_record(args):
     outdir = os.path.abspath(args.output)
     if not os.path.exists(PRELOAD_LIB):
-        sys.exit(f"gpuperf: {PRELOAD_LIB} not found — run `make` in {REPO} first")
+        sys.exit(f"xpuperf: {PRELOAD_LIB} not found — run `make` in {REPO} first")
     # --mode: one switch for every device at one period (-c). Both modes keep
     # every device-side record -- GPU kernels from CUPTI, NPU tasks from the PE
     # counters -- because the hardware stamps those almost for free; the mode
@@ -785,16 +785,16 @@ def cmd_record(args):
     # cheap way to trace every function it runs.
     mode = getattr(args, "mode", None) or "sample"   # sample is the default
     if args.period <= 0:
-        sys.exit("gpuperf record: -c must be a positive number of ns")
+        sys.exit("xpuperf record: -c must be a positive number of ns")
     if shutil.which("perf"):
         args.with_perf = True
         args.perf_period = args.period
     elif not args.with_perf:
-        print("[gpuperf] perf not in PATH: recording without CPU samples", file=sys.stderr)
+        print("[xpuperf] perf not in PATH: recording without CPU samples", file=sys.stderr)
     if mode == "trace":
         args.npu_trace = True
     # --gpu-duty ON:PERIOD: kernel activity on ON ms of every PERIOD ms, toggled
-    # on the CUDA thread (GPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
+    # on the CUDA thread (XPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
     # every enable/disable costs, so 1:10 saved little on HF generate and 20:200
     # halved sample mode's overhead.
     duty = getattr(args, "gpu_duty", None)
@@ -804,7 +804,7 @@ def cmd_record(args):
         except ValueError:
             on = per = 0
         if not (0 < on < per):
-            sys.exit("gpuperf record: --gpu-duty wants ON:PERIOD in ms with ON < PERIOD")
+            sys.exit("xpuperf record: --gpu-duty wants ON:PERIOD in ms with ON < PERIOD")
     ensure_parent(outdir)
     if os.path.exists(outdir):
         old = outdir + ".old"
@@ -818,33 +818,33 @@ def cmd_record(args):
     # is what makes CPU-only Python code nameable at all. --nonblocking is not
     # optional here: pausing the target per sample costs +87% even at 50 Hz,
     # while non-blocking at 1 kHz is inside run-to-run noise. The price is torn
-    # reads, and `gpuperf grid` prints the launch-site agreement so a stream that
+    # reads, and `xpuperf grid` prints the launch-site agreement so a stream that
     # tore badly is visible rather than silently believed.
     py_json = os.path.join(outdir, "py_samples.json")
-    inner = ["env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir]
+    inner = ["env", "LD_PRELOAD=" + preload, "XPUPERF_OUT=" + outdir]
     # Always on: whatever the program runs on an NPU is recorded, and a program
     # that opens none costs nothing (the poller finds no PE group in
     # /proc/self/fd, the Python hooks wait for modules never imported).
     if True:
-        # the tracer polls the PE groups' hardware counters (GPUPERF_NPU), and
+        # the tracer polls the PE groups' hardware counters (XPUPERF_NPU), and
         # python/npu_site/sitecustomize.py installs the NPU host-call hook --
         # plus, for --npu-trace only, the Furiosa SDK profiler
         site = os.path.join(REPO, "python", "npu_site")
         pp = os.environ.get("PYTHONPATH")
-        inner += ["PYTHONPATH=" + site + (":" + pp if pp else ""), "GPUPERF_NPU=1",
-                  "GPUPERF_NPU_SCOPE=" + ("full" if args.npu_trace else "off"),
-                  f"GPUPERF_NPU_PERIOD_US={args.npu_period}",
-                  f"GPUPERF_NPU_DETAIL={args.npu_detail}"]
+        inner += ["PYTHONPATH=" + site + (":" + pp if pp else ""), "XPUPERF_NPU=1",
+                  "XPUPERF_NPU_SCOPE=" + ("full" if args.npu_trace else "off"),
+                  f"XPUPERF_NPU_PERIOD_US={args.npu_period}",
+                  f"XPUPERF_NPU_DETAIL={args.npu_detail}"]
     if duty:
-        inner.append(f"GPUPERF_SAMPLE=cb:{duty}")
+        inner.append(f"XPUPERF_SAMPLE=cb:{duty}")
     if mode == "sample":
         # launch callbacks are on once per period, and a thread's callchain is
         # unwound at most once per period, as perf takes one stack per tick
         us = max(1, args.period // 1000)
-        inner += [f"GPUPERF_CB_TICK_US={us}", f"GPUPERF_STACK_PERIOD_US={us}"]
+        inner += [f"XPUPERF_CB_TICK_US={us}", f"XPUPERF_STACK_PERIOD_US={us}"]
     elif mode == "trace":
-        inner += ["GPUPERF_MAX_OVERHEAD=0",   # no 1-in-N governor
-                  "GPUPERF_SITE_CACHE=0"]     # unwind every launch afresh
+        inner += ["XPUPERF_MAX_OVERHEAD=0",   # no 1-in-N governor
+                  "XPUPERF_SITE_CACHE=0"]     # unwind every launch afresh
     inner += args.cmdline
     if getattr(args, "with_py", False):
         # py-spy is usually installed into the same env as the interpreter being
@@ -857,7 +857,7 @@ def cmd_record(args):
                     "py-spy"))
         pyspy = next((c for c in cands if c and os.path.exists(c)), None)
         if not pyspy:
-            sys.exit("gpuperf: --with-py needs py-spy on PATH or beside the "
+            sys.exit("xpuperf: --with-py needs py-spy on PATH or beside the "
                      "traced interpreter (pip install py-spy)")
         os.makedirs(outdir, exist_ok=True)
         inner = [pyspy, "record", "-r", str(args.py_rate), "--nonblocking",
@@ -865,7 +865,7 @@ def cmd_record(args):
 
     if args.with_perf:
         if not shutil.which("perf"):
-            sys.exit("gpuperf: --with-perf needs `perf` in PATH")
+            sys.exit("xpuperf: --with-perf needs `perf` in PATH")
         perf_data = outdir + ".perf.data"
         # -k CLOCK_MONOTONIC_RAW matches the clock pairs the preload stores in
         # meta.json; task-clock -c <ns> = one sample per <ns> of CPU time, the
@@ -882,7 +882,7 @@ def cmd_record(args):
                 json.dump({"period": args.perf_period, "event": "task-clock",
                            "callgraph": args.call_graph, "samples": n}, f)
             shutil.move(perf_data, os.path.join(outdir, "perf.data"))
-            print(f"[gpuperf] {n} CPU samples (perf, {args.perf_period} ns/sample)",
+            print(f"[xpuperf] {n} CPU samples (perf, {args.perf_period} ns/sample)",
                   file=sys.stderr)
         elif os.path.exists(perf_data):
             os.unlink(perf_data)
@@ -899,7 +899,7 @@ def cmd_record(args):
             src = f"/tmp/perf-{traced}.map"
             if traced and os.path.exists(src):
                 shutil.copyfile(src, os.path.join(outdir, "perf.map"))
-                print(f"[gpuperf] copied {src} (CPython perf trampoline symbols)",
+                print(f"[xpuperf] copied {src} (CPython perf trampoline symbols)",
                       file=sys.stderr)
     except (OSError, ValueError, json.JSONDecodeError):
         pass
@@ -910,13 +910,13 @@ def cmd_record(args):
                                    or glob.glob(os.path.join(outdir, "*.npu_trace.json"))):
         cmd_npu_import(argparse.Namespace(input=outdir))
     if getattr(args, "with_py", False) and os.path.exists(py_json):
-        print(f"[gpuperf] python stacks in {py_json} ({args.py_rate} Hz, py-spy)",
+        print(f"[xpuperf] python stacks in {py_json} ({args.py_rate} Hz, py-spy)",
               file=sys.stderr)
     if os.path.exists(outdir):
-        print(f"\n[gpuperf] data in {outdir} — try: gpuperf view -i {args.output}",
+        print(f"\n[xpuperf] data in {outdir} — try: xpuperf view -i {args.output}",
               file=sys.stderr)
     else:
-        print("\n[gpuperf] no data written (program did no CUDA/NPU work or crashed "
+        print("\n[xpuperf] no data written (program did no CUDA/NPU work or crashed "
               "before exit handlers ran)", file=sys.stderr)
     sys.exit(ret)
 
@@ -930,7 +930,7 @@ def cmd_record(args):
 # SDK profiler's per-op trace). This joins host and device into a
 # pseudo-process npu<pid> in the tracer's own format, so every command reads
 # NPU work like GPU work. Same algorithm and byte-identical output as
-# src/gpuperf_npu.inc, which has the full rationale.
+# src/xpuperf_npu.inc, which has the full rationale.
 
 def json_escape(s):
     """The tracer's JSON string escaping (non-ASCII passes through as UTF-8)."""
@@ -1122,7 +1122,7 @@ def _npu_read_edf(path):
 
 
 def _npu_align_edf(D, c):
-    """See npuAlignEdf in src/gpuperf_npu.inc: (first row, count) per change."""
+    """See npuAlignEdf in src/xpuperf_npu.inc: (first row, count) per change."""
     omax = 40000
     out, i = [], 0
     for j, d in enumerate(D):
@@ -1272,7 +1272,7 @@ def _npu_ops_from_counters(path, calls, edf=()):
 
 def _npu_expand_samples(samples, calls, ops):
     """Op detail for counter tasks from the sampled traces; see
-    npuExpandSamples in src/gpuperf_npu.inc. Returns (ops, traced, projected)."""
+    npuExpandSamples in src/xpuperf_npu.inc. Returns (ops, traced, projected)."""
     sampled = []
     for path in samples:
         try:
@@ -1354,13 +1354,13 @@ def npu_import_one(indir, pid):
             ops, tasks, subs, late, from_launch = _npu_ops_from_trace(
                 src + "npu_trace.json", calls)
         except (OSError, ValueError):
-            print(f"gpuperf npu-import: {src}npu_trace.json unreadable", file=sys.stderr)
+            print(f"xpuperf npu-import: {src}npu_trace.json unreadable", file=sys.stderr)
             return 1
         # The SDK profiler sees only work that runs through furiosa-torch's
         # runtime; furiosa-llm's native engine leaves it an empty trace, while the
         # PE counters, recorded in every mode, still hold every task.
         if not ops and os.path.exists(src + "npu_counters.jsonl"):
-            print(f"gpuperf npu-import: no device ops in {src}npu_trace.json; "
+            print(f"xpuperf npu-import: no device ops in {src}npu_trace.json; "
                   "using the PE counters", file=sys.stderr)
             trace = False
             late = 0
@@ -1369,7 +1369,7 @@ def npu_import_one(indir, pid):
         got = _npu_ops_from_counters(src + "npu_counters.jsonl", calls,
                                      _npu_read_edf(src + "npu_edf.csv"))
         if got is None:
-            print(f"gpuperf npu-import: no NPU device data for pid {pid}", file=sys.stderr)
+            print(f"xpuperf npu-import: no NPU device data for pid {pid}", file=sys.stderr)
             return 1
         ops, groups, subs, late, edf_named = got
         tasks = len(ops)
@@ -1378,11 +1378,11 @@ def npu_import_one(indir, pid):
         ops, traced, projected = _npu_expand_samples(samples, calls, ops)
     if not ops:
         if trace:
-            print(f"gpuperf npu-import: no device ops in {src}npu_trace.json "
+            print(f"xpuperf npu-import: no device ops in {src}npu_trace.json "
                   "(the SDK profiler must run at op detail: ProfileScope.Full, or "
                   "FURIOSA_TORCH_PROFILE=trace on 2026.4)", file=sys.stderr)
         else:
-            print(f"gpuperf npu-import: no NPU task finished in {src}npu_counters.jsonl",
+            print(f"xpuperf npu-import: no NPU task finished in {src}npu_counters.jsonl",
                   file=sys.stderr)
         return 1
 
@@ -1451,14 +1451,14 @@ def npu_import_one(indir, pid):
             f.write(f',"clk":[[{clk[0][0]},{clk[0][1]}],[{clk[1][0]},{clk[1][1]}]]')
         f.write("}\n")
     if trace:
-        print(f"[gpuperf] npu{pid}: {len(ops)} device ops in {tasks} tasks, "
+        print(f"[xpuperf] npu{pid}: {len(ops)} device ops in {tasks} tasks, "
               f"{subs} submissions "
               f"({'runtime Stream::launch' if from_launch else 'outermost hooked calls'}), "
               f"{linked} ops linked to a launch site"
               + (f" — {late} tasks had no submission of their own" if late else ""),
               file=sys.stderr)
     else:
-        print(f"[gpuperf] npu{pid}: {tasks} tasks from PE counters "
+        print(f"[xpuperf] npu{pid}: {tasks} tasks from PE counters "
               f"({groups} PE group{'' if groups == 1 else 's'}), {subs} submissions, "
               f"{linked} records linked to a launch site"
               + (f"; {edf_named} tasks named from the EDF profiler" if edf_named else "")
@@ -1482,7 +1482,7 @@ def cmd_npu_import(args):
         else:
             failed += 1
     if not imported and not failed:
-        print(f"gpuperf npu-import: no NPU data in '{indir}' "
+        print(f"xpuperf npu-import: no NPU data in '{indir}' "
               "(the recorded program ran nothing on an NPU)", file=sys.stderr)
     return 0 if imported else 1
 
@@ -1491,10 +1491,10 @@ def print_header(prof, period, total_ns, nsamples):
     print("# ========")
     npu = sum(1 for r in prof.records if is_npu(r["d"]))
     if npu:
-        print(f"# gpuperf report — {len(prof.records) - npu} GPU + {npu} NPU records, "
+        print(f"# xpuperf report — {len(prof.records) - npu} GPU + {npu} NPU records, "
               f"{len(prof.stacks)} unique launch stacks, {process_count(prof)} process(es)")
     else:
-        print(f"# gpuperf report — {len(prof.records)} GPU records, "
+        print(f"# xpuperf report — {len(prof.records)} GPU records, "
               f"{len(prof.stacks)} unique launch stacks, {process_count(prof)} process(es)")
     what = "device" if npu else "GPU"
     print(f"# sample period: {period} ns of {what} time  "
@@ -1539,7 +1539,7 @@ def cmd_report(args):
     samples = list(weighted_samples(prof, args.period, args.idle, args.full_names,
                                     show_loc=not args.no_lines))
     if not samples:
-        sys.exit("gpuperf: no GPU activity recorded")
+        sys.exit("xpuperf: no GPU activity recorded")
     total_ns = sum(d for _, _, d in samples)
     total_w = sum(w for _, w, _ in samples)
     print_header(prof, args.period, total_ns, total_w)
@@ -1621,7 +1621,7 @@ def kernel_roots(samples):
 
 def topdown_roots(samples):
     """top-down: entry point on top, expanding follows the call order DOWN to the
-    GPU kernel — the same tree `gpuperf report` prints, but navigable."""
+    GPU kernel — the same tree `xpuperf report` prints, but navigable."""
     tree = {}
     for frames, dur in samples:
         level = tree
@@ -1707,7 +1707,7 @@ def cmd_tui(args):
     symbolize(prof)
     samples = list(tui_samples(prof, args))
     if not samples:
-        sys.exit("gpuperf: no GPU activity recorded")
+        sys.exit("xpuperf: no GPU activity recorded")
     total_ns = sum(d for _, d in samples)
     roots = {"kernel": kernel_roots(samples), "topdown": topdown_roots(samples)}
     title = (f"{len(prof.records)} GPU records, {len(prof.stacks)} stacks, "
@@ -1725,7 +1725,7 @@ def cmd_tui(args):
             curses.init_pair(i, fg, -1)
         RED, YELLOW, CYAN, GREEN, MAGENTA, WHITE = (curses.color_pair(i)
                                                     for i in range(1, 7))
-        # symbol classes, same convention as `gpuperf view` / perf:
+        # symbol classes, same convention as `xpuperf view` / perf:
         #   [.] CPU native   [py] Python   [G-k] GPU kernel   [G-io] memcpy/memset
         CLASS = {"G-k": ("[G-k] ", RED), "G-io": ("[G-io]", YELLOW),
                  "N-k": ("[N-k] ", RED), "N-io": ("[N-io]", YELLOW),
@@ -1771,7 +1771,7 @@ def cmd_tui(args):
             top = max(min(top, sel), sel - body + 1, 0)
             scr.erase()
             scr.addnstr(0, 0,
-                        f" gpuperf report — {title}"
+                        f" xpuperf report — {title}"
                         + (f"   [key {badkey} — 인식 안 됨. 한영 상태 확인]"
                            if badkey is not None else ""),
                         w - 1, HEAD | curses.A_BOLD)
@@ -1869,7 +1869,7 @@ def cmd_tui(args):
                 badkey = k
 
     if not sys.stdout.isatty():
-        sys.exit("gpuperf tui: needs a terminal (use `gpuperf report` for plain text)")
+        sys.exit("xpuperf tui: needs a terminal (use `xpuperf report` for plain text)")
     curses.wrapper(run)
 
 
@@ -1921,7 +1921,7 @@ def cmd_folded(args):
         print(f"{stack} {ns}", file=out)
     if args.output:
         out.close()
-        print(f"[gpuperf] folded stacks (values = ns) -> {args.output}\n"
+        print(f"[xpuperf] folded stacks (values = ns) -> {args.output}\n"
               f"  flamegraph.pl {args.output} > flame.svg   # or open in speedscope",
               file=sys.stderr)
 
@@ -1933,7 +1933,7 @@ def cmd_flamegraph(args):
     symbolize(prof)
     lines = folded_lines(prof, args)
     if not lines:
-        sys.exit("gpuperf: no GPU activity recorded")
+        sys.exit("xpuperf: no GPU activity recorded")
     root = [0, {}]  # [value, children{name: node}]
     for stack, ns in lines:
         root[0] += ns
@@ -1992,7 +1992,7 @@ def cmd_flamegraph(args):
            f'font-family="monospace" font-size="11">',
            f'<rect width="{W}" height="{H}" fill="#f8f8f8"/>',
            f'<text x="{W // 2}" y="{PAD + 8}" text-anchor="middle" font-size="14">'
-           f'gpuperf flamegraph — GPU time (total {total / 1e6:.1f} ms)</text>']
+           f'xpuperf flamegraph — GPU time (total {total / 1e6:.1f} ms)</text>']
     for x, y, w, name, val in rects:
         label = esc(name[:max(1, int(w / 6.5))]) if w > 25 else ""
         svg.append(
@@ -2005,7 +2005,7 @@ def cmd_flamegraph(args):
     ensure_parent(args.output)
     with open(args.output, "w") as f:
         f.write("\n".join(svg))
-    print(f"[gpuperf] flamegraph -> {args.output}", file=sys.stderr)
+    print(f"[xpuperf] flamegraph -> {args.output}", file=sys.stderr)
 
 
 # ------------------------------------------------------------ interactive view
@@ -2242,7 +2242,7 @@ def cpu_series(prof, indir, main_only=True):
 
 
 def phase_series(prof):
-    """Sorted ([t], [name]) from gpuperf_mark(), for labelling grid points."""
+    """Sorted ([t], [name]) from xpuperf_mark(), for labelling grid points."""
     ts = [t for t, _, _ in prof.marks]
     ns = [n for _, n, _ in prof.marks]
     return ts, ns
@@ -2257,7 +2257,7 @@ def grid_samples(prof, indir, period, main_only=True):
              produced no sample across that span, i.e. it was off-CPU and
              there is genuinely no stack to read, which is a fact worth keeping
              rather than a gap to paper over
-    phase -- last gpuperf_mark() at or before t_k
+    phase -- last xpuperf_mark() at or before t_k
     """
     pysmp, _ = py_series(indir)
     pyanchor = pyscore = None
@@ -2323,11 +2323,11 @@ def cmd_grid(args):
     rows = list(grid_samples(prof, args.input, args.period,
                             main_only=not args.all_threads))
     if not rows:
-        sys.exit("gpuperf: no grid points — needs a trace with GPU records")
+        sys.exit("xpuperf: no grid points — needs a trace with GPU records")
     tab = rows[0]["tab"]
     n = len(rows)
     span = (rows[-1]["t"] - rows[0]["t"]) / 1e9
-    print(f"# gpuperf grid — {args.period} ns period, anchored at k*period on the "
+    print(f"# xpuperf grid — {args.period} ns period, anchored at k*period on the "
           f"CUPTI timeline")
     print(f"# {n} instants over {span:.2f} s   "
           f"(both sides read at the same t_k, not merely at the same rate)")
@@ -2392,7 +2392,7 @@ def cmd_grid(args):
 
 
 VIEW_HTML = """<!doctype html>
-<html><head><meta charset="utf-8"><title>gpuperf view</title>
+<html><head><meta charset="utf-8"><title>xpuperf view</title>
 <style>
   :root { --bg:#14181d; --fg:#d6d6d6; --dim:#7d8590; --bar:rgba(70,130,210,.28);
           --hl:#1f2630; --acc:#58a6ff; --gpu:#7ec97e; }
@@ -2459,7 +2459,7 @@ VIEW_HTML = """<!doctype html>
     <button data-ev="g" class="on">GPU time</button>
     <button data-ev="c">CPU time</button>
   </span>
-  <b>gpuperf view</b> — <span id="hdr-in"></span>
+  <b>xpuperf view</b> — <span id="hdr-in"></span>
   <div class="meta" id="hdr-meta"></div>
 </header>
 <nav>
@@ -2890,7 +2890,7 @@ def cmd_view(args):
                                  dev_tag(dev, "idle")),), "g")
                 agg.setdefault(key, [0, 0])[0] += gap
     if not agg:
-        sys.exit("gpuperf: no GPU activity recorded")
+        sys.exit("xpuperf: no GPU activity recorded")
     cpu_total = load_cpu_samples(prof, args.input, agg, fid, cmdmap)
     samples = [{"cmd": c, "f": list(fs), "v": a[0], "n": a[1], "e": e}
                for (c, fs, e), a in agg.items()]
@@ -2915,7 +2915,7 @@ def cmd_view(args):
         ensure_parent(args.output)
         with open(args.output, "w") as f:
             f.write(html)
-        print(f"[gpuperf] view -> {args.output}", file=sys.stderr)
+        print(f"[xpuperf] view -> {args.output}", file=sys.stderr)
         return
 
     import http.server
@@ -2937,7 +2937,7 @@ def cmd_view(args):
     except OSError:
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = srv.server_address[1]
-    print(f"[gpuperf] serving {args.input} at http://localhost:{port}/  "
+    print(f"[xpuperf] serving {args.input} at http://localhost:{port}/  "
           f"(Ctrl-C to stop)", file=sys.stderr)
     try:
         srv.serve_forever()
@@ -2948,11 +2948,11 @@ def cmd_view(args):
 # ----------------------------------------------------------------------- main
 
 def main():
-    p = argparse.ArgumentParser(prog="gpuperf", description=__doc__,
+    p = argparse.ArgumentParser(prog="xpuperf", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pr = sub.add_parser("record", help="run a command under the GPU tracer")
+    pr = sub.add_parser("record", help="run a command under the CPU/GPU/NPU tracer")
     pr.add_argument("-o", "--output", default=DEFAULT_DATA)
     pr.add_argument("--mode", choices=["sample", "trace"], default="sample",
                     help="one switch for CPU, GPU and NPU at one period -c (default "
@@ -3007,7 +3007,7 @@ def main():
                         help="omit file:line annotations on CPU frames")
         sp.add_argument("--request", default=None, metavar="ID",
                         help="restrict to GPU records overlapping request ID "
-                             "(ids from `gpuperf requests`)")
+                             "(ids from `xpuperf requests`)")
         sp.add_argument("--by-request", action="store_true",
                         help="prefix each stack with its request id, so requests "
                              "stand apart instead of merging into one column")
@@ -3102,7 +3102,7 @@ def main():
         if args.cmdline and args.cmdline[0] == "--":
             args.cmdline = args.cmdline[1:]
         if not args.cmdline:
-            p.error("record: missing command (gpuperf record -- <cmd> [args...])")
+            p.error("record: missing command (xpuperf record -- <cmd> [args...])")
     ret = args.func(args)
     if args.func is cmd_npu_import:
         sys.exit(ret)

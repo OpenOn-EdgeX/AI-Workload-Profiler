@@ -1,6 +1,6 @@
-// gpuperf analyzer — the reading half of the profiler, in C++.
+// xpuperf analyzer — the reading half of the profiler, in C++.
 //
-// Reads what libgpuperf.so wrote (records, launch stacks, names, marks) and
+// Reads what libxpuperf.so wrote (records, launch stacks, names, marks) and
 // projects the GPU timeline into perf-style samples. This replaces the Python
 // implementation so the tool ships as one executable plus one shared library,
 // with no interpreter on the analysis path.
@@ -104,7 +104,7 @@ struct Record {
 
 struct CorrEntry { int64_t stackId = -1, apiId = -1, ts = -1; };
 
-// NPU records (gpuperf npu-import) share the CUDA record format; their device
+// NPU records (xpuperf npu-import) share the CUDA record format; their device
 // ids start here, so one device id names one GPU or one NPU chip
 static const int64_t kNpuDeviceBase = 1000;
 static bool isNpu(int64_t d) { return d >= kNpuDeviceBase; }
@@ -127,7 +127,7 @@ struct Profile {
   std::vector<std::tuple<int64_t, std::string, std::string>> marks;  // ts, name, pid
 };
 
-static const char* kSkipModules[] = {"libgpuperf", "libcupti", "libcuda.so",
+static const char* kSkipModules[] = {"libxpuperf", "libcupti", "libcuda.so",
                                      "libcudart", "libnvperf"};
 
 static std::string resolveInput(const std::string& indir) {
@@ -144,8 +144,8 @@ static Profile load(const std::string& indirRaw) {
   std::vector<std::string> metas = glob_(indir, ".meta.json");
   std::sort(metas.begin(), metas.end());
   if (metas.empty()) {
-    fprintf(stderr, "gpuperf: no *.meta.json in '%s' — did the traced program run "
-                    "any CUDA work? (run `gpuperf record -- <cmd>` first)\n",
+    fprintf(stderr, "xpuperf: no *.meta.json in '%s' — did the traced program run "
+                    "any CUDA work? (run `xpuperf record -- <cmd>` first)\n",
             indir.c_str());
     exit(1);
   }
@@ -158,7 +158,7 @@ static Profile load(const std::string& indirRaw) {
                           "records.jsonl"})
       if (!exists(prefix + s)) complete = false;
     if (!complete) {
-      fprintf(stderr, "gpuperf: skipping incomplete data for pid %s\n", pid.c_str());
+      fprintf(stderr, "xpuperf: skipping incomplete data for pid %s\n", pid.c_str());
       continue;
     }
     std::string metaText;
@@ -675,7 +675,7 @@ static std::vector<Sample> weightedSamples(const Profile& prof, int64_t period,
   return out;
 }
 
-#include "gpuperf_cmds.inc"
+#include "xpuperf_cmds.inc"
 
 // ----------------------------------------------------------------------- main
 

@@ -1,12 +1,12 @@
-// gpuperf_preload.cpp — LD_PRELOAD tracer for GPU timeline sampling with CPU callchains.
+// xpuperf_preload.cpp — LD_PRELOAD tracer for GPU timeline sampling with CPU callchains.
 //
 // On every kernel-launch / memcpy / memset API call (runtime or driver), captures the
 // CPU backtrace and records correlationId -> stack. CUPTI activity records give the
 // GPU-side execution intervals (start/end in ns) with the same correlationId.
-// At exit everything is dumped to $GPUPERF_OUT (default ./gperf.data/) as JSONL,
-// which the `gpuperf` CLI turns into perf-style sampled reports and flamegraphs.
+// At exit everything is dumped to $XPUPERF_OUT (default ./xpuperf.data/) as JSONL,
+// which the `xpuperf` CLI turns into perf-style sampled reports and flamegraphs.
 //
-// Build example: g++ -O2 -g -fPIC -shared -std=c++17 ... -o libgpuperf.so
+// Build example: g++ -O2 -g -fPIC -shared -std=c++17 ... -o libxpuperf.so
 
 #include <cupti.h>
 #include <cupti_pcsampling.h>
@@ -39,7 +39,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace gpuperf_coz {  // online causal profiling, gpuperf_coz.cpp
+namespace xpuperf_coz {  // online causal profiling, xpuperf_coz.cpp
 void init();
 void dump(const std::string& prefix, bool final);
 void onCallback(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
@@ -47,14 +47,14 @@ void onCallback(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
 void onActivity(const char* name, uint32_t streamId, uint64_t start, uint64_t end);
 bool isInjecting();
 bool isEnabled();
-}  // namespace gpuperf_coz
+}  // namespace xpuperf_coz
 
 namespace {
 
 constexpr int kMaxFrames = 64;
 constexpr int kMaxPythonFrames = 64;
 
-// Deliberately opaque: libgpuperf is also preloaded into non-Python programs,
+// Deliberately opaque: libxpuperf is also preloaded into non-Python programs,
 // so it must not link against (or require headers from) a particular CPython.
 struct _object;
 struct _frame;
@@ -126,7 +126,7 @@ struct State {
   std::unordered_map<std::string, uint32_t> nameIds;
   std::unordered_map<std::string, uint32_t> rawNameIds;  // mangled -> id (skips demangle)
   std::vector<GpuRecord> records;
-  std::vector<std::pair<uint64_t, std::string>> marks;  // (CUPTI ts, name) from gpuperf_mark()
+  std::vector<std::pair<uint64_t, std::string>> marks;  // (CUPTI ts, name) from xpuperf_mark()
   std::vector<NpuCall> npuCalls;
   std::vector<NpuCounter> npuCounters;
   uint64_t dropped = 0;
@@ -141,7 +141,7 @@ struct State {
   std::unordered_map<uint64_t, uint32_t> siteIds;
   bool dumpedOnce = false;
 };
-State* g_state = nullptr;  // set once in gpuperfInit before callbacks can fire
+State* g_state = nullptr;  // set once in xpuperfInit before callbacks can fire
 CUpti_SubscriberHandle g_subscriber = nullptr;
 uint64_t g_clk0_cupti = 0, g_clk0_raw = 0;  // clock-sync pair captured at init
 
@@ -150,7 +150,7 @@ uint64_t g_clk0_cupti = 0, g_clk0_raw = 0;  // clock-sync pair captured at init
 // acquisition. A vLLM decode issues ~20k launches per request, so paying that
 // every time can dominate the workload we are supposed to be observing. The
 // governor measures the time spent inside our own callback and samples launch
-// sites 1-in-N, adjusting N to keep that under GPUPERF_MAX_OVERHEAD percent.
+// sites 1-in-N, adjusting N to keep that under XPUPERF_MAX_OVERHEAD percent.
 // GPU-side records are never dropped, so kernel/GPU-time totals stay exact;
 // only the callchain becomes a sample (which is what a sampling profiler is).
 std::atomic<uint64_t> g_cbNs{0};        // ns spent inside our callback body
@@ -158,7 +158,7 @@ std::atomic<uint64_t> g_launchSeq{0};   // launch-ish callbacks seen
 std::atomic<uint64_t> g_sampled{0};     // of those, ones we captured
 std::atomic<uint32_t> g_sampleN{1};     // capture 1 in N
 double g_overheadPct = 0.0;             // last measured, for meta.json
-uint64_t g_cbTickUs = 0;                // GPUPERF_CB_TICK_US, see startCallbackTicker
+uint64_t g_cbTickUs = 0;                // XPUPERF_CB_TICK_US, see startCallbackTicker
 std::atomic<bool> g_tickCaught{false};  // a launch was caught since the tick opened
 
 // duty-cycle GPU sampling (see startDutyCycler): gate is false outside the
@@ -237,7 +237,7 @@ uint64_t hashBytes(uint64_t h, const void* data, size_t size) {
 // and CUDA applications keep working without libpython.
 std::vector<PythonFrame> capturePythonFrames() {
   static const bool enabled = [] {
-    const char* value = getenv("GPUPERF_PYTHON");
+    const char* value = getenv("XPUPERF_PYTHON");
     return value == nullptr || strcmp(value, "0") != 0;
   }();
   if (!enabled) return {};
@@ -326,11 +326,11 @@ uint32_t internName(const char* raw) {
 // boundary -- furiosa-torch reaches the runtime through built-in methods of its
 // pyo3 classes (Runnable.execute, TpModule.run, ...). A C-level profile hook
 // (PyEval_SetProfile) sees those as C_CALL / C_RETURN, so for each call it
-// records the span and the callchain at the call. `gpuperf npu-import` later
+// records the span and the callchain at the call. `xpuperf npu-import` later
 // joins these with the device timeline the Furiosa SDK profiler writes.
 //
-// Installed per thread by python/npu_site/sitecustomize.py (gpuperf record
-// --npu) through gpuperf_npu_install(), which must run with the GIL held.
+// Installed per thread by python/npu_site/sitecustomize.py (xpuperf record
+// --npu) through xpuperf_npu_install(), which must run with the GIL held.
 namespace npu {
 
 constexpr int kCCall = 4, kCException = 5, kCReturn = 6;  // PyTrace_C_*
@@ -369,7 +369,7 @@ std::string pyStr(PyObject* o) {
 
 // Is this built-in method part of the NPU runtime? Decided once per method
 // definition: the module of the bound object's type (or of the module itself
-// for module-level functions) must start with one of GPUPERF_NPU_MODULES
+// for module-level functions) must start with one of XPUPERF_NPU_MODULES
 // (default "furiosa"). The profiler's own RecordFunction calls are left out.
 int64_t decide(const CFunc* f) {
   {
@@ -385,7 +385,7 @@ int64_t decide(const CFunc* f) {
   static ErrClear errClear = reinterpret_cast<ErrClear>(dlsym(RTLD_DEFAULT, "PyErr_Clear"));
   static std::vector<std::string> prefixes = [] {
     std::vector<std::string> v;
-    const char* e = getenv("GPUPERF_NPU_MODULES");
+    const char* e = getenv("XPUPERF_NPU_MODULES");
     std::string list = e && *e ? e : "furiosa";
     size_t i = 0;
     while (i <= list.size()) {
@@ -511,7 +511,7 @@ int profileHook(PyObject*, PyFrameObject*, int what, PyObject* arg) {
 // says exactly which PE groups are ours; a fused group's PEs report identical
 // counters, so the first PE stands for the group.
 //
-// GPUPERF_NPU=1 turns it on (record --npu); GPUPERF_NPU_PERIOD_US sets the
+// XPUPERF_NPU=1 turns it on (record --npu); XPUPERF_NPU_PERIOD_US sets the
 // poll period (default 20). Two tasks that finish within one period merge
 // into one change, so the period has to stay under the shortest task: an LLM
 // decode step's attention runs ~70 us. The thread's timer slack is cut to 1 us
@@ -591,9 +591,9 @@ void scanPeGroups(std::vector<PeGroup>& groups) {
 }
 
 void startNpuPoller() {
-  const char* on = getenv("GPUPERF_NPU");
+  const char* on = getenv("XPUPERF_NPU");
   if (on == nullptr || *on == 0 || *on == '0') return;
-  const char* pe = getenv("GPUPERF_NPU_PERIOD_US");
+  const char* pe = getenv("XPUPERF_NPU_PERIOD_US");
   const long periodUs = pe && *pe ? std::max(10L, atol(pe)) : 20;
   std::thread([periodUs] {
     prctl(PR_SET_TIMERSLACK, 1000UL, 0, 0, 0);
@@ -653,11 +653,11 @@ const char* memcpyKindStr(uint8_t k) {
 
 // The Python call chain by code object and line, hashed without building a
 // single string: the cheap part of a launch site's identity. 0 when this
-// thread runs no Python (or GPUPERF_PYTHON=0). Code objects live as long as
+// thread runs no Python (or XPUPERF_PYTHON=0). Code objects live as long as
 // their functions, so a pointer names one function for the run.
 uint64_t pythonChainKey() {
   static const bool enabled = [] {
-    const char* value = getenv("GPUPERF_PYTHON");
+    const char* value = getenv("XPUPERF_PYTHON");
     return value == nullptr || strcmp(value, "0") != 0;
   }();
   if (!enabled) return 0;
@@ -751,7 +751,7 @@ const std::vector<CodeRange>& innerRanges() {
       const char* name = info->dlpi_name ? info->dlpi_name : "";
       const char* base = strrchr(name, '/');
       base = base ? base + 1 : name;
-      if (!strstr(base, "libgpuperf") && !strstr(base, "libcupti") &&
+      if (!strstr(base, "libxpuperf") && !strstr(base, "libcupti") &&
           !strstr(base, "libcuda.so") && !strstr(base, "libcudart"))
         return 0;
       for (int i = 0; i < info->dlpi_phnum; i++) {
@@ -797,7 +797,7 @@ struct LaunchLog {
 };
 // every thread's log. On the heap and leaked, like State: dump() runs from an
 // exit handler, after static destructors may already have run. Made on first
-// use: gpuperfInit, a constructor function, can run before this file's
+// use: xpuperfInit, a constructor function, can run before this file's
 // dynamic initializers.
 std::mutex& logsMu() { static std::mutex* m = new std::mutex; return *m; }
 std::vector<LaunchLog*>& allLogs() { static auto* v = new std::vector<LaunchLog*>; return *v; }
@@ -870,8 +870,8 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
                           const CUpti_CallbackData* cb) {
   if (g_state == nullptr || cb == nullptr) return;
   if (domain != CUPTI_CB_DOMAIN_RUNTIME_API && domain != CUPTI_CB_DOMAIN_DRIVER_API) return;
-  gpuperf_coz::onCallback(domain, cbid, cb);
-  if (cb->callbackSite != CUPTI_API_ENTER || gpuperf_coz::isInjecting()) return;
+  xpuperf_coz::onCallback(domain, cbid, cb);
+  if (cb->callbackSite != CUPTI_API_ENTER || xpuperf_coz::isInjecting()) return;
   if (g_dutyCbMode.load(std::memory_order_relaxed)) {
     const int want = g_dutyWant.load(std::memory_order_relaxed);
     if (want != g_dutyApplied.load(std::memory_order_relaxed)) {
@@ -890,7 +890,7 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
   }
   // COZ experiments don't use callchains — skip the backtrace so the tracer
   // perturbs the measured program as little as possible
-  if (gpuperf_coz::isEnabled()) return;
+  if (xpuperf_coz::isEnabled()) return;
   const char* fn = cb->functionName;
   if (fn == nullptr) return;
   if (strstr(fn, "Launch") == nullptr && strstr(fn, "Memcpy") == nullptr &&
@@ -915,18 +915,18 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
 
   // A runtime launch calls into the driver, and CUPTI reports that nested
   // driver call with the same correlation id: same launch, same callchain.
-  // (Only with GPUPERF_CB_ALL=1; by default just the driver call is
+  // (Only with XPUPERF_CB_ALL=1; by default just the driver call is
   // subscribed, see enableLaunchCallbacks.)
   if (t_haveLast && t_lastCorr == corr) { charge(t_lastStack); return; }
 
-  // GPUPERF_STACK_PERIOD_US: resolve a thread's callchain at most once per
+  // XPUPERF_STACK_PERIOD_US: resolve a thread's callchain at most once per
   // period, the way perf takes one stack per tick; launches in between are
   // charged to the stack it resolved last. Every kernel record is still kept,
   // so GPU time stays exact -- only which callchain a kernel lands on becomes
   // a sample. HF generate issues ~32k launches per call through ~60 Python
   // frames, and walking them per launch below is its +66% GPU time.
   static const uint64_t stackPeriodNs = [] {
-    const char* v = getenv("GPUPERF_STACK_PERIOD_US");
+    const char* v = getenv("XPUPERF_STACK_PERIOD_US");
     return v && *v ? uint64_t(atoll(v)) * 1000ULL : 0ULL;
   }();
   // With the ticker the callbacks are already off between ticks, and the few
@@ -941,9 +941,9 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
   // API, same kernel -- reuses its stack: the native unwind, ~4.5 us of the
   // ~5 us a capture costs, is skipped. Only Python threads are keyed: a native
   // caller has nothing cheap that tells its call sites apart.
-  // GPUPERF_SITE_CACHE=0 (record --mode trace) unwinds every launch instead.
+  // XPUPERF_SITE_CACHE=0 (record --mode trace) unwinds every launch instead.
   static const bool siteCache = [] {
-    const char* v = getenv("GPUPERF_SITE_CACHE");
+    const char* v = getenv("XPUPERF_SITE_CACHE");
     return !(v && *v == '0');
   }();
   uint64_t key = siteCache ? pythonChainKey() : 0;
@@ -1013,19 +1013,19 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
 void handleActivity(CUpti_Activity* rec) {
   // COZ mode keeps no trace — records only feed the experiment's busy tracking,
   // so skip the mutex/interning/storage entirely
-  if (gpuperf_coz::isEnabled()) {
+  if (xpuperf_coz::isEnabled()) {
     switch (rec->kind) {
       case CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL:
       case CUPTI_ACTIVITY_KIND_KERNEL: {
         auto* k = reinterpret_cast<CUpti_ActivityKernel9*>(rec);
         const char* name = k->name ? k->name : "?";
-        if (strcmp(name, "gpuperf_delay") != 0)
-          gpuperf_coz::onActivity(name, k->streamId, k->start, k->end);
+        if (strcmp(name, "xpuperf_delay") != 0)
+          xpuperf_coz::onActivity(name, k->streamId, k->start, k->end);
         break;
       }
       case CUPTI_ACTIVITY_KIND_MEMCPY: {
         auto* m = reinterpret_cast<CUpti_ActivityMemcpy6*>(rec);
-        gpuperf_coz::onActivity(nullptr, m->streamId, m->start, m->end);
+        xpuperf_coz::onActivity(nullptr, m->streamId, m->start, m->end);
         break;
       }
       default: break;
@@ -1039,15 +1039,15 @@ void handleActivity(CUpti_Activity* rec) {
     case CUPTI_ACTIVITY_KIND_KERNEL: {
       auto* k = reinterpret_cast<CUpti_ActivityKernel9*>(rec);
       const char* name = k->name ? k->name : "?";
-      if (strcmp(name, "gpuperf_delay") == 0) break;  // our own spin kernels
-      gpuperf_coz::onActivity(name, k->streamId, k->start, k->end);
+      if (strcmp(name, "xpuperf_delay") == 0) break;  // our own spin kernels
+      xpuperf_coz::onActivity(name, k->streamId, k->start, k->end);
       s.records.push_back({k->correlationId, 0, internName(name),
                            k->deviceId, k->streamId, k->start, k->end, 0});
       break;
     }
     case CUPTI_ACTIVITY_KIND_MEMCPY: {
       auto* m = reinterpret_cast<CUpti_ActivityMemcpy6*>(rec);
-      gpuperf_coz::onActivity(nullptr, m->streamId, m->start, m->end);
+      xpuperf_coz::onActivity(nullptr, m->streamId, m->start, m->end);
       s.records.push_back({m->correlationId, 1, internName(memcpyKindStr(m->copyKind)),
                            m->deviceId, m->streamId, m->start, m->end, m->bytes});
       break;
@@ -1105,7 +1105,7 @@ std::string jsonEscape(const std::string& s) {
 }
 
 // Dump files are written to <name>.tmp then rename()d so concurrent readers
-// (gpuperf CLI while the live flusher is rewriting) never see a torn file.
+// (xpuperf CLI while the live flusher is rewriting) never see a torn file.
 FILE* dumpOpen(const std::string& path) { return fopen((path + ".tmp").c_str(), "w"); }
 void dumpCommit(FILE* f, const std::string& path) {
   fclose(f);
@@ -1120,13 +1120,13 @@ void dump(bool quiet = false) {
   State& s = *g_state;
   std::lock_guard<std::mutex> lk(s.mu);
 
-  const char* outEnv = getenv("GPUPERF_OUT");
-  std::string dir = outEnv && *outEnv ? outEnv : "gperf.data";
+  const char* outEnv = getenv("XPUPERF_OUT");
+  std::string dir = outEnv && *outEnv ? outEnv : "xpuperf.data";
   mkdir(dir.c_str(), 0755);
   // pid-prefixed so multi-process apps (vLLM MP, DDP) don't clobber each other
   std::string prefix = dir + "/" + std::to_string(getpid()) + ".";
 
-  gpuperf_coz::dump(prefix, /*final=*/!quiet);  // live flush snapshots, exit finalizes
+  xpuperf_coz::dump(prefix, /*final=*/!quiet);  // live flush snapshots, exit finalizes
 
   // meta.json
   {
@@ -1313,7 +1313,7 @@ void dump(bool quiet = false) {
     }
   }
 
-  // marks.jsonl — gpuperf_mark() events (request boundaries etc.), CUPTI clock
+  // marks.jsonl — xpuperf_mark() events (request boundaries etc.), CUPTI clock
   {
     const std::string path = prefix + "marks.jsonl";
     FILE* f = fopen(path.c_str(), s.dumpedOnce ? "a" : "w");
@@ -1329,7 +1329,7 @@ void dump(bool quiet = false) {
   s.dumpedOnce = true;
   if (quiet) return;
   fprintf(stderr,
-          "[gpuperf] wrote %s: %zu GPU records, %zu unique stacks, %zu launches "
+          "[xpuperf] wrote %s: %zu GPU records, %zu unique stacks, %zu launches "
           "(%" PRIu64 " API callbacks)",
           dir.c_str(), s.records.size(), s.stacks.size(), s.corr2stack.size(), s.cbSeen);
   if (s.dropped) fprintf(stderr, " (%" PRIu64 " activity records DROPPED)", s.dropped);
@@ -1347,7 +1347,7 @@ void atExitHandler() {
 }
 
 // ---- PC sampling ----------------------------------------------------------
-// GPUPERF_PC=<period> turns on warp-PC sampling in CONTINUOUS mode, which is
+// XPUPERF_PC=<period> turns on warp-PC sampling in CONTINUOUS mode, which is
 // what makes it usable outside a lab: kernels stay concurrent, so the timing
 // the Activity trace records is not distorted (measured: 0% steady-state, plus
 // a one-time ~250 ms setup at the first launch after enabling).
@@ -1374,7 +1374,7 @@ void atExitHandler() {
 // scales with occupancy, and past roughly 4e7 samples/s the collected count
 // starts falling instead of rising -- 24% of the linear expectation at 188
 // blocks, 10% at 376 -- with droppedSamples and hardwareBufferFull both left
-// at zero. Raise GPUPERF_PC (a longer period, fewer samples) on a workload
+// at zero. Raise XPUPERF_PC (a longer period, fewer samples) on a workload
 // that fills the GPU.
 CUpti_PCSamplingData g_pcData{};
 
@@ -1405,7 +1405,7 @@ void pcDrain() {
 }
 
 void pcStart() {
-  const char* e = getenv("GPUPERF_PC");
+  const char* e = getenv("XPUPERF_PC");
   if (!e || !*e) return;
   uint32_t period = (uint32_t)atoi(e);
   if (period < 5 || period > 31) period = 12;   // 2^period cycles; 12 is a sane default
@@ -1415,7 +1415,7 @@ void pcStart() {
   ep.ctx = ctx;
   if (CUptiResult r = cuptiPCSamplingEnable(&ep); r != CUPTI_SUCCESS) {
     const char* es = nullptr; cuptiGetResultString(r, &es);
-    fprintf(stderr, "[gpuperf] PC sampling: enable failed: %s\n", es ? es : "?");
+    fprintf(stderr, "[xpuperf] PC sampling: enable failed: %s\n", es ? es : "?");
     return;
   }
   size_t nStall = 0;
@@ -1450,19 +1450,19 @@ void pcStart() {
   cp.ctx = ctx; cp.numAttributes = 6; cp.pPCSamplingConfigurationInfo = c;
   if (CUptiResult r = cuptiPCSamplingSetConfigurationAttribute(&cp); r != CUPTI_SUCCESS) {
     const char* es = nullptr; cuptiGetResultString(r, &es);
-    fprintf(stderr, "[gpuperf] PC sampling: configure failed: %s\n", es ? es : "?");
+    fprintf(stderr, "[xpuperf] PC sampling: configure failed: %s\n", es ? es : "?");
     return;
   }
   g_pcPeriod = period;
   g_pcOn.store(true);
-  fprintf(stderr, "[gpuperf] PC sampling on: continuous, 2^%u cycles, %zu stall reasons\n",
+  fprintf(stderr, "[xpuperf] PC sampling on: continuous, 2^%u cycles, %zu stall reasons\n",
           period, nStall);
 }
 
 void pcStop() {
   if (!g_pcOn.load()) {
-    if (getenv("GPUPERF_PC"))
-      fprintf(stderr, "[gpuperf] PC sampling requested but never started "
+    if (getenv("XPUPERF_PC"))
+      fprintf(stderr, "[xpuperf] PC sampling requested but never started "
                       "(no CUDA context appeared in time)\n");
     return;
   }
@@ -1470,12 +1470,12 @@ void pcStop() {
   // A silent truncation is worse than a loud one: CUPTI reports an overrun by
   // handing back zero PCs, so say so rather than letting the numbers look thin.
   if (g_pcFull || g_pcDropped)
-    fprintf(stderr, "[gpuperf] PC sampling: %" PRIu64 " samples, %" PRIu64
-                    " dropped%s — raise GPUPERF_PC (fewer samples) or drain "
+    fprintf(stderr, "[xpuperf] PC sampling: %" PRIu64 " samples, %" PRIu64
+                    " dropped%s — raise XPUPERF_PC (fewer samples) or drain "
                     "from the app thread\n",
             g_pcTotal, g_pcDropped, g_pcFull ? ", hardware buffer filled" : "");
   else if (g_pcTotal)
-    fprintf(stderr, "[gpuperf] PC sampling: %" PRIu64 " samples over %zu PCs\n",
+    fprintf(stderr, "[xpuperf] PC sampling: %" PRIu64 " samples over %zu PCs\n",
             g_pcTotal, g_pcAgg.size());
   if (CUcontext ctx = g_appCtx.load(std::memory_order_relaxed)) {
     CUpti_PCSamplingDisableParams dp = {CUpti_PCSamplingDisableParamsSize};
@@ -1486,7 +1486,7 @@ void pcStop() {
 }
 
 // ---- live mode: periodic dump for servers that never exit -------------------
-// GPUPERF_FLUSH_SEC=N spawns a thread that flushes (non-forced — forced flush
+// XPUPERF_FLUSH_SEC=N spawns a thread that flushes (non-forced — forced flush
 // emits in-flight kernels with timestamp 0, see README) and rewrites the dump
 // every N seconds. SIGUSR2 forces an immediate dump between intervals.
 std::atomic<bool> g_flushReq{false};
@@ -1495,7 +1495,7 @@ void sigusr2Handler(int) { g_flushReq.store(true); }
 // ---- duty-cycle GPU sampling ----------------------------------------------
 // The GPU timeline is normally recorded exhaustively: the hardware timestamps
 // every kernel, so there is nothing to sample and the totals carry no sampling
-// error. GPUPERF_SAMPLE="<on_ms>:<period_ms>" disables the activity kinds
+// error. XPUPERF_SAMPLE="<on_ms>:<period_ms>" disables the activity kinds
 // outside the window — the closest a GPU can come to perf's periodic sampling,
 // because the Activity API has no rate knob: a kind is recorded in full or not
 // at all (only the PC Sampling API takes a period, and it samples warp PCs
@@ -1535,7 +1535,7 @@ void activitySet(bool on) {
     CUptiResult r = on ? cuptiActivityEnable(k) : cuptiActivityDisable(k);
     if (r != CUPTI_SUCCESS) {
       const char* es = nullptr; cuptiGetResultString(r, &es);
-      fprintf(stderr, "[gpuperf] activity %s kind %d: %s\n",
+      fprintf(stderr, "[xpuperf] activity %s kind %d: %s\n",
               on ? "enable" : "disable", (int)k, es ? es : "?");
     }
   }
@@ -1543,18 +1543,18 @@ void activitySet(bool on) {
 }
 
 void startDutyCycler() {
-  const char* e = getenv("GPUPERF_SAMPLE");
+  const char* e = getenv("XPUPERF_SAMPLE");
   if (!e || !*e) return;
   double on = 0, period = 0;
   bool cbMode = false;
   if (strncmp(e, "cb:", 3) == 0) { cbMode = true; e += 3; }
   if (sscanf(e, "%lf:%lf", &on, &period) != 2 || on <= 0 || period <= on) {
-    fprintf(stderr, "[gpuperf] bad GPUPERF_SAMPLE=%s (want <on_ms>:<period_ms>)\n", e);
+    fprintf(stderr, "[xpuperf] bad XPUPERF_SAMPLE=%s (want <on_ms>:<period_ms>)\n", e);
     return;
   }
   g_dutyOn = on; g_dutyPeriod = period;
   g_dutyCbMode.store(cbMode);
-  fprintf(stderr, "[gpuperf] duty-cycle sampling %.1f/%.1f ms (%.0f%% of wall)%s\n",
+  fprintf(stderr, "[xpuperf] duty-cycle sampling %.1f/%.1f ms (%.0f%% of wall)%s\n",
           on, period, 100.0 * on / period,
           cbMode ? " — toggled from the CUDA thread" : "");
   std::thread([on, period, cbMode] {
@@ -1579,10 +1579,10 @@ void startDutyCycler() {
 }
 
 void startLiveFlusher() {
-  const char* fenv = getenv("GPUPERF_FLUSH_SEC");
+  const char* fenv = getenv("XPUPERF_FLUSH_SEC");
   double sec = fenv && *fenv ? atof(fenv) : 0.0;
   if (sec > 0 && sec < 0.2) sec = 0.2;
-  const char* oenv = getenv("GPUPERF_MAX_OVERHEAD");
+  const char* oenv = getenv("XPUPERF_MAX_OVERHEAD");
   const double budget = (oenv && *oenv ? atof(oenv) : 20.0) / 100.0;
   if (sec > 0) signal(SIGUSR2, sigusr2Handler);
 
@@ -1594,7 +1594,7 @@ void startLiveFlusher() {
       // needs a CUDA context and there is none until the app makes one. Poll
       // fast until it appears: on a 200 ms cadence a short run finishes before
       // sampling ever begins, and it does so silently.
-      if (!g_pcOn.load(std::memory_order_relaxed) && getenv("GPUPERF_PC")) {
+      if (!g_pcOn.load(std::memory_order_relaxed) && getenv("XPUPERF_PC")) {
         for (int i = 0; i < 40 && !g_appCtx.load(std::memory_order_relaxed); ++i)
           std::this_thread::sleep_for(std::chrono::milliseconds(5));
         if (g_appCtx.load(std::memory_order_relaxed)) {
@@ -1644,8 +1644,8 @@ void startLiveFlusher() {
   }).detach();
 
   if (sec > 0)
-    fprintf(stderr, "[gpuperf] live mode: dump every %.1fs (SIGUSR2 to force)\n", sec);
-  fprintf(stderr, "[gpuperf] overhead budget %.0f%% (callchain sampling adapts)\n",
+    fprintf(stderr, "[xpuperf] live mode: dump every %.1fs (SIGUSR2 to force)\n", sec);
+  fprintf(stderr, "[xpuperf] overhead budget %.0f%% (callchain sampling adapts)\n",
           budget * 100.0);
 }
 
@@ -1653,7 +1653,7 @@ void check(CUptiResult r, const char* what) {
   if (r != CUPTI_SUCCESS) {
     const char* es = nullptr;
     cuptiGetResultString(r, &es);
-    fprintf(stderr, "[gpuperf] %s failed: %s\n", what, es ? es : "?");
+    fprintf(stderr, "[xpuperf] %s failed: %s\n", what, es ? es : "?");
   }
 }
 
@@ -1666,7 +1666,7 @@ void check(CUptiResult r, const char* what) {
 // (cuLaunchKernel) under the same correlation id, so the driver call alone
 // sees every launch once instead of twice; it is also the entry the analyzer
 // kept, being the later of the two. Runtime-only frames below it sit in
-// libcudart, which the analyzer drops anyway. GPUPERF_CB_ALL=1 subscribes the
+// libcudart, which the analyzer drops anyway. XPUPERF_CB_ALL=1 subscribes the
 // whole domains again.
 // driver launch/memcpy/memset ids; on the heap, the ticker uses them until exit,
 // and made on first use for the same reason as allLogs()
@@ -1676,7 +1676,7 @@ std::vector<CUpti_CallbackId>& launchCbids() {
 }
 
 void enableLaunchCallbacks() {
-  const char* all = getenv("GPUPERF_CB_ALL");
+  const char* all = getenv("XPUPERF_CB_ALL");
   if (all && *all == '1') {
     check(cuptiEnableDomain(1, g_subscriber, CUPTI_CB_DOMAIN_RUNTIME_API), "enable runtime domain");
     check(cuptiEnableDomain(1, g_subscriber, CUPTI_CB_DOMAIN_DRIVER_API), "enable driver domain");
@@ -1694,7 +1694,7 @@ void enableLaunchCallbacks() {
     cuptiEnableCallback(1, g_subscriber, CUPTI_CB_DOMAIN_DRIVER_API, id);
 }
 
-// GPUPERF_CB_TICK_US=<P> (record --mode sample): the launch callbacks are off
+// XPUPERF_CB_TICK_US=<P> (record --mode sample): the launch callbacks are off
 // except once per P, the way perf only looks at a thread when its timer fires.
 // A ticker thread switches them on, waits for one launch to be caught (or one
 // period to pass), and switches them off again. Kernels launched in between
@@ -1708,8 +1708,8 @@ void setLaunchCallbacks(uint32_t on) {
 }
 
 void startCallbackTicker() {
-  const char* v = getenv("GPUPERF_CB_TICK_US");
-  const char* all = getenv("GPUPERF_CB_ALL");
+  const char* v = getenv("XPUPERF_CB_TICK_US");
+  const char* all = getenv("XPUPERF_CB_ALL");
   if (!v || !*v || (all && *all == '1') || launchCbids().empty()) return;
   g_cbTickUs = std::max<uint64_t>(1, strtoull(v, nullptr, 10));
   // the callbacks start on: the first window is open until a launch is caught
@@ -1736,7 +1736,7 @@ void startCallbackTicker() {
   }).detach();
 }
 
-// GPUPERF_HW_TRACE=1: kernel timestamps from the GPU's Hardware Event System
+// XPUPERF_HW_TRACE=1: kernel timestamps from the GPU's Hardware Event System
 // instead of CUPTI's software instrumentation around every kernel -- which is
 // what the kernel activity costs per launch. Blackwell only, and only in a
 // CUPTI that has cuptiActivityEnableHWTrace (CUDA 12.9's libcupti 2025.1 or
@@ -1744,12 +1744,12 @@ void startCallbackTicker() {
 // The API wants an initialised driver, and this runs before the app's first
 // CUDA call, so cuInit is called here.
 void enableHwTrace() {
-  const char* e = getenv("GPUPERF_HW_TRACE");
+  const char* e = getenv("XPUPERF_HW_TRACE");
   if (!e || *e != '1') return;
   using Fn = CUptiResult (*)(uint8_t);
   Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "cuptiActivityEnableHWTrace"));
   if (fn == nullptr) {
-    fprintf(stderr, "[gpuperf] GPUPERF_HW_TRACE: this libcupti has no "
+    fprintf(stderr, "[xpuperf] XPUPERF_HW_TRACE: this libcupti has no "
                     "cuptiActivityEnableHWTrace (needs CUDA 12.9+ CUPTI)\n");
     return;
   }
@@ -1757,22 +1757,22 @@ void enableHwTrace() {
   CUptiResult r = fn(1);
   const char* es = nullptr;
   cuptiGetResultString(r, &es);
-  fprintf(stderr, "[gpuperf] hardware-event kernel timestamps: %s (cuInit %d)\n",
+  fprintf(stderr, "[xpuperf] hardware-event kernel timestamps: %s (cuInit %d)\n",
           r == CUPTI_SUCCESS ? "on" : (es ? es : "?"), (int)cr);
 }
 
-// GPUPERF_CRASH_BT=1: on SIGSEGV/SIGABRT print the native backtrace to stderr,
+// XPUPERF_CRASH_BT=1: on SIGSEGV/SIGABRT print the native backtrace to stderr,
 // then re-raise. A diagnostic only — an async-signal-unsafe backtrace is fine
 // when the process is dying anyway, and it does not perturb timing the way a
 // debugger does, which matters for a crash that only shows up intermittently.
 void crashHandler(int sig) {
   void* frames[64];
   int n = backtrace(frames, 64);
-  fprintf(stderr, "\n[gpuperf] *** signal %d (%s) in thread %ld, %d frames:\n",
+  fprintf(stderr, "\n[xpuperf] *** signal %d (%s) in thread %ld, %d frames:\n",
           sig, sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT" : "?",
           (long)syscall(SYS_gettid), n);
   backtrace_symbols_fd(frames, n, 2);
-  fprintf(stderr, "[gpuperf] gate=%d duty=%.0f/%.0f pc=%" PRIu64 "\n",
+  fprintf(stderr, "[xpuperf] gate=%d duty=%.0f/%.0f pc=%" PRIu64 "\n",
           (int)g_sampleGate.load(), g_dutyOn, g_dutyPeriod, g_pcTotal);
   signal(sig, SIG_DFL);
   raise(sig);
@@ -1780,8 +1780,8 @@ void crashHandler(int sig) {
 
 void dump_atexit() { dump(); }
 
-__attribute__((constructor)) void gpuperfInit() {
-  if (const char* c = getenv("GPUPERF_CRASH_BT"); c && *c == '1') {
+__attribute__((constructor)) void xpuperfInit() {
+  if (const char* c = getenv("XPUPERF_CRASH_BT"); c && *c == '1') {
     signal(SIGSEGV, crashHandler);
     signal(SIGABRT, crashHandler);
   }
@@ -1791,12 +1791,12 @@ __attribute__((constructor)) void gpuperfInit() {
   backtrace(warm, 4);
   g_state = new State();  // leaked on purpose; see State comment
 
-  // Diagnostics for what attaching costs: GPUPERF_NO_CUPTI=1 never attaches
+  // Diagnostics for what attaching costs: XPUPERF_NO_CUPTI=1 never attaches
   // CUPTI (the library is preloaded and does nothing on the GPU side),
-  // GPUPERF_NO_ACTIVITY=1 attaches it but records no kernel activity.
-  const char* noCupti = getenv("GPUPERF_NO_CUPTI");
+  // XPUPERF_NO_ACTIVITY=1 attaches it but records no kernel activity.
+  const char* noCupti = getenv("XPUPERF_NO_CUPTI");
   if (noCupti && *noCupti == '1') {
-    fprintf(stderr, "[gpuperf] GPUPERF_NO_CUPTI=1: CUPTI not attached\n");
+    fprintf(stderr, "[xpuperf] XPUPERF_NO_CUPTI=1: CUPTI not attached\n");
     npu::startNpuPoller();
     atexit(dump_atexit);
     return;
@@ -1805,15 +1805,15 @@ __attribute__((constructor)) void gpuperfInit() {
   if (r != CUPTI_SUCCESS) {
     const char* es = nullptr;
     cuptiGetResultString(r, &es);
-    fprintf(stderr, "[gpuperf] cuptiSubscribe failed: %s (another profiler active?) — "
+    fprintf(stderr, "[xpuperf] cuptiSubscribe failed: %s (another profiler active?) — "
                     "GPU tracing off, NPU/marks still recorded\n", es ? es : "?");
     npu::startNpuPoller();
     atexit(dump_atexit);
     return;
   }
   clockPair(&g_clk0_cupti, &g_clk0_raw);
-  gpuperf_coz::init();
-  if (gpuperf_coz::isEnabled()) {
+  xpuperf_coz::init();
+  if (xpuperf_coz::isEnabled()) {
     // COZ mode: subscribe only the hooks the experiment needs (launch sites for
     // injection, sync APIs for the blocked-delay rule) — every extra callback
     // inflates the baseline the experiment is measured against
@@ -1848,9 +1848,9 @@ __attribute__((constructor)) void gpuperfInit() {
     startCallbackTicker();
   }
   enableHwTrace();
-  const char* noAct = getenv("GPUPERF_NO_ACTIVITY");
+  const char* noAct = getenv("XPUPERF_NO_ACTIVITY");
   if (noAct && *noAct == '1') {
-    fprintf(stderr, "[gpuperf] GPUPERF_NO_ACTIVITY=1: no kernel/memcpy/memset activity\n");
+    fprintf(stderr, "[xpuperf] XPUPERF_NO_ACTIVITY=1: no kernel/memcpy/memset activity\n");
   } else {
     check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "enable kernel activity");
     check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY), "enable memcpy activity");
@@ -1861,14 +1861,14 @@ __attribute__((constructor)) void gpuperfInit() {
   startDutyCycler();
   startLiveFlusher();
   npu::startNpuPoller();
-  fprintf(stderr, "[gpuperf] tracing enabled (pid %d)\n", getpid());
+  fprintf(stderr, "[xpuperf] tracing enabled (pid %d)\n", getpid());
 }
 
 }  // namespace
 
 // Install the NPU host-call hook on the calling Python thread. Must run with the
 // GIL held -- from Python use ctypes.PyDLL, not CDLL, which drops the GIL.
-extern "C" int gpuperf_npu_install() {
+extern "C" int xpuperf_npu_install() {
   using Tracefunc = int (*)(PyObject*, PyFrameObject*, int, PyObject*);
   using SetProfile = void (*)(Tracefunc, PyObject*);
   static SetProfile setProfile = reinterpret_cast<SetProfile>(dlsym(RTLD_DEFAULT, "PyEval_SetProfile"));
@@ -1882,7 +1882,7 @@ extern "C" int gpuperf_npu_install() {
 // cheaper than the profile hook, which makes CPython take its slow path on
 // every call in the process. Calls nest per thread; call with the GIL held
 // (ctypes.PyDLL). skip_py drops the caller's own innermost Python frames.
-extern "C" void gpuperf_npu_begin(const char* name, int skip_py) {
+extern "C" void xpuperf_npu_begin(const char* name, int skip_py) {
   if (g_state == nullptr || name == nullptr) return;
   uint32_t id;
   {
@@ -1892,16 +1892,16 @@ extern "C" void gpuperf_npu_begin(const char* name, int skip_py) {
   npu::callBegin(reinterpret_cast<const void*>(&npu::t_pending), id, skip_py);
 }
 
-extern "C" void gpuperf_npu_end() {
+extern "C" void xpuperf_npu_end() {
   if (g_state == nullptr) return;
   npu::callEnd(reinterpret_cast<const void*>(&npu::t_pending));
 }
 
 // Marker API: timestamped named event on the CUPTI clock, dumped to
 // <pid>.marks.jsonl. Request attribution uses "req:<id>:B[:label]" /
-// "req:<id>:E" pairs (see python/gpuperf_asgi.py and `gpuperf requests`).
+// "req:<id>:E" pairs (see python/xpuperf_asgi.py and `xpuperf requests`).
 // Callable from any language via dlsym/ctypes; cheap enough for per-request use.
-extern "C" void gpuperf_mark(const char* name) {
+extern "C" void xpuperf_mark(const char* name) {
   if (g_state == nullptr || name == nullptr) return;
   uint64_t ts = 0;
   cuptiGetTimestamp(&ts);

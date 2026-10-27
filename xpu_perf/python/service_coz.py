@@ -18,7 +18,7 @@ import os
 import struct
 import time
 
-SLOT = 72  # char name[64] + uint64 count, matching SharedProgress in gpuperf_coz.cpp
+SLOT = 72  # char name[64] + uint64 count, matching SharedProgress in xpuperf_coz.cpp
 
 
 def read_progress(path):

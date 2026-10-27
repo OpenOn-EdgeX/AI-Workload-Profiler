@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define DIM (1 << 21)
 #define EVPOOL 16
@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     cudaStreamWaitEvent(s_cons, e, 0);
     consume_kernel<<<(DIM + 255) / 256, 256, 0, s_cons>>>(mid, out, DIM, cloop);
     if (it % 8 == 7) cudaStreamSynchronize(s_cons);
-    GPUPERF_PROGRESS("iter");
+    XPUPERF_PROGRESS("iter");
   }
   cudaDeviceSynchronize();
   printf("eventpipe_coz done: %d iters (ploop %d cloop %d)\n", iters, ploop, cloop);

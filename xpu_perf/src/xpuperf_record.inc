@@ -1,4 +1,4 @@
-// record: run a program under the tracer. Included by gpuperf_cmds.inc.
+// record: run a program under the tracer. Included by xpuperf_cmds.inc.
 
 static std::string which_(const std::string& name) {
   if (name.find('/') != std::string::npos) return exists(name) ? name : "";
@@ -24,7 +24,7 @@ static int runCommand(const std::vector<std::string>& argv) {
   if (pid < 0) return 127;
   if (pid == 0) {
     execvp(cargv[0], cargv.data());
-    fprintf(stderr, "gpuperf: failed to run %s: %s\n", cargv[0], strerror(errno));
+    fprintf(stderr, "xpuperf: failed to run %s: %s\n", cargv[0], strerror(errno));
     _exit(127);
   }
   int status = 0;
@@ -55,7 +55,7 @@ static long convertPerfData(const std::string& perfData, const std::string& outd
                     "' --ns -F comm,pid,tid,time,ip,sym,dso 2>/dev/null";
   FILE* p = popen(cmd.c_str(), "r");
   if (!p) {
-    fprintf(stderr, "[gpuperf] perf script failed\n");
+    fprintf(stderr, "[xpuperf] perf script failed\n");
     return 0;
   }
   FILE* out = fopen((outdir + "/cpu_samples.jsonl").c_str(), "w");
@@ -133,15 +133,15 @@ static long convertPerfData(const std::string& perfData, const std::string& outd
 static int cmdNpuImport(const Args& a);
 
 static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
-  std::string preloadLib = gRepo + "/lib/libgpuperf.so";
+  std::string preloadLib = gRepo + "/lib/libxpuperf.so";
   if (!exists(preloadLib)) {
-    fprintf(stderr, "gpuperf: %s not found — run `make` in %s first\n",
+    fprintf(stderr, "xpuperf: %s not found — run `make` in %s first\n",
             preloadLib.c_str(), gRepo.c_str());
     return 1;
   }
   if (cmdline.empty()) {
-    fprintf(stderr, "gpuperf record: missing command "
-                    "(gpuperf record -- <cmd> [args...])\n");
+    fprintf(stderr, "xpuperf record: missing command "
+                    "(xpuperf record -- <cmd> [args...])\n");
     return 2;
   }
   // --mode: one switch for every device at one period (-c). Both modes keep
@@ -153,30 +153,30 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   if (a.mode.empty()) a.mode = "sample";
   {
     if (a.mode != "sample" && a.mode != "trace") {
-      fprintf(stderr, "gpuperf record: --mode is sample or trace, not %s\n",
+      fprintf(stderr, "xpuperf record: --mode is sample or trace, not %s\n",
               a.mode.c_str());
       return 2;
     }
     if (a.period <= 0) {
-      fprintf(stderr, "gpuperf record: -c must be a positive number of ns\n");
+      fprintf(stderr, "xpuperf record: -c must be a positive number of ns\n");
       return 2;
     }
     if (!which_("perf").empty()) {
       a.withPerf = true;
       a.perfPeriod = a.period;
     } else if (!a.withPerf) {
-      fprintf(stderr, "[gpuperf] perf not in PATH: recording without CPU samples\n");
+      fprintf(stderr, "[xpuperf] perf not in PATH: recording without CPU samples\n");
     }
     if (a.mode == "trace") a.npuTrace = true;
   }
   // --gpu-duty ON:PERIOD: kernel activity on ON ms of every PERIOD ms, toggled
-  // on the CUDA thread (GPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
+  // on the CUDA thread (XPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
   // every enable/disable costs, so 1:10 saved little on HF generate and 20:200
   // halved sample mode's overhead.
   if (!a.gpuDuty.empty()) {
     double on = 0, per = 0;
     if (sscanf(a.gpuDuty.c_str(), "%lf:%lf", &on, &per) != 2 || on <= 0 || per <= on) {
-      fprintf(stderr, "gpuperf record: --gpu-duty wants ON:PERIOD in ms with ON < PERIOD\n");
+      fprintf(stderr, "xpuperf record: --gpu-duty wants ON:PERIOD in ms with ON < PERIOD\n");
       return 2;
     }
   }
@@ -197,32 +197,32 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
 
   std::string pyJson = outdir + "/py_samples.json";
   std::vector<std::string> inner{"env", "LD_PRELOAD=" + preload,
-                                 "GPUPERF_OUT=" + outdir};
+                                 "XPUPERF_OUT=" + outdir};
   {
     // Always on: whatever the program runs on an NPU is recorded, and a program
     // that opens none costs nothing (the poller finds no PE group in
     // /proc/self/fd, the Python hooks wait for modules never imported).
-    // the tracer polls the PE groups' hardware counters (GPUPERF_NPU), and
+    // the tracer polls the PE groups' hardware counters (XPUPERF_NPU), and
     // python/npu_site/sitecustomize.py installs the NPU host-call hook --
     // plus, for --npu-trace only, the Furiosa SDK profiler
     std::string site = gRepo + "/python/npu_site";
     const char* pp = getenv("PYTHONPATH");
     inner.push_back("PYTHONPATH=" + site + (pp && *pp ? std::string(":") + pp : ""));
-    inner.push_back("GPUPERF_NPU=1");
-    inner.push_back(std::string("GPUPERF_NPU_SCOPE=") + (a.npuTrace ? "full" : "off"));
-    inner.push_back("GPUPERF_NPU_PERIOD_US=" + std::to_string(a.npuPeriodUs));
-    inner.push_back("GPUPERF_NPU_DETAIL=" + std::to_string(a.npuDetail));
+    inner.push_back("XPUPERF_NPU=1");
+    inner.push_back(std::string("XPUPERF_NPU_SCOPE=") + (a.npuTrace ? "full" : "off"));
+    inner.push_back("XPUPERF_NPU_PERIOD_US=" + std::to_string(a.npuPeriodUs));
+    inner.push_back("XPUPERF_NPU_DETAIL=" + std::to_string(a.npuDetail));
   }
-  if (!a.gpuDuty.empty()) inner.push_back("GPUPERF_SAMPLE=cb:" + a.gpuDuty);
+  if (!a.gpuDuty.empty()) inner.push_back("XPUPERF_SAMPLE=cb:" + a.gpuDuty);
   if (a.mode == "sample") {
     // launch callbacks are on once per period, and a thread's callchain is
     // unwound at most once per period, as perf takes one stack per tick
     const std::string us = std::to_string(std::max<int64_t>(1, a.period / 1000));
-    inner.push_back("GPUPERF_CB_TICK_US=" + us);
-    inner.push_back("GPUPERF_STACK_PERIOD_US=" + us);
+    inner.push_back("XPUPERF_CB_TICK_US=" + us);
+    inner.push_back("XPUPERF_STACK_PERIOD_US=" + us);
   } else if (a.mode == "trace") {
-    inner.push_back("GPUPERF_MAX_OVERHEAD=0");  // no 1-in-N governor
-    inner.push_back("GPUPERF_SITE_CACHE=0");    // unwind every launch afresh
+    inner.push_back("XPUPERF_MAX_OVERHEAD=0");  // no 1-in-N governor
+    inner.push_back("XPUPERF_SITE_CACHE=0");    // unwind every launch afresh
   }
   inner.insert(inner.end(), cmdline.begin(), cmdline.end());
 
@@ -237,7 +237,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
     for (const std::string& c : cands)
       if (!c.empty() && exists(c)) { pyspy = c; break; }
     if (pyspy.empty()) {
-      fprintf(stderr, "gpuperf: --with-py needs py-spy on PATH or beside the "
+      fprintf(stderr, "xpuperf: --with-py needs py-spy on PATH or beside the "
                       "traced interpreter (pip install py-spy)\n");
       return 1;
     }
@@ -252,7 +252,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   int ret;
   if (a.withPerf) {
     if (which_("perf").empty()) {
-      fprintf(stderr, "gpuperf: --with-perf needs `perf` in PATH\n");
+      fprintf(stderr, "xpuperf: --with-perf needs `perf` in PATH\n");
       return 1;
     }
     std::string perfData = outdir + ".perf.data";
@@ -271,7 +271,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
         fclose(f);
       }
       rename(perfData.c_str(), (outdir + "/perf.data").c_str());
-      fprintf(stderr, "[gpuperf] %ld CPU samples (perf, %ld ns/sample)\n", n,
+      fprintf(stderr, "[xpuperf] %ld CPU samples (perf, %ld ns/sample)\n", n,
               (long)a.perfPeriod);
     } else if (exists(perfData)) {
       unlink(perfData.c_str());
@@ -294,7 +294,7 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
         if (readFile(src, body)) {
           FILE* f = fopen((outdir + "/perf.map").c_str(), "w");
           if (f) { fwrite(body.data(), 1, body.size(), f); fclose(f); }
-          fprintf(stderr, "[gpuperf] copied %s (CPython perf trampoline symbols)\n",
+          fprintf(stderr, "[xpuperf] copied %s (CPython perf trampoline symbols)\n",
                   src.c_str());
         }
       }
@@ -314,13 +314,13 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
     cmdNpuImport(imp);
   }
   if (a.withPy && exists(pyJson))
-    fprintf(stderr, "[gpuperf] python stacks in %s (%ld Hz, py-spy)\n",
+    fprintf(stderr, "[xpuperf] python stacks in %s (%ld Hz, py-spy)\n",
             pyJson.c_str(), (long)a.pyRate);
   if (exists(outdir))
-    fprintf(stderr, "\n[gpuperf] data in %s — try: gpuperf view -i %s\n",
+    fprintf(stderr, "\n[xpuperf] data in %s — try: xpuperf view -i %s\n",
             outdir.c_str(), a.output.c_str());
   else
-    fprintf(stderr, "\n[gpuperf] no data written (program did no CUDA/NPU work or "
+    fprintf(stderr, "\n[xpuperf] no data written (program did no CUDA/NPU work or "
                     "crashed before exit handlers ran)\n");
   return ret;
 }

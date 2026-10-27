@@ -1,4 +1,4 @@
-// requests / whatif / coz / flamegraph. Included by gpuperf_cmds.inc.
+// requests / whatif / coz / flamegraph. Included by xpuperf_cmds.inc.
 
 // ----------------------------------------------------- per-request windows
 
@@ -110,7 +110,7 @@ static void filterToRequest(Profile& prof, const std::string& rid) {
   for (const Window& w : requestWindows(prof))
     if (w.id == rid) wins.push_back(w);
   if (wins.empty()) {
-    fprintf(stderr, "gpuperf: request '%s' not found (try `gpuperf requests` to "
+    fprintf(stderr, "xpuperf: request '%s' not found (try `xpuperf requests` to "
                     "list them)\n", rid.c_str());
     exit(1);
   }
@@ -125,9 +125,9 @@ static int cmdRequests(const Args& a) {
   Profile prof = load(a.input);
   std::vector<Window> wins = requestWindows(prof);
   if (wins.empty()) {
-    fprintf(stderr, "gpuperf: no request marks in the trace — instrument the app "
-                    "with gpuperf_mark(\"req:<id>:B\")/(\"...:E\") (HTTP servers: "
-                    "python/gpuperf_asgi.py middleware)\n");
+    fprintf(stderr, "xpuperf: no request marks in the trace — instrument the app "
+                    "with xpuperf_mark(\"req:<id>:B\")/(\"...:E\") (HTTP servers: "
+                    "python/xpuperf_asgi.py middleware)\n");
     return 1;
   }
   auto stats = gpuByRequest(prof, wins);
@@ -233,7 +233,7 @@ static int cmdWhatif(const Args& a) {
                     "streams, and RNGD DMA/compute engines run concurrently\n", npu);
   }
   if (prof.records.empty()) {
-    fprintf(stderr, "gpuperf: no GPU activity recorded\n");
+    fprintf(stderr, "xpuperf: no GPU activity recorded\n");
     return 1;
   }
   for (size_t i = 0; i < prof.records.size() && i < 100; i++)
@@ -254,7 +254,7 @@ static int cmdWhatif(const Args& a) {
     double span = replay(prof, [&](const Record& r) { return match(r) ? scale : 1.0; });
     return 100.0 * (baseline - span) / baseline;
   };
-  printf("# gpuperf whatif — baseline replay span %.2f ms (measured %.2f ms), "
+  printf("# xpuperf whatif — baseline replay span %.2f ms (measured %.2f ms), "
          "GPU time %.2f ms\n", baseline / 1e6, (hi - lo) / 1e6, totalGpu / 1e6);
 
   if (!a.target.empty()) {
@@ -270,7 +270,7 @@ static int cmdWhatif(const Args& a) {
       std::set<int64_t> used;
       for (const Record& r : prof.records) if (ids.count(r.n)) used.insert(r.n);
       if (used.empty()) {
-        fprintf(stderr, "gpuperf: no GPU records match kernel substring '%s'\n",
+        fprintf(stderr, "xpuperf: no GPU records match kernel substring '%s'\n",
                 rest.c_str());
         return 1;
       }
@@ -292,7 +292,7 @@ static int cmdWhatif(const Args& a) {
       label = fmt("kernels: dev%ld", d);
       match = [d](const Record& r) { return r.d == d && r.k == 0; };
     } else {
-      fprintf(stderr, "gpuperf: --target must be kernel:<substr> | "
+      fprintf(stderr, "xpuperf: --target must be kernel:<substr> | "
                       "stream:<dev>:<id> | gpu:<dev> | kernels:<dev>\n");
       return 1;
     }
@@ -379,8 +379,8 @@ static int cmdCoz(const Args& a) {
       if (r.prog > 0 && r.dur > 0) rounds.push_back(r);
     });
   if (rounds.empty()) {
-    fprintf(stderr, "gpuperf: no experiment rounds with progress in '%s' — run "
-                    "under GPUPERF_COZ with GPUPERF_PROGRESS() in the app\n",
+    fprintf(stderr, "xpuperf: no experiment rounds with progress in '%s' — run "
+                    "under XPUPERF_COZ with XPUPERF_PROGRESS() in the app\n",
             a.input.c_str());
     return 1;
   }
@@ -389,7 +389,7 @@ static int cmdCoz(const Args& a) {
   for (const Round& r : rounds) if (r.p == 0) nbase++;
   size_t nexp = rounds.size() - nbase;
   if (!nbase || !nexp) {
-    fprintf(stderr, "gpuperf: need both baseline (p=0) and experiment rounds\n");
+    fprintf(stderr, "xpuperf: need both baseline (p=0) and experiment rounds\n");
     return 1;
   }
   // Compare against ADJACENT baseline rounds so clock/thermal drift cancels.
@@ -414,7 +414,7 @@ static int cmdCoz(const Args& a) {
     if (r.p == 0) { sumDur += r.dur; sumProg += r.prog; }
     nIters += r.prog;
   }
-  printf("# gpuperf coz — online causal profiling, target %s\n", target.c_str());
+  printf("# xpuperf coz — online causal profiling, target %s\n", target.c_str());
   printf("# %zu baseline + %zu experiment rounds, %.0f progress hits, mean "
          "baseline period %.1f us\n", nbase, nexp, nIters, (sumDur / sumProg) / 1e3);
   printf("\n# virtual speedup   program speedup (measured)\n");
@@ -439,7 +439,7 @@ static int cmdFlamegraph(const Args& a) {
   symbolize(prof);
   auto lines = foldedLines(prof, a);
   if (lines.empty()) {
-    fprintf(stderr, "gpuperf: no GPU activity recorded\n");
+    fprintf(stderr, "xpuperf: no GPU activity recorded\n");
     return 1;
   }
   struct Node { int64_t val = 0; OrderedAgg<size_t> kids; };
@@ -539,7 +539,7 @@ static int cmdFlamegraph(const Args& a) {
           "font-family=\"monospace\" font-size=\"11\">\n"
           "<rect width=\"%d\" height=\"%d\" fill=\"#f8f8f8\"/>\n"
           "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-size=\"14\">"
-          "gpuperf flamegraph — GPU time (total %.1f ms)</text>",
+          "xpuperf flamegraph — GPU time (total %.1f ms)</text>",
           W, H, W, H, W / 2, PAD + 8, total / 1e6);
   for (const Rect& r : rects) {
     std::string label;
@@ -558,9 +558,9 @@ static int cmdFlamegraph(const Args& a) {
   std::string out = a.output.empty() ? "outputs/gpu_flame.svg" : a.output;
   ensureParent(out);
   FILE* f = fopen(out.c_str(), "w");
-  if (!f) { perror("gpuperf"); return 1; }
+  if (!f) { perror("xpuperf"); return 1; }
   fwrite(svg.data(), 1, svg.size(), f);
   fclose(f);
-  fprintf(stderr, "[gpuperf] flamegraph -> %s\n", out.c_str());
+  fprintf(stderr, "[xpuperf] flamegraph -> %s\n", out.c_str());
   return 0;
 }

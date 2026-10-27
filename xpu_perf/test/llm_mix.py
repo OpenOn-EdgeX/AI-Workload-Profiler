@@ -1,4 +1,4 @@
-"""CPU + GPU + NPU demo with a small LLM, for `gpuperf record`.
+"""CPU + GPU + NPU demo with a small LLM, for `xpuperf record`.
 
 The same model -- Qwen2.5-0.5B-Instruct by default -- answers the same prompts
 on a FuriosaAI RNGD (furiosa-llm, from a pre-built artifact) and, when there is
@@ -6,9 +6,9 @@ a GPU, on it too (Hugging Face transformers; the L40S if present, else the first
 GPU), one after the other, so one trace holds both devices' work with the host
 stacks that drove it.
 
-    gpuperf record -o outputs/llm_mix -- \\
+    xpuperf record -o outputs/llm_mix -- \\
         python test/llm_mix.py --artifact <furiosa-llm artifact dir> [--no-gpu]
-    gpuperf report -i outputs/llm_mix
+    xpuperf report -i outputs/llm_mix
 
 Needs furiosa-llm and, for the GPU half, a CUDA build of torch with the Hugging
 Face weights in the local cache (HF_HUB_OFFLINE is honoured).

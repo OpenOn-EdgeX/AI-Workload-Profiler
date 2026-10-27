@@ -1,39 +1,39 @@
-# gpuperf_asgi — ASGI middleware that marks every HTTP request's begin/end via
-# libgpuperf.so's gpuperf_mark(), enabling `gpuperf requests` (per-request GPU
-# time) and `gpuperf report --request <id>`.
+# xpuperf_asgi — ASGI middleware that marks every HTTP request's begin/end via
+# libxpuperf.so's xpuperf_mark(), enabling `xpuperf requests` (per-request GPU
+# time) and `xpuperf report --request <id>`.
 #
-# The process must run with LD_PRELOAD=libgpuperf.so (and, for servers that
-# never exit, GPUPERF_FLUSH_SEC=<sec>). Without the preload the middleware is a
+# The process must run with LD_PRELOAD=libxpuperf.so (and, for servers that
+# never exit, XPUPERF_FLUSH_SEC=<sec>). Without the preload the middleware is a
 # silent no-op, so it is safe to leave installed.
 #
-# vLLM:   vllm serve MODEL ... --middleware gpuperf_asgi.GpuperfASGI
+# vLLM:   vllm serve MODEL ... --middleware xpuperf_asgi.XpuperfASGI
 #         (this file's directory must be on PYTHONPATH)
-# FastAPI: app.add_middleware(GpuperfASGI)
+# FastAPI: app.add_middleware(XpuperfASGI)
 #
 # Mark format: "req:<pid>-<seq>:B:<TAG> <METHOD> <path>" / "req:<pid>-<seq>:E".
-# <TAG> comes from $GPUPERF_TAG (e.g. the model name) to tell servers apart —
-# but when several servers share one GPU, give each its own GPUPERF_OUT dir so
-# their traces don't time-overlap in a single `gpuperf requests` join.
+# <TAG> comes from $XPUPERF_TAG (e.g. the model name) to tell servers apart —
+# but when several servers share one GPU, give each its own XPUPERF_OUT dir so
+# their traces don't time-overlap in a single `xpuperf requests` join.
 
 import ctypes
 import itertools
 import os
 
 try:
-    _lib = ctypes.CDLL(None)  # resolves iff libgpuperf.so is preloaded
-    _mark = _lib.gpuperf_mark
+    _lib = ctypes.CDLL(None)  # resolves iff libxpuperf.so is preloaded
+    _mark = _lib.xpuperf_mark
     _mark.argtypes = [ctypes.c_char_p]
     _mark.restype = None
-    # COZ progress point: one hit per completed request, so `gpuperf coz` can
-    # measure throughput (req/s) while delay is injected. No-op unless GPUPERF_COZ.
-    _progress = _lib.gpuperf_progress
+    # COZ progress point: one hit per completed request, so `xpuperf coz` can
+    # measure throughput (req/s) while delay is injected. No-op unless XPUPERF_COZ.
+    _progress = _lib.xpuperf_progress
     _progress.argtypes = [ctypes.c_char_p]
     _progress.restype = None
 except (OSError, AttributeError):
     _mark = _progress = None
 
 _seq = itertools.count(1)
-_TAG = os.environ.get("GPUPERF_TAG", "")
+_TAG = os.environ.get("XPUPERF_TAG", "")
 _SKIP_PATHS = {"/health", "/ping", "/metrics", "/version"}
 
 
@@ -42,7 +42,7 @@ def mark(text):
         _mark(text.encode())
 
 
-class GpuperfASGI:
+class XpuperfASGI:
     def __init__(self, app):
         self.app = app
 

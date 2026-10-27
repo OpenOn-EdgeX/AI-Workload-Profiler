@@ -1,7 +1,7 @@
 // pm_workload.cu — a longer, mixed workload that also samples GPU performance
 // counters itself, so one run yields two views of the same kernels:
 //
-//   Activity (from the gpuperf preload)  — who launched what, and for how long
+//   Activity (from the xpuperf preload)  — who launched what, and for how long
 //   PM samples (from this file)          — how busy the SMs were, sampled in time
 //
 // Both carry CUPTI-clock timestamps, so a PM sample can be attributed to the
@@ -12,7 +12,7 @@
 //   nvcc -g -lineinfo -Xcompiler -O0,-g,-fno-omit-frame-pointer,-fno-optimize-sibling-calls \
 //        -I/usr/local/cuda/include test/pm_workload.cu -o test/pm_workload \
 //        -lcupti -lcuda
-//   gpuperf record -- test/pm_workload 300
+//   xpuperf record -- test/pm_workload 300
 #include <cupti_target.h>
 #include <cupti_profiler_target.h>
 #include <cupti_profiler_host.h>
@@ -22,7 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define CK(x) do{cudaError_t e=(x); if(e!=cudaSuccess){ \
   fprintf(stderr,"CUDA %s:%d %s\n",#x,__LINE__,cudaGetErrorString(e)); exit(1);} }while(0)
@@ -85,10 +85,10 @@ __attribute__((noinline)) static void residual_step(const Bufs& b){
 }
 __attribute__((noinline)) static void transformer_block(const Bufs& b,int iter){
   char tag[48];
-  snprintf(tag,sizeof tag,"req:%d:B:block",iter); GPUPERF_MARK(tag);
+  snprintf(tag,sizeof tag,"req:%d:B:block",iter); XPUPERF_MARK(tag);
   layernorm_step(b); attention_step(b); residual_step(b);
   CK(cudaDeviceSynchronize());
-  snprintf(tag,sizeof tag,"req:%d:E",iter); GPUPERF_MARK(tag);
+  snprintf(tag,sizeof tag,"req:%d:E",iter); XPUPERF_MARK(tag);
 }
 __attribute__((noinline)) static void run_model(const Bufs& b,int iters){
   for(int i=0;i<iters;++i) transformer_block(b,i);

@@ -1,9 +1,9 @@
-// Demo for gpuperf visualization: a fake 2-stream inference pipeline.
+// Demo for xpuperf visualization: a fake 2-stream inference pipeline.
 //
 //   stream[0] (main):  attention_kernel (heavy) -> layernorm_kernel (light), x ITERS
 //   stream[1] (aux):   aux_logger_kernel (tiny, sparse) + async D2H copy
 //
-// The aux stream is far off the critical path, so `gpuperf whatif` should show
+// The aux stream is far off the critical path, so `xpuperf whatif` should show
 // near-zero causal impact for it while attention dominates.
 #include <cuda_runtime.h>
 #include <cstdio>

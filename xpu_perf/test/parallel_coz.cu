@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define DIM (1 << 21)
 
@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
       cudaStreamSynchronize(sa);
       cudaStreamSynchronize(sb);
     }
-    GPUPERF_PROGRESS("iter");
+    XPUPERF_PROGRESS("iter");
   }
   cudaDeviceSynchronize();
   printf("parallel_coz done: %d iters (b_loop %d)\n", iters, b_loop);

@@ -2,11 +2,11 @@
 #
 # Sweeps a slowdown percentage p by writing <trace-dir>/freeze.p (read by
 # freezer.py inside the pod), and measures the effect on progress — the request
-# counter that gpuperf_asgi's progress point maintains in <trace-dir>/progress.shm,
+# counter that xpuperf_asgi's progress point maintains in <trace-dir>/progress.shm,
 # shared by every process in the pod.
 #
 # Rounds alternate p=0 with p>0 so clock/thermal/load drift cancels between a
-# measurement and its neighbours, the same rule `gpuperf coz` follows.
+# measurement and its neighbours, the same rule `xpuperf coz` follows.
 #
 #   python3 freeze_coz.py <trace-dir> [--ps 0,20,0,40] [--round 5] [--reps 3]
 #

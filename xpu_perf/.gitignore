@@ -16,6 +16,6 @@ outputs/
 *.folded
 __pycache__/
 
-# built by `make` from src/gpuperf_analyze.cpp
-bin/gpuperf
+# built by `make` from src/xpuperf_analyze.cpp
+bin/xpuperf
 bin/__pycache__/

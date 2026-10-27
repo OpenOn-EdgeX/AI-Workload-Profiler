@@ -1,11 +1,11 @@
 // fa_transformer.cu — a hand-written transformer block (LayerNorm + flash
-// attention) run for N iterations, each wrapped in a gpuperf request mark, so
+// attention) run for N iterations, each wrapped in a xpuperf request mark, so
 // the profile can be checked iteration by iteration: every GPU kernel should
 // carry the CPU callchain that launched it, down to this file's line numbers.
 //
 //   nvcc -g -lineinfo -Xcompiler -O0,-g,-fno-omit-frame-pointer,-fno-optimize-sibling-calls \
 //        test/fa_transformer.cu -o test/fa_transformer
-//   gpuperf record -- test/fa_transformer 10
+//   xpuperf record -- test/fa_transformer 10
 //
 // No -O on the nvcc line: nvcc's -O is a *host* flag and it is appended after
 // -Xcompiler, so "nvcc -O2 ... -Xcompiler -O0" compiles the host at -O2. That
@@ -18,7 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
-#include "../include/gpuperf.h"
+#include "../include/xpuperf.h"
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
   fprintf(stderr, "CUDA error %s at line %d: %s\n", #x, __LINE__, cudaGetErrorString(e_)); exit(1); } } while (0)
@@ -91,12 +91,12 @@ __attribute__((noinline)) static void attention_step(const Bufs& b) {
 __attribute__((noinline)) static void transformer_block(const Bufs& b, int iter) {
   char tag[48];
   snprintf(tag, sizeof tag, "req:%d:B:fa-block", iter);
-  GPUPERF_MARK(tag);
+  XPUPERF_MARK(tag);
   layernorm_step(b);
   attention_step(b);
   CK(cudaDeviceSynchronize());  // close this iteration's GPU work inside its mark
   snprintf(tag, sizeof tag, "req:%d:E", iter);
-  GPUPERF_MARK(tag);
+  XPUPERF_MARK(tag);
 }
 
 __attribute__((noinline)) static void run_transformer(const Bufs& b, int iters) {

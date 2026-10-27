@@ -1,4 +1,4 @@
-// Demo workload for gpuperf: distinct CPU call paths launching distinct kernels.
+// Demo workload for xpuperf: distinct CPU call paths launching distinct kernels.
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>

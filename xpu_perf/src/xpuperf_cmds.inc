@@ -1,4 +1,4 @@
-// Subcommands. Included by gpuperf_analyze.cpp, which owns the data model.
+// Subcommands. Included by xpuperf_analyze.cpp, which owns the data model.
 //
 // Ordering matters more than it looks: Python dicts iterate in insertion order
 // and sorted() is stable, so ties in every table below come out in the order
@@ -36,11 +36,11 @@ struct OrderedAgg {
   }
 };
 
-// defined in gpuperf_more.inc, used by the commands above it
+// defined in xpuperf_more.inc, used by the commands above it
 static void filterToRequest(Profile& prof, const std::string& rid);
 
 struct Args {
-  std::string cmd, input = "outputs/gperf.data", output, request;
+  std::string cmd, input = "outputs/xpuperf.data", output, request;
   int64_t period = 1000000;
   bool idle = false, fullNames = false, noLines = false, byRequest = false;
   bool allThreads = false, checkNesting = false;
@@ -94,11 +94,11 @@ static void printHeader(const Profile& prof, int64_t period, int64_t totalNs,
   size_t npu = 0;
   for (const Record& r : prof.records) npu += isNpu(r.d);
   if (npu)
-    printf("# gpuperf report — %zu GPU + %zu NPU records, %zu unique launch stacks, "
+    printf("# xpuperf report — %zu GPU + %zu NPU records, %zu unique launch stacks, "
            "%zu process(es)\n", prof.records.size() - npu, npu, prof.stacks.size(),
            processCount(prof));
   else
-    printf("# gpuperf report — %zu GPU records, %zu unique launch stacks, "
+    printf("# xpuperf report — %zu GPU records, %zu unique launch stacks, "
            "%zu process(es)\n",
            prof.records.size(), prof.stacks.size(), processCount(prof));
   printf("# sample period: %ld ns of %s time  (~%.0f samples, %.2f ms %s time "
@@ -158,7 +158,7 @@ static int cmdReport(const Args& a) {
   std::vector<Sample> samples =
       weightedSamples(prof, a.period, a.idle, a.fullNames, !a.noLines);
   if (samples.empty()) {
-    fprintf(stderr, "gpuperf: no GPU activity recorded\n");
+    fprintf(stderr, "xpuperf: no GPU activity recorded\n");
     return 1;
   }
   int64_t totalNs = 0;
@@ -253,13 +253,13 @@ static int cmdFolded(const Args& a) {
   if (!a.output.empty()) {
     ensureParent(a.output);
     out = fopen(a.output.c_str(), "w");
-    if (!out) { perror("gpuperf"); return 1; }
+    if (!out) { perror("xpuperf"); return 1; }
   }
   for (const auto& kv : foldedLines(prof, a))
     fprintf(out, "%s %ld\n", kv.first.c_str(), (long)kv.second);
   if (out != stdout) {
     fclose(out);
-    fprintf(stderr, "[gpuperf] folded stacks (values = ns) -> %s\n"
+    fprintf(stderr, "[xpuperf] folded stacks (values = ns) -> %s\n"
                     "  flamegraph.pl %s > flame.svg   # or open in speedscope\n",
             a.output.c_str(), a.output.c_str());
   }
@@ -298,20 +298,20 @@ static int cmdScript(const Args& a) {
   return 0;
 }
 
-#include "gpuperf_more.inc"
-#include "gpuperf_record.inc"
-#include "gpuperf_npu.inc"
-#include "gpuperf_grid.inc"
-#include "gpuperf_view.inc"
-#include "gpuperf_tui.inc"
+#include "xpuperf_more.inc"
+#include "xpuperf_record.inc"
+#include "xpuperf_npu.inc"
+#include "xpuperf_grid.inc"
+#include "xpuperf_view.inc"
+#include "xpuperf_tui.inc"
 
 // ------------------------------------------------------------------ dispatch
 
 static void usage() {
   fprintf(stderr,
-    "gpuperf — perf-style sampling profiler for the GPU timeline\n\n"
-    "usage: gpuperf <command> [options]\n\n"
-    "  record      run a command under the GPU tracer\n"
+    "xpuperf — perf-style sampling profiler for CPU, GPU and NPU\n\n"
+    "usage: xpuperf <command> [options]\n\n"
+    "  record      run a command under the CPU/GPU/NPU tracer\n"
     "  report      perf-report-style flat + callchain view\n"
     "  tui         perf-report-style interactive terminal browser\n"
     "  script      perf-script-style per-sample dump\n"
@@ -324,7 +324,7 @@ static void usage() {
     "  coz         report online COZ experiment results\n"
     "  npu-import  turn record --npu's NPU data into NPU records\n\n"
     "record:\n"
-    "  -o DIR              output trace directory (default outputs/gperf.data)\n"
+    "  -o DIR              output trace directory (default outputs/xpuperf.data)\n"
     "  --mode sample|trace one switch for CPU, GPU and NPU at one period -c NS\n"
     "                      (default sample, 1000000); both sample the CPU\n"
     "                      with perf and keep every GPU kernel and NPU task.\n"
@@ -350,7 +350,7 @@ static void usage() {
     "                      instead (+18%% on resnet18)\n"
     "  -- <cmd> [args...]  the program to trace\n\n"
     "analysis (all commands):\n"
-    "  -i, --input DIR     trace directory (default outputs/gperf.data)\n"
+    "  -i, --input DIR     trace directory (default outputs/xpuperf.data)\n"
     "  -c, --period NS     ns of GPU time per sample (default 1000000)\n"
     "  --idle              include [GPU idle] pseudo-samples\n"
     "  --full-names        do not truncate long kernel names\n"
@@ -372,7 +372,7 @@ static int dispatch(int argc, char** argv) {
   if (argc < 2) { usage(); return 2; }
   Args a;
   a.cmd = argv[1];
-  if (a.cmd == "record") a.output = "outputs/gperf.data";
+  if (a.cmd == "record") a.output = "outputs/xpuperf.data";
   std::vector<std::string> cmdline;
   for (int i = 2; i < argc; i++) {
     std::string o = argv[i];
