@@ -59,7 +59,7 @@ struct Args {
   int port = 8123;
   bool topdown = false, noFold = false;
   std::string sort = "overhead";
-  std::string device = "auto", partition;  // export
+  std::string partition;  // export
   std::vector<std::string> rest;
 };
 
@@ -358,7 +358,7 @@ static void usage() {
     "  whatif      COZ-style virtual-speedup what-if analysis\n"
     "  coz         report online COZ experiment results\n"
     "  npu-import  turn record --npu's NPU data into NPU records\n"
-    "  export      the OnEdgeX KETI 2-2 `sample` object (gpu_raw | npu_raw, timeline) as JSON\n\n"
+    "  export      the OnEdgeX KETI 2-2 `raw_sample` list (CPU, GPU and NPU rows) as JSON\n\n"
     "record:\n"
     "  -o DIR              output trace directory (default outputs/xpuperf.data)\n"
     "  --mode sample|trace one switch for CPU, GPU and NPU at one period -c NS\n"
@@ -402,7 +402,7 @@ static void usage() {
     "  tui         --topdown  --no-fold  --sort overhead|name|launches\n"
     "  view        -p, --port PORT (default 8123)\n"
     "  grid        --all-threads  --check-nesting\n"
-    "  export      -c PERIOD (default record.json's)  --device auto|gpu|npu  --partition NAME  -o FILE\n"
+    "  export      -c PERIOD (default record.json's)  --partition NAME  -o FILE\n"
     "  requests    --kernels N  --sort time|gpu  --top N\n"
     "  whatif      --target SPEC  --speedup P  --speedups LIST  --top N\n");
 }
@@ -452,7 +452,6 @@ static int dispatch(int argc, char** argv) {
     else if (o == "--by-request") a.byRequest = true;
     else if (o == "--all-threads") a.allThreads = true;
     else if (o == "--check-nesting") a.checkNesting = true;
-    else if (o == "--device") a.device = next();
     else if (o == "--partition") a.partition = next();
     else if (o == "-h" || o == "--help") { usage(); return 0; }
     else a.rest.push_back(o);

@@ -1,14 +1,11 @@
-// export: one recording as the `sample` object of the OnEdgeX KETI 2-2 response
-// ("연세대 모델 정의 및 메트릭_v5", 샘플링 기반 성능 향상 예측 프로파일링 응답). Field names
+// export: one recording as the `raw_sample` list of the OnEdgeX KETI 2-2 response
+// ("연세대 모델 정의 및 메트릭_v6", 샘플링 기반 성능 향상 예측 프로파일링 응답). Field names
 // and units are the spec's. Included by xpuperf_cmds.inc after the grid code.
 //
-//   gpu_raw   one row per k*P grid instant per GPU activity covering it (b <= t < e)
-//   npu_raw   the NPU counter changes as recorded (<pid>.npu_counters.jsonl)
-//   timeline  one row per k*P instant per thing running then: CPU threads (perf),
-//             GPU activities, NPU tasks
-// Only the chosen device's raw list is present (--device auto|gpu|npu; auto = GPU if
-// the recording has GPU activity, else NPU), as the spec asks. Times are epoch ns on the
-// CUPTI clock; CPU samples are mapped onto it with the meta.json clock pairs.
+// One row per k*P grid instant per thing running then: every on-CPU thread (perf), every
+// GPU activity and every NPU task covering the instant (b <= t < e), told apart by `source`.
+// Times are epoch ns on the CUPTI clock; CPU samples are mapped onto it with the meta.json
+// clock pairs.
 
 static int64_t pidNumber(const std::string& pid) {  // "165033" / "npu165033" -> 165033
   size_t i = 0;
@@ -57,15 +54,6 @@ static int cmdExport(const Args& a) {
   if (period == 1000000 && readFile(indir + "/record.json", text) && gj::parse(text, rec))
     period = rec["period"].asInt(period);
 
-  bool haveGpu = false, haveNpu = false;
-  for (const Record& r : prof.records) (isNpu(r.d) ? haveNpu : haveGpu) = true;
-  std::string device = a.device;
-  if (device == "auto") device = haveGpu ? "gpu" : "npu";
-  if (device != "gpu" && device != "npu") {
-    fprintf(stderr, "xpuperf export: --device gpu|npu|auto\n");
-    return 2;
-  }
-
   FILE* out = a.output.empty() ? stdout : fopen(a.output.c_str(), "w");
   if (!out) { fprintf(stderr, "xpuperf export: cannot write %s\n", a.output.c_str()); return 1; }
 
@@ -100,50 +88,7 @@ static int cmdExport(const Args& a) {
     return hit;
   };
 
-  fprintf(out, "{");
-  // ------------------------------------------------------------- gpu_raw / npu_raw
-  if (device == "gpu") {
-    fprintf(out, "\"gpu_raw\":[");
-    bool first = true;
-    FrameCache cache;
-    for (int64_t k = k0; k <= k1; k++) {
-      int64_t t = k * period;
-      for (const Record* r : covering(t)) {
-        if (isNpu(r->d)) continue;
-        std::vector<std::string> chain = buildStack(prof, *r, true, true, &cache);
-        chain.back() = prof.names[(size_t)r->n];   // leaf without the "[GPU] " tag
-        fprintf(out, "%s\n{\"dev\":%ld,\"stream\":%ld,\"pid\":%ld,\"t\":%ld,\"kind\":\"%s\","
-                     "\"name\":\"%s\",\"callchain\":[",
-                first ? "" : ",", (long)r->d, (long)r->s, (long)pidNumber(r->pid), (long)t,
-                r->k == 0 ? "kernel" : "memcpy", jsonEscape(prof.names[(size_t)r->n]).c_str());
-        for (size_t i = 0; i < chain.size(); i++)   // leaf first
-          fprintf(out, "%s\"%s\"", i ? "," : "", jsonEscape(chain[chain.size() - 1 - i]).c_str());
-        fprintf(out, "]}");
-        first = false;
-      }
-    }
-    fprintf(out, "],");
-  } else {
-    fprintf(out, "\"npu_raw\":[");
-    bool first = true;
-    for (const std::string& path : glob_(indir, ".npu_counters.jsonl")) {
-      std::string base = basename_(path);
-      int64_t pid = pidNumber(base.substr(0, base.find('.')));
-      forEachJsonLine(path, [&](const gj::Value& v) {
-        fprintf(out, "%s\n{\"t0\":%ld,\"t\":%ld,\"chip\":%ld,\"pe\":[%ld,%ld],\"pid\":%ld,"
-                     "\"cyc\":%ld,\"task\":%ld,\"hz\":%ld}",
-                first ? "" : ",", (long)v["t0"].asInt(), (long)v["t"].asInt(),
-                (long)v["chip"].asInt(), (long)v["pe"].asInt(), (long)v["pe_end"].asInt(),
-                (long)pid, (long)v["cyc"].asInt(), (long)v["task"].asInt(),
-                (long)v["hz"].asInt(2000000000));
-        first = false;
-      });
-    }
-    fprintf(out, "],");
-  }
-
-  // ------------------------------------------------------------- timeline
-  fprintf(out, "\"timeline\":[");
+  fprintf(out, "{\"raw_sample\":[");
   bool first = true;
   std::map<int64_t, size_t> cur;
   for (int64_t tid : cpu.tidOrder) cur[tid] = 0;
