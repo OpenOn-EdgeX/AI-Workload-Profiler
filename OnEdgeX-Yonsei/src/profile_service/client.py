@@ -47,23 +47,13 @@ def main() -> int:
         for key in ("latency_p95", "ttft_p95", "tpot_p95"):
             row.setdefault(key, None)
     if sample:
-        rows = out.get("sample") or {}
-        for key in ("gpu_raw", "npu_raw"):   # 고르지 않은 장치의 목록은 빼서 명세대로 하나만
-            if not rows.get(key):
-                rows.pop(key, None)
-        int_fields = {"gpu_raw": ("dev", "stream", "pid", "t"),
-                      "npu_raw": ("t0", "t", "chip", "pid", "cyc", "task", "hz"),
-                      "timeline": ("t_ns", "pid", "tid", "stream", "bytes")}
-        for key, fields in int_fields.items():
-            for row in rows.get(key, []):
-                for field in fields:
-                    if row.get(field) is not None:
-                        row[field] = int(row[field])
-                if key == "npu_raw":
-                    row["pe"] = [int(v) for v in row.get("pe", [])]
-                if key == "timeline":
-                    for field in ("tid", "stream", "bytes", "py_stack"):
-                        row.setdefault(field, None)
+        for row in out.get("raw_sample", []):
+            for field in ("t_ns", "pid", "tid", "stream", "bytes"):
+                if row.get(field) is not None:
+                    row[field] = int(row[field])
+            for field in ("tid", "stream", "bytes", "py_stack"):
+                row.setdefault(field, None)
+        out.setdefault("plans", [])
     text = json.dumps(out, ensure_ascii=False, indent=2)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:

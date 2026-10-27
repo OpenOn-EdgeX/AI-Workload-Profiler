@@ -11,7 +11,7 @@ partition_predictions 는 SliceWise(성균관대) A100 MIG 실측 카탈로그�
 
 Sample: 2-1 요청 -> 2-2 응답. 샘플링은 xpu_perf 다: 워크로드 파드를
 XPUPERF_OUT=<--sample-root>/<workload_id> 로 xpuperf 아래에서 돌린 기록을 `xpuperf export`
-로 명세의 sample (gpu_raw | npu_raw, timeline) 로 바꿔 돌려준다. 기록이 없으면 NOT_FOUND.
+로 명세 v6 의 raw_sample (CPU · GPU · NPU 행 한 목록) 로 바꿔 돌려준다. 기록이 없으면 NOT_FOUND.
 plans (민감도 & 성능 향상 예측)는 아직 빈 배열.
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STORE = ROOT / "outputs" / "profile_store" / "profiles.jsonl"
 DEFAULT_SAMPLE_ROOT = ROOT / "outputs" / "samples"
 DEFAULT_XPUPERF = Path.home() / "Edge" / "xpu_perf" / "bin" / "xpuperf"
-# 2-2 응답은 timeline 행이 수만 개라 gRPC 기본 4 MB 를 넘는다
+# 2-2 응답은 raw_sample 행이 수만 개라 gRPC 기본 4 MB 를 넘는다
 MAX_MESSAGE_BYTES = 512 * 1024 * 1024
 
 
@@ -103,10 +103,10 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
             if proc.returncode != 0:
                 tail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
                 context.abort(grpc.StatusCode.INTERNAL, f"xpuperf export 실패: {tail[0]}")
-            sample = json.load(open(out.name))
+            exported = json.load(open(out.name))
         response = pb.SampleResponse(request_id=request.request_id, model_id=request.model_id,
                                      model_type=request.model_type)
-        json_format.ParseDict(sample, response.sample)
+        json_format.ParseDict({"raw_sample": exported["raw_sample"]}, response)
         return response
 
 

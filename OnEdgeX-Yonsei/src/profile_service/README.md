@@ -1,7 +1,7 @@
 # profile_service
 
 KETI ↔ 연세대 프로파일링 gRPC 서버.
-명세: `연세대 모델 정의 및 메트릭_v5.docx` 1-1 / 1-2 (연산량, `Profile`), 2-1 / 2-2 (샘플링, `Sample`).
+명세: `연세대 모델 정의 및 메트릭_v6.docx` 1-1 / 1-2 (연산량, `Profile`), 2-1 / 2-2 (샘플링, `Sample`).
 Kueue 대기열이나 실행 중인 워크로드의 Pod 가 요청하면, 그래프 분석으로
 메모리 · 연산량(`resource_profile`)을 돌려준다.
 
@@ -55,15 +55,15 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_sampl
 
 샘플링은 xpu_perf (`~/Edge/xpu_perf`) 가 한다. 워크로드 파드를 xpuperf 아래에서
 `XPUPERF_OUT=<--sample-root>/<workload_id>` 로 돌려 두면, `Sample` 이 그 기록을
-`xpuperf export` 로 명세의 `sample` 로 바꿔 돌려준다 (`--sample-root` 기본 `outputs/samples`,
+`xpuperf export` 로 명세의 `raw_sample` 로 바꿔 돌려준다 (`--sample-root` 기본 `outputs/samples`,
 `--xpuperf` 기본 `~/Edge/xpu_perf/bin/xpuperf`).
 
 - 요청 2-1: `request_id`, `model_id`, `model_type`, `workload` (1-1 과 같은 워크로드 정보).
-- 응답 2-2: `request_id`, `model_id`, `model_type`, `sample` {`gpu_raw` 또는 `npu_raw`, `timeline`}, `plans`.
-  GPU 활동이 있는 기록이면 `gpu_raw`, 아니면 `npu_raw` (명세: 선택한 장치 하나만).
-  행 필드는 명세 표 그대로 (xpu_perf README "OnEdgeX sampling response").
+- 응답 2-2: `request_id`, `model_id`, `model_type`, `raw_sample`, `plans`.
+  `raw_sample` 은 k×P 격자 시각마다 그때 돌던 CPU 스레드 · GPU 작업 · NPU task 마다 1행
+  (`t_ns`, `source`, `device`, `partition`, `pid`, `tid`, `stream`, `kind`, `name`, `bytes`, `py_stack`).
 - `plans` (민감도 & 성능 향상 예측)는 아직 빈 배열.
-- 기록이 없으면 gRPC `NOT_FOUND`. 응답이 커서 (timeline 수만 행) 메시지 한도를 512 MB 로 올렸다.
+- 기록이 없으면 gRPC `NOT_FOUND`. 응답이 커서 (raw_sample 수만 행) 메시지 한도를 512 MB 로 올렸다.
 
 ## partition_predictions (성균관대 통합)
 
