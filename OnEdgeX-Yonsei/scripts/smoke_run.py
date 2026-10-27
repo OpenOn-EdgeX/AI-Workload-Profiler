@@ -4,7 +4,9 @@
 측정이 아니라 "한 번 돌아가고 출력이 말이 되는가"만 본다:
   CV  : 1x3x224x224 bf16 forward (pretrained). CPU fp32 참조와 출력 cosine 비교.
   LLM : 채팅 프롬프트 1개로 16 토큰 greedy 생성. 생성 텍스트를 그대로 보여준다.
-        GPU = HF transformers, NPU = furiosa_llm.LLM(HF id, fxb=...) (Python API, serve 아님).
+        GPU = HF transformers, NPU = furiosa_llm.LLM(<아티팩트>/source, fxb=...) (Python API, serve 아님).
+        FXB 가 없는 model_set.NPU_SPLIT 모델은 prefill 전용이라 NPU 스모크에서 빠진다
+        (measure.py 가 CPU 대비 top1 · logits 오차를 기록).
 
 각 (모델, 디바이스)는 자식 프로세스 하나에서 돈다. NPU 네이티브 런타임이 종료 시
 죽거나 set_fusion 이 프로세스당 1회라서, 한 모델의 실패가 나머지를 막지 않게 하려는 것.
@@ -34,7 +36,7 @@ RESULTS_PATH = OUT_DIR / "smoke.json"
 MARK = "@@SMOKE "
 
 sys.path.insert(0, str(ROOT / "src" / "profiler"))
-from model_set import CV_MODELS, LLM_MODELS, NPU_UNSUPPORTED, npu_llm_load  # noqa: E402  README 모델 세트
+from model_set import CV_MODELS, LLM_MODELS, NPU_SPLIT, NPU_UNSUPPORTED, npu_llm_load  # noqa: E402  README 모델 세트
 CV_MODELS = list(CV_MODELS)
 
 QUESTION = "What is the capital of France?"
@@ -190,7 +192,7 @@ def main() -> int:
             for n in (CV_MODELS if k == "cv" else LLM_MODELS)
             if not want or n in want
             for d in devices
-            if not (k == "llm" and d == "npu" and n in NPU_UNSUPPORTED)]
+            if not (k == "llm" and d == "npu" and (n in NPU_UNSUPPORTED or n in NPU_SPLIT))]
     unknown = (want or set()) - set(CV_MODELS) - set(LLM_MODELS)
     if unknown:
         p.error(f"모르는 모델: {sorted(unknown)}. 가능: {CV_MODELS + list(LLM_MODELS)}")
