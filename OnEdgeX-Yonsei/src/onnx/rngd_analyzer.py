@@ -84,12 +84,25 @@ MEMORY_BOUND_OPS: Set[str] = {
 
 COMPUTE_BOUND_OPS: Set[str] = {"Conv", "ConvTranspose", "MatMul", "Gemm", "Einsum"}
 
-# CV eager-path (furiosa.torch) time-model constants -- see the model_type=="cv"
-# block in analyze_for_rngd for derivation and accuracy caveats.
-CV_EAGER_DMA_GBPS = 36.0        # effective DMA stream bandwidth (weights+acts)
-CV_EAGER_ACT_REDIST = 0.25      # activation bytes weight, scaled by fused PE count
-CV_EAGER_TASKS_PER_NODE = 4.5   # scheduled NPU tasks per graph node (trace-stable)
-CV_EAGER_TASK_US = 0.9          # per-task issue/sync overhead in microseconds
+# CV compiled-path (furiosa.torch CompileModule, SDK 2026.4) time model. The whole graph runs as
+# one NPU task; per compute op it pays a fixed cost plus max(weight load, compute), and
+# elementwise ops are fused away. Weight loading, not FLOPs, bounds most convs: a kxk conv's
+# weights arrive at ~23 GB/s, a 1x1 conv's ~173 GB/s (an isolated 512->512 3x3 conv takes 368 us
+# for 4.6 MB vs 25 us for a 72 KB one at the same FLOPs).
+# Calibrated (2026-10-27, npu0, fusion=4) on prefix runs -- the model compiled up to block k,
+# 49 prefixes of resnet50 / vit_b_16 / mobilenet_v2; the 1x1 weight rate is the isolated-op
+# measurement (in-model is not slower). Held-out whole models: resnet101 -17%,
+# mobilenet_v3_large +12%, regnet_y_800mf -21%, efficientnet_b7 +41% (its depthwise layers
+# hide more weight loading than this per-op max allows).
+CV_COMPILED_T0_US = 16.9          # per forward (one task)
+CV_COMPILED_OP_US = 4.59          # per Conv / Gemm / MatMul
+CV_COMPILED_CLASSES = {           # op class -> (weight GB/s, compute TFLOPS)
+    "convk": (23.2, 9.87),
+    "conv1x1": (173.0, 549.0),
+    "dw": (2.7, 1.05),
+    "linear": (98.4, 19.5),
+    "matmul": (40.0, 45.5),        # activation x activation (attention); no weights
+}
 
 # LLM serving-path (furiosa-llm) memory model, from the runtime's own load-plan
 # log across 5 artifacts (qwen2.5-0.5b/1.5b/3b, qwen3-0.6b, llama-3.2-3b):
@@ -506,6 +519,33 @@ def _tile_padded_flops(
     return None
 
 
+def _cv_compiled_time_s(model: onnx.ModelProto, tensor_shapes: Dict[str, Any],
+                        initializer_names: Set[str], elem_bytes: int,
+                        batch_size: int, seq_len: int) -> float:
+    """CV forward time on the 2026.4 compiled path (CV_COMPILED_* constants)."""
+    dims = {i.name: list(i.dims) for i in model.graph.initializer}
+    total_us, ops = CV_COMPILED_T0_US, 0
+    for node in model.graph.node:
+        if node.op_type not in ("Conv", "Gemm", "MatMul") or len(node.input) < 2:
+            continue
+        w_dims = dims.get(node.input[1])
+        if node.op_type == "Conv" and w_dims and len(w_dims) == 4:
+            groups = next((a.i for a in node.attribute if a.name == "group"), 1)
+            cls = "dw" if (groups > 1 and w_dims[1] == 1) else \
+                ("conv1x1" if w_dims[2] == 1 and w_dims[3] == 1 else "convk")
+        elif w_dims:
+            cls = "linear"
+        else:
+            cls = "matmul"
+        weight_b = (math.prod(w_dims) * elem_bytes) if w_dims else 0
+        flops, _ = calculate_node_flops(node, tensor_shapes, batch_size=batch_size, seq_len=seq_len,
+                                        initializer_names=initializer_names, model_type="cv")
+        bw_gbps, tflops = CV_COMPILED_CLASSES[cls]
+        total_us += CV_COMPILED_OP_US + max(weight_b / (bw_gbps * 1e3), flops / (tflops * 1e6))
+        ops += 1
+    return total_us * 1e-6
+
+
 def analyze_for_rngd(
     model_path: str,
     model_type: str = "cv",
@@ -669,22 +709,9 @@ def analyze_for_rngd(
 
     estimated_time = sum(n.time_s for n in nodes)
 
-    # CV eager-path (furiosa.torch) execution model, calibrated against PE-cycle
-    # measurements + SDK profiler traces of 5 torchvision models (2026-07-22).
-    # Traces show the compute roofline is nearly irrelevant there: the wall time
-    # is bounded by DMA streaming (weights + activations; fused-PE runs also pay
-    # large serialized activation-redistribution transfers -- the resnet head's
-    # 112x112 layer alone costs a fixed ~1.2ms at fusion=4) and by per-task issue
-    # overhead (~4.5 scheduled tasks per graph node, ~0.9us each). Constants are
-    # a fit over 5 models; expect roughly +-40-60% on unseen architectures --
-    # far better than the pure roofline (which is 6-18x optimistic here), but a
-    # proper 5-10% CV time model needs a larger model set or a per-artifact
-    # trace calibration.
-    if model_type == "cv":
-        stream_s = (weight_bytes + activation_bytes * CV_EAGER_ACT_REDIST * max(1, pe_count)) \
-            / (CV_EAGER_DMA_GBPS * 1e9)
-        task_s = npu_nodes * CV_EAGER_TASKS_PER_NODE * CV_EAGER_TASK_US * 1e-6
-        estimated_time = max(estimated_time, stream_s, task_s)
+    if model_type == "cv":   # replaces the roofline sum: see CV_COMPILED_* above
+        estimated_time = _cv_compiled_time_s(model, tensor_shapes, initializer_names, elem_bytes,
+                                             batch_size, seq_len)
     total_bytes = weight_bytes + activation_bytes
     overall_intensity = (total_flops / total_bytes) if total_bytes else 0.0
 

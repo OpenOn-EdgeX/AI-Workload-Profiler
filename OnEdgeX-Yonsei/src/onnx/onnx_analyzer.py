@@ -29,11 +29,21 @@ DEFAULT_DTYPE_SIZE =4
 # (small K) and narrow layers (small C_out, e.g. squeezenet's 16/32/48-channel
 # squeeze/expand convs) run far more MMA work than the ideal formula counts.
 # CONV_TENSOR_CORE_OVERHEAD is the residual multiplier after K/M-padding, fit so the
-# 5 reference models land within +-10% of their ncu-measured FLOPs (see
-# outputs/measurements/results.json).
+# 7 README CV models land within +-9% of their ncu-measured FLOPs (see
+# outputs/measurements/results.json). Depthwise convs are not on this path (CUDA cores).
 CONV_TENSOR_CORE_K_TILE =64
 CONV_TENSOR_CORE_M_TILE =16
-CONV_TENSOR_CORE_OVERHEAD =1.265
+CONV_TENSOR_CORE_OVERHEAD =1.21
+
+# Tensor-core GEMM tiles pad the output dims (M rows, N cols) of a MatMul. ViT's 197 tokens run
+# as 256 rows/cols (ncu: vit_b_16 49.1 GFLOPs vs 35.3 unpadded, 46.1 with 64-padding). Applied to
+# CV graphs only: LLM shapes at the calibrated lengths are already tile multiples, and small-M
+# LLM GEMMs (decode) run as GEMV kernels without the padding.
+MATMUL_TILE =64
+
+
+def _matmul_tile_pad (x :int )->int :
+    return math .ceil (x /MATMUL_TILE )*MATMUL_TILE
 
 # GPU peak-memory execution model, calibrated against torch.cuda.max_memory_allocated
 # (bf16, one forward, L40S). CV: cuDNN runs bf16 convs in NHWC, so every conv layer
@@ -1248,6 +1258,8 @@ gpu_execution_model :bool =False )->Tuple [int ,bool ]:
                     # logits for every position -- model the full-sequence projection.
                     if gpu_execution_model and model_type =="llm"and N >=32000 and M <batch_size *seq_len :
                         M =batch_size *seq_len
+                    if gpu_execution_model and model_type =="cv":
+                        M ,N =_matmul_tile_pad (M ),_matmul_tile_pad (N )
                     return 2 *M *K *N ,True
 
                 batch_dims =1
@@ -1257,9 +1269,11 @@ gpu_execution_model :bool =False )->Tuple [int ,bool ]:
                 M =input0_shape [-2 ]
                 K =input0_shape [-1 ]
                 N =input1_shape [-1 ]
+                if gpu_execution_model and model_type =="cv":
+                    M ,N =_matmul_tile_pad (M ),_matmul_tile_pad (N )
                 flops =2 *batch_dims *M *K *N
 
-        elif op_type =='Gemm'and len (node .input )>=2 :
+        elif op_type =='Gemm' and len (node .input )>=2 :
             input0_shape =tensor_shapes .get (node .input [0 ])
             input1_shape =tensor_shapes .get (node .input [1 ])
 
@@ -1335,7 +1349,12 @@ gpu_execution_model :bool =False )->Tuple [int ,bool ]:
                     W_out =math .floor ((W_in +pad_w -dilation_w *(kernel_w -1 )-1 )/stride_w )+1
 
 
-                if gpu_execution_model :
+                if gpu_execution_model and C_in ==1 and input_shape [1 ]>1 :
+                    # depthwise: cuDNN/ATen run it on CUDA cores (fp32 FFMA), not as an
+                    # implicit GEMM, so there is no K/M tile padding (ncu: mobilenet_v2's
+                    # depthwise kernels are all FFMA, zero tensor-core ops)
+                    flops =2 *batch *C_out *kernel_h *kernel_w *H_out *W_out 
+                elif gpu_execution_model :
                     k_padded =math .ceil (C_in *kernel_h *kernel_w /CONV_TENSOR_CORE_K_TILE )*CONV_TENSOR_CORE_K_TILE
                     m_padded =math .ceil (C_out /CONV_TENSOR_CORE_M_TILE )*CONV_TENSOR_CORE_M_TILE
                     flops =int (2 *batch *m_padded *k_padded *H_out *W_out *CONV_TENSOR_CORE_OVERHEAD )
@@ -2498,6 +2517,49 @@ gpu_execution_model :bool =False ,
     'activation_details':activation_result ,
     }
 
+def _tied_lm_head_initializer (model :onnx .ModelProto ,onnx_path :str )->Optional [str ]:
+    """Name of the lm_head initializer that is a transposed copy of the embedding, else None.
+
+    HF exports of tie_word_embeddings models write lm_head as its own [hidden, vocab] initializer,
+    but the runtime holds one tensor for both. Shapes alone cannot tell (TinyLlama is untied with
+    the same shapes), so a few elements are compared: embed[i, 0] == lm_head[0, i].
+    """
+    inits ={i .name :i for i in model .graph .initializer }
+    embed =next ((i for i in inits .values ()if 'embed'in i .name .lower ()and len (i .dims )==2 ),None )
+    if embed is None or not onnx_path :
+        return None 
+    vocab ,hidden =embed .dims 
+    base =Path (onnx_path ).parent 
+
+    def location (init ):
+        info ={e .key :e .value for e in init .external_data }
+        return (base /info ["location"],int (info .get ("offset",0 )))if "location"in info else None 
+
+    elem ={onnx .TensorProto .FLOAT :("<f",4 ),onnx .TensorProto .FLOAT16 :("<e",2 )}.get (embed .data_type )
+    emb_loc =location (embed )
+    if elem is None or emb_loc is None :
+        return None 
+    fmt ,size =elem 
+
+    def read (path ,offset ,stride ,count ):
+        with open (path ,"rb")as f :
+            vals =[]
+            for k in range (count ):
+                f .seek (offset +k *stride *size )
+                vals .append (struct .unpack (fmt ,f .read (size ))[0 ])
+            return vals 
+
+    probe =min (16 ,vocab )
+    emb_col =read (emb_loc [0 ],emb_loc [1 ],hidden ,probe )
+    for init in inits .values ():
+        if init is embed or list (init .dims )!=[hidden ,vocab ]or init .data_type !=embed .data_type :
+            continue 
+        loc =location (init )
+        if loc is not None and read (loc [0 ],loc [1 ],1 ,probe )==emb_col :
+            return init .name 
+    return None 
+
+
 def analyze_llm_model (
 model :onnx .ModelProto ,
 onnx_path :str ="",
@@ -2516,8 +2578,11 @@ gpu_execution_model :bool =False ,
             hidden_dim =shape [1 ]
             break 
 
+    tied =_tied_lm_head_initializer (model ,onnx_path )# same tensor as the embedding at runtime
     total_weight_memory =0 
     for initializer in model .graph .initializer :
+        if initializer .name ==tied :
+            continue 
         shape =list (initializer .dims )
         dtype_str =onnx .TensorProto .DataType .Name (initializer .data_type )
         total_weight_memory +=get_tensor_size (

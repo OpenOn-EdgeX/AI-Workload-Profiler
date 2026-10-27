@@ -87,7 +87,7 @@ def _estimate_gpu(kinds: tuple = ("cv", "llm")) -> list:
         model = onnx.load(str(path), load_external_data=False)  # 모양 · dtype 만 씀
         flops, _ = calculate_total_flops(model, batch_size=1, seq_len=LLM_SEQ,
                                          model_type="llm", gpu_execution_model=True)
-        mr = analyze_llm_model(model, batch_size=1, seq_len=LLM_SEQ,
+        mr = analyze_llm_model(model, onnx_path=str(path), batch_size=1, seq_len=LLM_SEQ,
                                bytes_per_elem=2, float_dtype_size_override=2,
                                gpu_execution_model=True)
         rows.append({"model": name, "kind": "llm", "device": "gpu",

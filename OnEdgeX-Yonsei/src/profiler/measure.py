@@ -284,12 +284,17 @@ def measure_cv_npu(name: str, fusion: int, bench: Any, device_index: int = 0,
         + sum(t.numel() * t.element_size() for t in outs if hasattr(t, "numel"))
     device_payload_mb = payload_b / MB
 
+    def _sync(r):   # runs are queued on the stream (up to 32 in flight); copying out waits for them
+        (r[0] if isinstance(r, (list, tuple)) else r).to("cpu")
+
     for _ in range(max(0, warmup - 1)):
-        runnable(*call)
+        r = runnable(*call)
+    _sync(r if warmup > 1 else result)
     freq_hz = smi.list_devices()[device_index].core_frequency()[0] * 1e6   # PE 주파수 MHz
     before = _pe_exec_cycles(smi, device_index)
     for _ in range(repeat):
-        runnable(*call)
+        r = runnable(*call)
+    _sync(r)   # without this the last runs are still in flight and their cycles are missed
     after = _pe_exec_cycles(smi, device_index)
 
     deltas = [a - b for a, b in zip(after, before)]
@@ -557,14 +562,19 @@ ONNX_DIR = ROOT / "src" / "onnx"
 ESTIMATE_PATH = ROOT / "src" / "profiler" / "estimate.py"
 NPU_PEAK_TFLOPS_PER_PE = 32.0    # 256 TFLOPS bf16 / 8 PE (datasheet)
 NPU_PE_COUNT = 8
+# Two clocks: the tensor units run at tcp_frequency 1000 MHz (the 32 TFLOPS/PE peak and the
+# roofline cycles are on this clock), the PE cycle counter ticks at core_frequency 2000 MHz
+# (measured: task_execution_cycle / (utilization x wall) = 2.000 GHz). FLOP/cycle uses TCP cycles.
+NPU_TCP_GHZ = 1.0
+NPU_COUNTER_GHZ = 2.0
 LLM_SEQ = 128                    # prefill length for the roofline reference
 
 
 def _roofline_npu_fpc(rngd: Any, flops_g: float, kind: str, name: str,
                       subdir: Optional[str], fusion: int) -> Optional[float]:
-    """'아닐때(not full)' 예측 FLOP/cycle: rngd_analyzer roofline이 예측한 사이클로
-    나눈 값. roofline_time(효율 반영) -> 예측 cycle(@1.0GHz) -> 재구성 FLOPs / 예측 cycle.
-    peak(full)과 달리 효율/DMA를 반영한 현실적 예측. CV=1 forward, LLM=prefill."""
+    """'아닐때(not full)' 예측 FLOP/cycle = 재구성 FLOPs / rngd_analyzer 예측 시간(@1.0GHz TCP cycle).
+    CV = 2026.4 컴파일 경로 시간 모델(연산마다 고정 비용 + max(가중치 로드, 계산), 1 forward),
+    LLM = roofline (prefill)."""
     if kind == "cv":
         onnx = ROOT / "outputs" / "gpu_artifacts" / "cv" / name / "model_224x224.onnx"
         if onnx.exists():
@@ -575,7 +585,7 @@ def _roofline_npu_fpc(rngd: Any, flops_g: float, kind: str, name: str,
     else:
         onnx = ROOT / "outputs" / "gpu_artifacts" / "llm" / (subdir or name) / "model.onnx"
         if onnx.exists():
-            t_ms = rngd.analyze_for_rngd(str(onnx), model_type="llm", seq_len=LLM_SEQ,
+            t_ms = rngd.analyze_for_rngd(str(onnx), model_type="llm", seq_len=LLM_SEQ, pe_count=fusion,
                                          dtype="bf16").estimated_time_s * 1e3
         else:
             return None
@@ -621,6 +631,7 @@ def _load_measured() -> dict:
                 "time_ms": n.get("prefill_time_ms") or n.get("npu_time_ms"),
                 "cycles": n.get("prefill_cycles") or n.get("npu_cycles"),  # MEASURED raw PE cycles
                 "busy_pe": n.get("busy_pe"),  # actually-active PEs (for peak normalisation)
+                "fusion": n.get("fusion"),    # PEs per logical device (CV, split LLM)
             }
     return out
 
@@ -653,18 +664,21 @@ def run_report(devices: list) -> int:
         # NPU FLOPs, 단위 FLOP/cycle. 예측 두 개 + 실측 + 오차:
         #   full(peak)  = util 100% 이상치 = 32,000 FLOP/cycle/PE x busy_pe (32 TFLOPS/PE ÷ 1.0GHz)
         #   아닐때(rf)  = roofline 예측(효율/DMA 반영) = 재구성 FLOPs / roofline 예측 cycle
-        #   실측        = 재구성 FLOPs / 실측 cycle (raw cycle 없으면 time×1.0GHz nominal)
+        #   실측        = 재구성 FLOPs / 실측 TCP cycle (= 실측 시간 x 1.0GHz; PE 카운터는 2GHz)
         #   오차        = 실측/아닐때(rf) - 1  (현실적 예측 대비 얼마나 맞나)
         r["full_fpc"] = r["rf_fpc"] = r["achieved_fpc"] = r["fpc_err"] = r["cycles"] = None
         if r["device"] == "npu" and r.get("flops_g"):
-            cyc = m.get("cycles") or ((m["time_ms"] * 1e6) if m.get("time_ms") else None)
+            cyc = (m["time_ms"] * 1e6 * NPU_TCP_GHZ) if m.get("time_ms") else \
+                (m["cycles"] * NPU_TCP_GHZ / NPU_COUNTER_GHZ if m.get("cycles") else None)
             if cyc:
                 r["cycles"] = cyc
                 r["achieved_fpc"] = r["flops_g"] * 1e9 / cyc
             r["full_fpc"] = NPU_PEAK_TFLOPS_PER_PE * 1e3 * (m.get("busy_pe") or NPU_PE_COUNT)
+            # PEs the run used: CV / split LLM = fusion, FXB LLM = all 8
+            pe = CV_MODELS[r["model"]] if r["model"] in CV_MODELS else (m.get("fusion") or NPU_PE_COUNT)
             r["rf_fpc"] = _roofline_npu_fpc(rngd, r["flops_g"], r["kind"], r["model"],
                                             model_set.gpu_onnx_dir(r["model"]) if r["model"] in LLM_MODELS else None,
-                                            CV_MODELS.get(r["model"], CV_FUSION))
+                                            pe)
             if r["achieved_fpc"] and r["rf_fpc"]:
                 r["fpc_err"] = 100 * (r["achieved_fpc"] / r["rf_fpc"] - 1)
 
@@ -698,8 +712,8 @@ def run_report(devices: list) -> int:
     print("\n오차 = 실측/예측 - 1. 빈 칸 = 미측정. (GPU 오차 = 실측/내기법 - 1)")
     print("NPU FLOP/cycle: FLOPs는 실측 불가(카운터 없음). 재구성 FLOPs(그래프 정확값)를")
     print("  full(peak) = 32,000 FLOP/cycle/PE x busy_pe (util 100% 이상치)")
-    print("  아닐때(rf) = roofline 예측 cycle 기준 (효율/DMA 반영, 현실적 예측)")
-    print("  실측       = 재구성 FLOPs / 실측 cycle (PE counter; raw 없으면 time×1.0GHz)")
+    print("  아닐때(rf) = 예측 시간 기준 (CV: 2026.4 컴파일 경로 모델 = 가중치 로드/계산, LLM: roofline)")
+    print("  실측       = 재구성 FLOPs / 실측 TCP cycle (실측 시간 x 1.0GHz; PE 카운터는 2GHz 라 그대로 나누지 않음)")
     print("  로 낸다. 실측이 full엔 한참 못 미치고 rf 근처면 정상 -- cycle에 데이터 이동 포함이라")
     print("  순수 compute율 아님. FLOPs 실측이 아니라 실측 실행의 연산율(문서상 bf16 최악 1/32).")
     return 0

@@ -517,14 +517,14 @@
     "device": "npu",
     "ok": true,
     "metric": {
-      "npu_time_ms": 2.5430792849999997,
-      "npu_cycles": 5086158.57,
+      "npu_time_ms": 2.2820811899999995,
+      "npu_cycles": 4564162.38,
       "device_payload_mb": 126.5413818359375,
       "busy_pe": 4,
       "fusion": 4,
       "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
     },
-    "ts": "2026-10-06 09:55:57"
+    "ts": "2026-10-27 11:10:35"
   },
   "vit_b_16|npu0": {
     "model": "vit_b_16",
@@ -532,14 +532,14 @@
     "device": "npu",
     "ok": true,
     "metric": {
-      "npu_time_ms": 1.5915408049999997,
-      "npu_cycles": 3183081.61,
+      "npu_time_ms": 1.6128002750000001,
+      "npu_cycles": 3225600.55,
       "device_payload_mb": 165.40371704101562,
       "busy_pe": 4,
       "fusion": 4,
       "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
     },
-    "ts": "2026-10-06 09:56:03"
+    "ts": "2026-10-27 11:10:41"
   },
   "mobilenet_v3_large|npu0": {
     "model": "mobilenet_v3_large",
@@ -547,14 +547,14 @@
     "device": "npu",
     "ok": true,
     "metric": {
-      "npu_time_ms": 0.55836138,
-      "npu_cycles": 1116722.76,
+      "npu_time_ms": 0.42855458,
+      "npu_cycles": 857109.16,
       "device_payload_mb": 10.723800659179688,
       "busy_pe": 4,
       "fusion": 4,
       "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
     },
-    "ts": "2026-10-06 09:56:06"
+    "ts": "2026-10-27 11:10:44"
   },
   "qwen3-1.7b|npu0": {
     "model": "qwen3-1.7b",
@@ -1166,14 +1166,14 @@
     "ok": true,
     "metric": {
       "weight_mb": 942.292724609375,
-      "peak_mem_mb": 999.19921875,
-      "activation_mb": 56.906494140625,
-      "flops_g": 126.489650176,
+      "peak_mem_mb": 999.01171875,
+      "activation_mb": 56.718994140625,
+      "flops_g": 126.48964224,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:35"
+    "ts": "2026-10-27 08:37:46"
   },
   "qwen3-0.6b|gpu": {
     "model": "qwen3-0.6b",
@@ -1181,15 +1181,15 @@
     "device": "gpu",
     "ok": true,
     "metric": {
-      "weight_mb": 1433.625,
-      "peak_mem_mb": 1494.109375,
+      "weight_mb": 1136.875,
+      "peak_mem_mb": 1197.359375,
       "activation_mb": 60.484375,
-      "flops_g": 152.64207168,
+      "flops_g": 152.642055552,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:37"
+    "ts": "2026-10-27 08:37:47"
   },
   "llama-3.2-3b|gpu": {
     "model": "llama-3.2-3b",
@@ -1200,12 +1200,12 @@
       "weight_mb": 6127.833984375,
       "peak_mem_mb": 6184.2109375,
       "activation_mb": 56.376953125,
-      "flops_g": 822.537193728,
+      "flops_g": 822.537177472,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:41"
+    "ts": "2026-10-27 08:37:54"
   },
   "qwen3-1.7b|gpu": {
     "model": "qwen3-1.7b",
@@ -1213,15 +1213,15 @@
     "device": "gpu",
     "ok": true,
     "metric": {
-      "weight_mb": 3875.236328125,
-      "peak_mem_mb": 3936.470703125,
-      "activation_mb": 61.234375,
-      "flops_g": 440.53142336,
+      "weight_mb": 3281.736328125,
+      "peak_mem_mb": 3343.876953125,
+      "activation_mb": 62.140625,
+      "flops_g": 440.531407232,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:44"
+    "ts": "2026-10-27 08:37:49"
   },
   "tinyllama-1.1b-chat|gpu": {
     "model": "tinyllama-1.1b-chat",
@@ -1230,14 +1230,14 @@
     "ok": true,
     "metric": {
       "weight_mb": 2098.17578125,
-      "peak_mem_mb": 2118.365234375,
-      "activation_mb": 20.189453125,
-      "flops_g": 264.870354688,
+      "peak_mem_mb": 2118.552734375,
+      "activation_mb": 20.376953125,
+      "flops_g": 264.870346624,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:46"
+    "ts": "2026-10-27 08:37:51"
   },
   "llama-3.2-1b|gpu": {
     "model": "llama-3.2-1b",
@@ -1246,14 +1246,14 @@
     "ok": true,
     "metric": {
       "weight_mb": 2357.12890625,
-      "peak_mem_mb": 2402.068359375,
-      "activation_mb": 44.939453125,
-      "flops_g": 316.400826624,
+      "peak_mem_mb": 2402.755859375,
+      "activation_mb": 45.626953125,
+      "flops_g": 316.40081856,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:47"
+    "ts": "2026-10-27 08:37:52"
   },
   "exaone-4.0-1.2b|gpu": {
     "model": "exaone-4.0-1.2b",
@@ -1264,12 +1264,12 @@
       "weight_mb": 2440.24560546875,
       "peak_mem_mb": 2482.39453125,
       "activation_mb": 42.14892578125,
-      "flops_g": 327.578340736,
+      "flops_g": 327.5783328,
       "dtype": "bf16",
       "seq_len": 128,
       "note": "single forward (prefill), not full generation"
     },
-    "ts": "2026-10-27 02:55:50"
+    "ts": "2026-10-27 08:37:56"
   },
   "exaone-4.0-1.2b|npu": {
     "model": "exaone-4.0-1.2b",
@@ -1505,5 +1505,65 @@
       "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
     },
     "ts": "2026-10-27 08:25:47"
+  },
+  "resnet50|npu0": {
+    "model": "resnet50",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 1.80813927,
+      "npu_cycles": 3616278.54,
+      "device_payload_mb": 48.984527587890625,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 11:10:20"
+  },
+  "resnet101|npu0": {
+    "model": "resnet101",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 3.31694924,
+      "npu_cycles": 6633898.48,
+      "device_payload_mb": 85.15933227539062,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 11:10:24"
+  },
+  "mobilenet_v2|npu0": {
+    "model": "mobilenet_v2",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 0.32909686,
+      "npu_cycles": 658193.72,
+      "device_payload_mb": 6.941497802734375,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 11:10:46"
+  },
+  "regnet_y_800mf|npu0": {
+    "model": "regnet_y_800mf",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 0.6442466950000001,
+      "npu_cycles": 1288493.39,
+      "device_payload_mb": 12.529037475585938,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 11:10:48"
   }
 }
