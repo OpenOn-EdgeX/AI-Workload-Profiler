@@ -783,14 +783,16 @@ def cmd_record(args):
     # decides how often the expensive host side runs: the callchain unwind and
     # the SDK's per-op trace. The CPU is sampled by perf in both, there being no
     # cheap way to trace every function it runs.
-    mode = getattr(args, "mode", None)
-    if mode:
-        if args.period <= 0:
-            sys.exit("gpuperf record: -c must be a positive number of ns")
+    mode = getattr(args, "mode", None) or "sample"   # sample is the default
+    if args.period <= 0:
+        sys.exit("gpuperf record: -c must be a positive number of ns")
+    if shutil.which("perf"):
         args.with_perf = True
         args.perf_period = args.period
-        if mode == "trace" and args.npu:
-            args.npu_trace = True
+    elif not args.with_perf:
+        print("[gpuperf] perf not in PATH: recording without CPU samples", file=sys.stderr)
+    if mode == "trace":
+        args.npu_trace = True
     # --gpu-duty ON:PERIOD: kernel activity on ON ms of every PERIOD ms, toggled
     # on the CUDA thread (GPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
     # every enable/disable costs, so 1:10 saved little on HF generate and 20:200
@@ -820,8 +822,10 @@ def cmd_record(args):
     # tore badly is visible rather than silently believed.
     py_json = os.path.join(outdir, "py_samples.json")
     inner = ["env", "LD_PRELOAD=" + preload, "GPUPERF_OUT=" + outdir]
-    npu = getattr(args, "npu", False) or getattr(args, "npu_trace", False)
-    if npu:
+    # Always on: whatever the program runs on an NPU is recorded, and a program
+    # that opens none costs nothing (the poller finds no PE group in
+    # /proc/self/fd, the Python hooks wait for modules never imported).
+    if True:
         # the tracer polls the PE groups' hardware counters (GPUPERF_NPU), and
         # python/npu_site/sitecustomize.py installs the NPU host-call hook --
         # plus, for --npu-trace only, the Furiosa SDK profiler
@@ -902,7 +906,8 @@ def cmd_record(args):
     if mode and os.path.exists(outdir):
         with open(os.path.join(outdir, "record.json"), "w") as f:
             f.write(f'{{"mode": "{mode}", "period": {args.period}}}')
-    if npu and os.path.exists(outdir):
+    if os.path.exists(outdir) and (glob.glob(os.path.join(outdir, "*.npu_counters.jsonl"))
+                                   or glob.glob(os.path.join(outdir, "*.npu_trace.json"))):
         cmd_npu_import(argparse.Namespace(input=outdir))
     if getattr(args, "with_py", False) and os.path.exists(py_json):
         print(f"[gpuperf] python stacks in {py_json} ({args.py_rate} Hz, py-spy)",
@@ -1478,7 +1483,7 @@ def cmd_npu_import(args):
             failed += 1
     if not imported and not failed:
         print(f"gpuperf npu-import: no NPU data in '{indir}' "
-              "(record with `gpuperf record --npu -- <cmd>`)", file=sys.stderr)
+              "(the recorded program ran nothing on an NPU)", file=sys.stderr)
     return 0 if imported else 1
 
 
@@ -2949,9 +2954,9 @@ def main():
 
     pr = sub.add_parser("record", help="run a command under the GPU tracer")
     pr.add_argument("-o", "--output", default=DEFAULT_DATA)
-    pr.add_argument("--mode", choices=["sample", "trace"], default=None,
-                    help="one switch for CPU, GPU and (with --npu) NPU at one period "
-                         "-c; both sample the CPU with perf and keep every GPU kernel "
+    pr.add_argument("--mode", choices=["sample", "trace"], default="sample",
+                    help="one switch for CPU, GPU and NPU at one period -c (default "
+                         "sample); both sample the CPU with perf and keep every GPU kernel "
                          "and NPU task. sample: one callchain per thread per period, "
                          "NPU op mix from --npu-detail tasks. trace: a callchain for "
                          "every launch, every NPU op from the SDK profiler")
@@ -2975,7 +2980,7 @@ def main():
     pr.add_argument("--call-graph", default="fp",
                     help="perf callchain mode: fp|dwarf|lbr (default fp)")
     pr.add_argument("--npu", action="store_true",
-                    help="also profile the FuriosaAI RNGD NPU: per-task device time from "
+                    help="(always on) FuriosaAI RNGD NPU: per-task device time from "
                          "the PE hardware counters, launch sites from the host calls; "
                          "imported as NPU records after the run")
     pr.add_argument("--npu-period", type=lambda v: max(10, int(v)), default=20,

@@ -753,6 +753,6 @@ static int cmdNpuImport(const Args& a) {
   }
   if (!imported && !failed)
     fprintf(stderr, "gpuperf npu-import: no NPU data in '%s' "
-                    "(record with `gpuperf record --npu -- <cmd>`)\n", indir.c_str());
+                    "(the recorded program ran nothing on an NPU)\n", indir.c_str());
   return imported ? 0 : 1;
 }

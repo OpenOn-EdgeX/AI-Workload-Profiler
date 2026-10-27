@@ -1,19 +1,27 @@
-"""CPU + GPU + NPU demo with a small LLM, for `gpuperf record --npu`.
+"""CPU + GPU + NPU demo with a small LLM, for `gpuperf record`.
 
 The same model -- Qwen2.5-0.5B-Instruct by default -- answers the same prompts
-on CUDA device 0 (Hugging Face transformers) and on a FuriosaAI RNGD
-(furiosa-llm, from a pre-built artifact), one after the other, so one trace
-holds both devices' work with the host stacks that drove it.
+on a FuriosaAI RNGD (furiosa-llm, from a pre-built artifact) and, when there is
+a GPU, on it too (Hugging Face transformers; the L40S if present, else the first
+GPU), one after the other, so one trace holds both devices' work with the host
+stacks that drove it.
 
-    gpuperf record --npu [--with-perf] -o outputs/llm_mix -- \\
-        python test/llm_mix.py --artifact <furiosa-llm artifact dir> [--gpu]
+    gpuperf record -o outputs/llm_mix -- \\
+        python test/llm_mix.py --artifact <furiosa-llm artifact dir> [--no-gpu]
     gpuperf report -i outputs/llm_mix
 
-Needs furiosa-llm (2026.3.0) and, for --gpu, a CUDA build of torch with the
-Hugging Face weights in the local cache (HF_HUB_OFFLINE is honoured).
+Needs furiosa-llm and, for the GPU half, a CUDA build of torch with the Hugging
+Face weights in the local cache (HF_HUB_OFFLINE is honoured).
 """
 import argparse
+import os
+import sys
 import time
+
+# cuda:N = nvidia-smi's GPU N; without this CUDA numbers the fastest GPU first
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+if "--no-gpu" in sys.argv:
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")  # keep furiosa-torch off CUDA
 
 import torch  # before furiosa: furiosa.torch links against torch's libc10
 
@@ -41,6 +49,17 @@ def chat(tok, prompt):
                                    add_generation_prompt=True, tokenize=False)
 
 
+def pick_gpu():
+    """Make the L40S, if there is one, the current CUDA device; False without a GPU."""
+    if not torch.cuda.is_available():
+        return False
+    for i in range(torch.cuda.device_count()):
+        if "L40S" in torch.cuda.get_device_name(i):
+            torch.cuda.set_device(i)
+            break
+    return True
+
+
 def load_gpu(model_id):
     from transformers import AutoModelForCausalLM
     model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.bfloat16).to("cuda")
@@ -61,7 +80,7 @@ def main():
     ap.add_argument("--artifact", required=True, help="furiosa-llm artifact directory")
     ap.add_argument("--devices", default="npu:0:*", help="furiosa-llm devices (default npu:0:*)")
     ap.add_argument("--hf-model", default="Qwen/Qwen2.5-0.5B-Instruct")
-    ap.add_argument("--gpu", action="store_true", help="also run the model on cuda:0")
+    ap.add_argument("--no-gpu", action="store_true", help="NPU only, even with a GPU")
     ap.add_argument("--rounds", type=int, default=2, help="passes over the prompts")
     ap.add_argument("--max-tokens", type=int, default=32)
     a = ap.parse_args()
@@ -70,7 +89,7 @@ def main():
     tok = AutoTokenizer.from_pretrained(a.hf_model)
     llm, SamplingParams = load_npu(a.artifact, a.devices)
     sp = SamplingParams(max_tokens=a.max_tokens, min_tokens=a.max_tokens, temperature=0.0)
-    model = load_gpu(a.hf_model) if a.gpu else None
+    model = load_gpu(a.hf_model) if not a.no_gpu and pick_gpu() else None
 
     llm.generate(chat(tok, "hello"), sp)  # warm-up
     if model is not None:

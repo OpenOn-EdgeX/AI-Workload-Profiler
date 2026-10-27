@@ -149,8 +149,9 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   // counters -- because the hardware stamps those almost for free; the mode
   // decides how often the expensive host side runs: the callchain unwind and
   // the SDK's per-op trace. The CPU is sampled by perf in both, there being no
-  // cheap way to trace every function it runs.
-  if (!a.mode.empty()) {
+  // cheap way to trace every function it runs. sample is the default.
+  if (a.mode.empty()) a.mode = "sample";
+  {
     if (a.mode != "sample" && a.mode != "trace") {
       fprintf(stderr, "gpuperf record: --mode is sample or trace, not %s\n",
               a.mode.c_str());
@@ -160,9 +161,13 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
       fprintf(stderr, "gpuperf record: -c must be a positive number of ns\n");
       return 2;
     }
-    a.withPerf = true;
-    a.perfPeriod = a.period;
-    if (a.mode == "trace" && a.npu) a.npuTrace = true;
+    if (!which_("perf").empty()) {
+      a.withPerf = true;
+      a.perfPeriod = a.period;
+    } else if (!a.withPerf) {
+      fprintf(stderr, "[gpuperf] perf not in PATH: recording without CPU samples\n");
+    }
+    if (a.mode == "trace") a.npuTrace = true;
   }
   // --gpu-duty ON:PERIOD: kernel activity on ON ms of every PERIOD ms, toggled
   // on the CUDA thread (GPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
@@ -193,7 +198,10 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
   std::string pyJson = outdir + "/py_samples.json";
   std::vector<std::string> inner{"env", "LD_PRELOAD=" + preload,
                                  "GPUPERF_OUT=" + outdir};
-  if (a.npu || a.npuTrace) {
+  {
+    // Always on: whatever the program runs on an NPU is recorded, and a program
+    // that opens none costs nothing (the poller finds no PE group in
+    // /proc/self/fd, the Python hooks wait for modules never imported).
     // the tracer polls the PE groups' hardware counters (GPUPERF_NPU), and
     // python/npu_site/sitecustomize.py installs the NPU host-call hook --
     // plus, for --npu-trace only, the Furiosa SDK profiler
@@ -299,7 +307,8 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
       fclose(f);
     }
   }
-  if ((a.npu || a.npuTrace) && exists(outdir)) {
+  if (exists(outdir) && (!glob_(outdir, ".npu_counters.jsonl").empty() ||
+                         !glob_(outdir, ".npu_trace.json").empty())) {
     Args imp;
     imp.input = outdir;
     cmdNpuImport(imp);

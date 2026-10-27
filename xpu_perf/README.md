@@ -54,9 +54,9 @@ PyTorch는 CUDA 연산 중 GIL을 해제하므로 frame 수집 시 callback이 �
 ```bash
 make                                   # lib/libgpuperf.so + 데모 6종 빌드
 
-gpuperf record -- ./my_app args...     # 실행 & 수집 → outputs/gperf.data/
+gpuperf record -- ./my_app args...     # 실행 & 수집 → outputs/gperf.data/ (CPU·GPU·NPU 다)
 gpuperf record -o outputs/torch.data -- python train.py
-gpuperf record --with-perf -- python train.py  # + perf CPU 샘플링 동시 수집(병합 view)
+gpuperf record --mode trace -- python train.py  # 샘플 대신 전부 기록 (아래 trace / sample 모드)
 GPUPERF_PC=12 gpuperf record -- ./my_app       # + 커널 내부 warp PC 샘플링
 
 gpuperf report [-c 1000000] [--min-pct 0.5] [--idle]   # flat + 콜체인 트리
@@ -192,7 +192,7 @@ gpuperf whatif --target stream:0:7     # stream 단위 (dev:streamId)
 gpuperf whatif --target gpu:1          # GPU 단위
 ```
 
-## CPU+GPU+NPU 통합 (`record --npu`)
+## CPU+GPU+NPU 통합 (NPU 는 항상 켜짐)
 
 FuriosaAI RNGD NPU(furiosa-torch SDK 2026.3.0)의 디바이스 작업을 GPU 레코드와 같은
 형식으로 넣는다. 한 프로세스가 GPU 와 NPU 를 같이 쓰면 한 트레이스·한 뷰에 둘 다
@@ -212,7 +212,7 @@ FuriosaAI RNGD NPU(furiosa-torch SDK 2026.3.0)의 디바이스 작업을 GPU 레
 아래 측정·설명은 2026.3.0 기준이다.
 
 ```bash
-gpuperf record --npu --with-perf -o outputs/npu_mix -- python test/npu_mix.py --gpu
+gpuperf record -o outputs/npu_mix -- python test/npu_mix.py
 gpuperf report -i outputs/npu_mix
 ```
 
@@ -295,8 +295,8 @@ task 와 제출은 시간으로 짝짓는다 — 디바이스 쪽에 호스트 �
 ### LLM (furiosa-llm)
 
 ```bash
-gpuperf record --npu --with-perf -o outputs/llm_mix -- \
-    python test/llm_mix.py --artifact <furiosa-llm 아티팩트> --gpu   # 같은 Qwen2.5-0.5B 를 GPU·NPU 에서
+gpuperf record -o outputs/llm_mix -- \
+    python test/llm_mix.py --artifact <furiosa-llm 아티팩트>   # 같은 Qwen2.5-0.5B 를 GPU·NPU 에서
 ```
 
 ```
@@ -330,7 +330,7 @@ main (llm_mix.py:83) → LLM.generate → [NPU] Tokenwise(TokenwiseBucket { inpu
 
 ### 공통
 
-- **`gpuperf npu-import`** (record --npu 가 끝나면 자동 실행) 가 둘을 의사 프로세스
+- **`gpuperf npu-import`** (record 가 끝나면 NPU 데이터가 있을 때 자동 실행) 가 둘을 의사 프로세스
   `npu<pid>.*`(records/names/stacks/corr2stack/meta)로 변환 → 모든 명령이 그대로 읽는다.
   디바이스 id = 1000 + chip (`NPU0`), 라벨 `[NPU]`
 - **클록**: CLOCK_REALTIME(ns) — meta.json 의 `clk_rt`(CUPTI, realtime) 페어로 CUPTI 타임라인에
@@ -355,17 +355,10 @@ main (llm_mix.py:83) → LLM.generate → [NPU] Tokenwise(TokenwiseBucket { inpu
 캐시 전 GPU+NPU 의 +13.5% 는 GPU 쪽 콜체인 캡처(launch 마다 `backtrace()`)였다 — 위 launch 지점
 캐시로 +2.4% (op 샘플 포함).
 
-GPU 를 같이 쓸 때 (rngd conda env, torch 2.10+cu128):
-
-```bash
-# 휠의 cuDNN 에 libcudnn_engines_tensor_ir 가 없어 conv 가 SUBLIBRARY_VERSION_MISMATCH → 시스템 9.25.1 로 통일
-S=/usr/lib/x86_64-linux-gnu
-export LD_PRELOAD="$S/libcudnn.so.9:$S/libcudnn_graph.so.9:$S/libcudnn_ops.so.9:$S/libcudnn_cnn.so.9:$S/libcudnn_adv.so.9:$S/libcudnn_heuristic.so.9:$S/libcudnn_engines_precompiled.so.9:$S/libcudnn_engines_runtime_compiled.so.9:$S/libcudnn_engines_tensor_ir.so.9"
-# GPU 가 MIG 모드면 MIG 인스턴스를 직접 지정 (nvidia-smi -L)
-export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=MIG-<uuid>
-```
-
-NPU 만 쓸 때는 `CUDA_VISIBLE_DEVICES=` 로 GPU 를 숨긴다 (furiosa-torch 가 CUDA lazy init 에서 assert).
+환경 설정은 필요 없다 (edge conda env: torch 2.10+cu128, furiosa 2026.4). NPU 는 record 가 늘 켜 두고
+(프로그램이 NPU 를 안 열면 비용 0), 두 데모는 GPU 가 있으면 같이 쓴다 — `CUDA_DEVICE_ORDER=PCI_BUS_ID`
+로 nvidia-smi 와 번호를 맞추고 L40S 가 있으면 그걸 고른다. NPU 만 돌리려면 `--no-gpu`.
+(예전 rngd env 는 휠 cuDNN 에 libcudnn_engines_tensor_ir 가 없어 시스템 cuDNN 을 LD_PRELOAD 해야 했다.)
 
 ## 공통 시점 샘플링 (`gpuperf grid`)
 
@@ -399,7 +392,7 @@ NPU 가 없는 트레이스의 출력은 그대로다.
 
 ## trace / sample 모드 (`record --mode`)
 
-CPU·GPU·NPU 를 한 주기 `-c`(ns, 기본 1 ms)로 같이 켜는 스위치. 두 모드 모두 장치 쪽
+CPU·GPU·NPU 를 한 주기 `-c`(ns, 기본 1 ms)로 같이 켜는 스위치. **sample 이 기본값**이라 옵션 없이 `gpuperf record -- <cmd>` 면 된다. 두 모드 모두 장치 쪽
 기록은 빠짐없이 남긴다 — GPU 커널은 CUPTI activity, NPU task 는 PE 카운터로, 하드웨어가
 타임스탬프를 거의 공짜로 주기 때문이다. 모드가 정하는 건 비싼 **호스트 쪽 작업을 얼마나
 자주 하느냐**다.
@@ -412,8 +405,8 @@ CPU·GPU·NPU 를 한 주기 `-c`(ns, 기본 1 ms)로 같이 켜는 스위치. �
 | NPU | SDK 프로파일러 Full: op 전부 | PE 카운터 → task 전부, op 구성은 프로그램당 `--npu-detail` 개만 SDK 로 받아 투영 |
 
 ```bash
-gpuperf record --mode sample --npu -o outputs/mix -- python test/npu_mix.py --gpu
-gpuperf record --mode trace  --npu -o outputs/mix_trace -- python test/npu_mix.py --gpu
+gpuperf record -o outputs/mix -- python test/npu_mix.py                     # sample (기본)
+gpuperf record --mode trace -o outputs/mix_trace -- python test/npu_mix.py
 ```
 
 CPU 는 두 모드 모두 perf 샘플링이다 — 실행하는 함수를 전부 싸게 trace 할 방법이 없다.
@@ -745,14 +738,14 @@ bin/gpuperf               CLI 실행 파일 (make 로 빌드)
 bin/gpuperf.py            같은 CLI 의 파이썬 구현 — 이식 대조용 기준으로만 남겨둠
 include/gpuperf.h         앱이 쓰는 매크로 (GPUPERF_MARK / GPUPERF_PROGRESS)
 python/                   서비스 단위 causal profiling (freezer, service_coz)
-python/npu_site/          record --npu 의 sitecustomize (제출 경로 wrap / 프로파일 훅, SDK 프로파일러)
+python/npu_site/          NPU 호스트 쪽 sitecustomize (제출 경로 wrap / 프로파일 훅, SDK 프로파일러)
 k8s/, setup.sh            MIG + k3s 서빙 배치
 test/vecadd.cu            데모 워크로드
 test/fa_transformer.cu    손으로 쓴 LayerNorm + flash attention
 test/pm_workload.cu       위 + PM 샘플링 (하드웨어 카운터 시계열)
 test/pc_workload.cu       위 + PC 샘플링 (커널 내부 warp PC)
-test/npu_mix.py           resnet18 을 NPU (+ --gpu 면 GPU) 에서 — record --npu 데모
-test/llm_mix.py           Qwen2.5-0.5B 를 NPU(furiosa-llm) (+ --gpu 면 GPU, transformers) 에서
+test/npu_mix.py           resnet18 을 NPU 와 (있으면) GPU 에서 — CPU+GPU+NPU 데모
+test/llm_mix.py           Qwen2.5-0.5B 를 NPU(furiosa-llm) 와 (있으면) GPU(transformers) 에서
 ```
 
 ## 제약 / 주의

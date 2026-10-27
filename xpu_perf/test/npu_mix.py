@@ -1,19 +1,26 @@
-"""CPU + GPU + NPU demo for `gpuperf record --npu`.
+"""CPU + GPU + NPU demo for `gpuperf record`.
 
-resnet18 compiled for one FuriosaAI RNGD device, run N times; with --gpu the
-same model also runs on CUDA device 0 in between, so one trace holds host
-stacks, GPU kernels and NPU device ops of a single process.
+resnet18 compiled for one FuriosaAI RNGD device, run N times; when there is a
+GPU the same model also runs on it in between (the L40S if present, else the
+first GPU), so one trace holds host stacks, GPU kernels and NPU device ops of a
+single process.
 
-    gpuperf record --npu [--with-perf] -o outputs/npu_mix -- \
-        python test/npu_mix.py [--iters 50] [--device furiosa:0] [--gpu]
+    gpuperf record -o outputs/npu_mix -- python test/npu_mix.py [--iters 50] [--no-gpu]
     gpuperf report -i outputs/npu_mix
 
-Needs the furiosa-torch SDK (2026.3.0) and, for --gpu, a CUDA build of torch.
-Do not open a furiosa.torch.profiler.Profiler here: record --npu runs one for
-the whole process and the SDK allows only one.
+Needs the furiosa-torch SDK (2026.3 or 2026.4) and, for the GPU half, a CUDA
+build of torch. Do not open a furiosa.torch.profiler.Profiler here: gpuperf
+opens one for its op samples and the SDK allows only one.
 """
 import argparse
+import os
+import sys
 import time
+
+# cuda:N = nvidia-smi's GPU N; without this CUDA numbers the fastest GPU first
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+if "--no-gpu" in sys.argv:
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")  # keep furiosa-torch off CUDA
 
 import torch
 import torchvision
@@ -39,13 +46,25 @@ def compile_for_rngd(model, example, device, fusion):
     return runnable, lifted
 
 
+def pick_gpu():
+    """Make the L40S, if there is one, the current CUDA device; False without a GPU."""
+    if not torch.cuda.is_available():
+        return False
+    for i in range(torch.cuda.device_count()):
+        if "L40S" in torch.cuda.get_device_name(i):
+            torch.cuda.set_device(i)
+            break
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iters", type=int, default=50)
     ap.add_argument("--device", default="furiosa:0")
     ap.add_argument("--fusion", type=int, default=4)
-    ap.add_argument("--gpu", action="store_true", help="also run the model on cuda:0")
+    ap.add_argument("--no-gpu", action="store_true", help="NPU only, even with a GPU")
     a = ap.parse_args()
+    gpu = not a.no_gpu and pick_gpu()
 
     # RNGD computes in bf16; BatchNorm is folded because torch.export keeps the
     # mutable batch-norm op even in eval mode and the SDK rejects it
@@ -53,24 +72,25 @@ def main():
     x = torch.randn(1, 3, 224, 224, dtype=torch.bfloat16)
     runnable, lifted = compile_for_rngd(model, (x,), a.device, a.fusion)
     npu_args = (*lifted, x.to(a.device))
-    if a.gpu:
+    if gpu:
         gmodel, gx = model.to("cuda"), x.to("cuda")
 
     with torch.no_grad():
         runnable(*npu_args)  # warm-up
-        if a.gpu:
+        if gpu:
             gmodel(gx)
             torch.cuda.synchronize()
         t = time.perf_counter()
         for _ in range(a.iters):
-            if a.gpu:
+            if gpu:
                 gmodel(gx)
             out = runnable(*npu_args)
-        if a.gpu:
+        if gpu:
             torch.cuda.synchronize()
         out[0].cpu()  # the NPU runs asynchronously too
         dt = time.perf_counter() - t
-    print(f"{a.iters} iterations ({'GPU + ' if a.gpu else ''}NPU): "
+    where = f"GPU ({torch.cuda.get_device_name()}) + " if gpu else ""
+    print(f"{a.iters} iterations ({where}NPU): "
           f"{dt * 1e3 / a.iters:.3f} ms each")
 
 
