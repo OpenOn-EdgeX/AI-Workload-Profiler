@@ -600,7 +600,8 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   }
   if (ops.empty()) {
     fprintf(stderr, trace ? "gpuperf npu-import: no device ops in %snpu_trace.json "
-                            "(the SDK profiler must run with ProfileScope.Full)\n"
+                            "(the SDK profiler must run at op detail: ProfileScope.Full, or "
+                            "FURIOSA_TORCH_PROFILE=trace on 2026.4)\n"
                           : "gpuperf npu-import: no NPU task finished in %snpu_counters.jsonl\n",
             src.c_str());
     return 1;

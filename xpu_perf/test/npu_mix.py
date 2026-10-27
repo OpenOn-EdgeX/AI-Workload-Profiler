@@ -28,6 +28,10 @@ def compile_for_rngd(model, example, device, fusion):
     ft.set_fusion(fusion)  # once per process; 4 PEs fit resnet18's 3x3 convs
     with torch.no_grad():
         ep = torch.export.export(model, example)
+        if not hasattr(ft.DfgModule, "lower"):
+            # furiosa-torch 2026.4: CompileModule carries the weights itself and
+            # submits through Runnable.forward, so it takes the inputs alone
+            return ft.CompileModule.from_exported(ep).to(device), []
         runnable = ft.DfgModule.from_exported(ep).lower().compile_to_runnable().to(device)
     tensors = {**dict(ep.state_dict), **dict(getattr(ep, "constants", {}) or {})}
     lifted = [tensors[s.target].to(device) for s in ep.graph_signature.input_specs

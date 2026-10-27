@@ -198,6 +198,19 @@ FuriosaAI RNGD NPU(furiosa-torch SDK 2026.3.0)의 디바이스 작업을 GPU 레
 형식으로 넣는다. 한 프로세스가 GPU 와 NPU 를 같이 쓰면 한 트레이스·한 뷰에 둘 다
 나오고, `--with-perf` 를 붙이면 CPU 샘플까지 합쳐진다.
 
+**furiosa-torch 2026.4.0** (resnet18, npu0, 1000 회 × 2): SDK 의 `ProfileScope` 가 없어지고
+상세 수준을 `FURIOSA_TORCH_PROFILE`(trace / info / error)로 받는다 — sitecustomize 는 두 버전을
+다 지원한다. 달라진 것:
+- task 단위(`info`, 기본)가 이제 쓸 만하다: `npu0pe0-3::Task` 1000 개 모두 길이가 있고 중앙값
+  1611.8 µs 로 PE 카운터(1613.6 µs)와 0.1% 차이. 단 오버헤드 +13.7% (카운터 0.0%)
+- **op·DMA 단위(TuExec, DMA)는 `trace` 로도 나오지 않는다** — 장치 이벤트는 Task / launch /
+  profile_d2h / d2h 뿐(+11.1%). 그래서 2026.4 에선 `--npu-detail` 의 op 구성과 `--npu-trace` 의
+  op 타임라인이 비고, task 단위(카운터 + 호출 위치)만 남는다
+- 컴파일 경로가 `DfgModule…lower().compile_to_runnable()` 에서 `CompileModule.from_exported(ep)` 로
+  바뀌었다 (`test/npu_mix.py` 는 둘 다 지원)
+
+아래 측정·설명은 2026.3.0 기준이다.
+
 ```bash
 gpuperf record --npu --with-perf -o outputs/npu_mix -- python test/npu_mix.py --gpu
 gpuperf report -i outputs/npu_mix

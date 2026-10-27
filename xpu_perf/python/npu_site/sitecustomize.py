@@ -31,8 +31,12 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
    one Profiler from backend registration to exit, <pid>.npu_trace.json.
 
    The traced program must not start a Profiler of its own: the SDK allows
-   one per process. ProfileScope.TaskOnly is not offered: its task spans
-   carry no duration on 2026.3.0.
+   one per process. The detail level is op/DMA: Profiler(path,
+   scope=ProfileScope.Full) on furiosa-torch 2026.3; 2026.4 dropped
+   ProfileScope and reads FURIOSA_TORCH_PROFILE (trace / info / error), which
+   this sets to trace at startup unless the program set it. Task level
+   (TaskOnly / info) is not offered: its task spans carry no duration on
+   2026.3.0.
 
 3. Program names for furiosa-llm. Its native engine runs prefill and decode
    inside one LLM.generate call, as programs per layer ("Tokenwise", "Attention"
@@ -225,17 +229,22 @@ def _wrap_submit(module):
 
 
 def _profiler_open(name, quiet=False):
-    """A running SDK Profiler (ProfileScope.Full) writing GPUPERF_OUT/name."""
+    """A running SDK Profiler at op/DMA detail writing GPUPERF_OUT/name."""
     try:
-        from furiosa.torch.profiler import Profiler, ProfileScope
+        from furiosa.torch.profiler import Profiler
     except ImportError as e:
         _log(f"furiosa.torch.profiler unavailable ({e}) -- no NPU op detail")
         return None
+    try:  # furiosa-torch 2026.3; 2026.4 takes FURIOSA_TORCH_PROFILE instead
+        from furiosa.torch.profiler import ProfileScope
+        kw = {"scope": ProfileScope.Full}
+    except ImportError:
+        kw = {}
     out = os.environ.get("GPUPERF_OUT") or "gperf.data"
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, name)
     try:
-        p = Profiler(path, scope=ProfileScope.Full)
+        p = Profiler(path, **kw)
         p.__enter__()
     except Exception as e:  # e.g. another Profiler already active in the program
         _log(f"could not start the Furiosa profiler ({type(e).__name__}: {e})")
@@ -306,8 +315,20 @@ def _enable_edf():
     os.environ["GPUPERF_EDF_OWNER"] = str(os.getpid())
 
 
+def _npu_profile_level():
+    """furiosa-torch 2026.4 picks the Profiler's detail from FURIOSA_TORCH_PROFILE
+    (default info, task level); op detail needs trace. Set before furiosa.torch
+    loads, and only when this hook opens a Profiler at all; a value the program
+    set is left alone. 2026.3 ignores the variable."""
+    wants = (os.environ.get("GPUPERF_NPU_SCOPE", "off").lower() == "full"
+             or int(os.environ.get("GPUPERF_NPU_DETAIL", "0") or 0) > 0)
+    if wants and "FURIOSA_TORCH_PROFILE" not in os.environ:
+        os.environ["FURIOSA_TORCH_PROFILE"] = "trace"
+
+
 _chain()
 _enable_edf()
+_npu_profile_level()
 _hooks = {}
 _mode = os.environ.get("GPUPERF_NPU_HOOK", "wrap").lower()
 if _mode == "profile":

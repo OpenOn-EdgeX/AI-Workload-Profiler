@@ -1374,7 +1374,8 @@ def npu_import_one(indir, pid):
     if not ops:
         if trace:
             print(f"gpuperf npu-import: no device ops in {src}npu_trace.json "
-                  "(the SDK profiler must run with ProfileScope.Full)", file=sys.stderr)
+                  "(the SDK profiler must run at op detail: ProfileScope.Full, or "
+                  "FURIOSA_TORCH_PROFILE=trace on 2026.4)", file=sys.stderr)
         else:
             print(f"gpuperf npu-import: no NPU task finished in {src}npu_counters.jsonl",
                   file=sys.stderr)
