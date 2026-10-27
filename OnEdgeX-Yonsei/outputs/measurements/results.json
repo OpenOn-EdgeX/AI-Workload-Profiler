@@ -1473,5 +1473,37 @@
       "note": "MEASURED only. prefill only (no KV cache -> no decode). time: PE cycle counter. device_payload_mb: weights of the NPU modules + IO tensors copied to the NPU (smi does not track furiosa.torch, as for CV)"
     },
     "ts": "2026-10-27 07:51:26"
+  },
+  "mobilenet_v2|gpu-ncu": {
+    "model": "mobilenet_v2",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 259,
+      "dram_traffic_mb": 57.845703125,
+      "flops_g": 1.03362252,
+      "tensor_flops_g": 0.932184064,
+      "nontensor_flops_g": 0.101438456,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-27 08:25:06"
+  },
+  "regnet_y_800mf|gpu-ncu": {
+    "model": "regnet_y_800mf",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 411,
+      "dram_traffic_mb": 77.3267822265625,
+      "flops_g": 2.425579248,
+      "tensor_flops_g": 2.327314432,
+      "nontensor_flops_g": 0.098264816,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-27 08:25:47"
   }
 }
