@@ -50,21 +50,21 @@ def pod_manifest(a, req):
         ("pyenv", a.pyenv), ("scripts", a.scripts_dir), ("hf", a.hf_home), ("torch", a.torch_home)]
     rw_mounts, prof_env = [], {}
     if a.profiler in ("sampling", "coz"):
-        # gpu_perf 트레이서를 LD_PRELOAD 로 붙인다. 호스트 빌드 .so 가 ubuntu 이미지에서 그대로
+        # xpu_perf 트레이서를 LD_PRELOAD 로 붙인다. 호스트 빌드 .so 가 ubuntu 이미지에서 그대로
         # 로드되고(glibc 동일), libcupti 는 edge env 의 pip 휠(cu12.8, 호스트 CUDA 와 같은 버전).
         # 파드마다 python 이 같은 pid 라 <pid>.* 파일이 겹치므로 출력 디렉토리를 파드별로 나눈다.
-        mounts.append(("gpuperf", a.gpuperf))
+        mounts.append(("xpuperf", a.xpuperf))
         rw_mounts.append(("profile", a.profile_dir))
         prof_env = {
-            "LD_PRELOAD": f"{a.gpuperf}/lib/libgpuperf.so",
+            "LD_PRELOAD": f"{a.xpuperf}/lib/libxpuperf.so",
             "LD_LIBRARY_PATH": a.cupti_dir,
-            "GPUPERF_OUT": f"{a.profile_dir}/{req['pod']}",
+            "XPUPERF_OUT": f"{a.profile_dir}/{req['pod']}",
         }
         if a.profiler == "coz":
             # online COZ: GPU stream(커널의 99.7~100% 가 도는 7번)을 p% 빠르게 한 것처럼 나머지를 늦추는
             # 라운드를 p 를 바꿔 가며 돌린다. 진행은 job.py 의 progress point(토큰 / UNet 블록)로 잰다.
-            prof_env.update({"GPUPERF_COZ": a.coz_target, "GPUPERF_COZ_PS": a.coz_ps,
-                             "GPUPERF_COZ_ROUND_MS": str(a.coz_round_ms), "GPUPERF_COZ_WARMUP_MS": "0"})
+            prof_env.update({"XPUPERF_COZ": a.coz_target, "XPUPERF_COZ_PS": a.coz_ps,
+                             "XPUPERF_COZ_ROUND_MS": str(a.coz_round_ms), "XPUPERF_COZ_WARMUP_MS": "0"})
     return {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {
@@ -138,10 +138,10 @@ def pct(xs, p):
     return xs[min(len(xs) - 1, int(round(p / 100 * (len(xs) - 1))))] if xs else float("nan")
 
 
-def gpuperf_analyze(a, reqs, workers=8):
-    """요청별 트레이스에 gpuperf report/folded 를 주기(-c) 로 돌리고 헤더/flat 표를 읽어 둔다."""
+def xpuperf_analyze(a, reqs, workers=8):
+    """요청별 트레이스에 xpuperf report/folded 를 주기(-c) 로 돌리고 헤더/flat 표를 읽어 둔다."""
     from concurrent.futures import ThreadPoolExecutor
-    gp = os.path.join(a.gpuperf, "bin", "gpuperf")
+    gp = os.path.join(a.xpuperf, "bin", "xpuperf")
     period = str(a.period_ns)
 
     def one(r):
@@ -209,7 +209,7 @@ def summarize(a, reqs, t0, timeline):
             w(f"  {k:16s} {slots[k]}")
     if a.profiler == "sampling" and ok:
         w("")
-        w(f"gpuperf sampling: 주기 {a.period_ns} ns (-c), 트레이스 {a.profile_dir}/<파드>/")
+        w(f"xpuperf sampling: 주기 {a.period_ns} ns (-c), 트레이스 {a.profile_dir}/<파드>/")
         w(f"{'model':20s} {'traced':>6s} {'gpu_ms':>9s} {'samples':>11s}  top kernel (모델 GPU 시간 중 %)")
         for m in a.models:
             rs = [r for r in ok if r["model"] == m and "gpu_ms" in r]
@@ -229,10 +229,10 @@ def summarize(a, reqs, t0, timeline):
         if nerr:
             w(f"  트레이스 분석 실패 {len(nerr)}건 (예: {nerr[0]['pod']}: {nerr[0]['prof_error']})")
         w("  gpu_ms/samples 는 요청 1건 평균. 커널 시간은 전수 기록이라 주기와 무관하고,")
-        w("  주기는 샘플 수(gpu_ms/주기)와 gpuperf script 의 샘플 간격을 정한다.")
+        w("  주기는 샘플 수(gpu_ms/주기)와 xpuperf script 의 샘플 간격을 정한다.")
     if a.profiler == "coz" and getattr(a, "causal", None):
         w("")
-        w(f"online COZ virtual speedup (target {a.coz_target}, gpuperf coz 집계, 인접 baseline 비교):")
+        w(f"online COZ virtual speedup (target {a.coz_target}, xpuperf coz 집계, 인접 baseline 비교):")
         w(f"{'model':20s} {'pods':>5s}  GPU 가속 x → 추론 진행 속도 향상 y")
         for m in a.models:
             v = a.causal["virtual"].get(m)
@@ -281,8 +281,8 @@ def main():
     ap.add_argument("--coz-target", default="stream:7")
     ap.add_argument("--coz-ps", default="0,25,0,50,0,75", help="라운드마다 돌릴 virtual speedup %% (0 = baseline)")
     ap.add_argument("--coz-round-ms", type=int, default=300)
-    ap.add_argument("--period-ns", type=int, default=1000000, help="gpuperf -c (GPU 시간 ns 당 샘플 1개)")
-    ap.add_argument("--gpuperf", default=os.path.expanduser("~/Edge/gpu_perf"))
+    ap.add_argument("--period-ns", type=int, default=1000000, help="xpuperf -c (GPU 시간 ns 당 샘플 1개)")
+    ap.add_argument("--xpuperf", default=os.path.expanduser("~/Edge/xpu_perf"))
     ap.add_argument("--cupti-dir", default="", help="파드에서 쓸 libcupti 디렉토리 (기본: pyenv 의 nvidia/cuda_cupti/lib)")
     a = ap.parse_args()
     a.models = [m for m in a.models.split(",") if m]
@@ -313,7 +313,7 @@ def main():
     with open(os.path.join(a.out, "run.json"), "w") as f:  # viewer.py 가 읽는다
         json.dump({"run_id": a.run_id, "t0_epoch": t0, "models": a.models, "slots": a.slots,
                    "reqs_per_model": a.reqs_per_model, "gpumem_cycle": a.gpumem_cycle, "arrival_rate": a.arrival_rate, "seed": a.seed,
-                   "profiler": a.profiler, "period_ns": a.period_ns, "gpuperf": a.gpuperf}, f, indent=1)
+                   "profiler": a.profiler, "period_ns": a.period_ns, "xpuperf": a.xpuperf}, f, indent=1)
 
     def event(kind, r, **kw):
         ev.write(json.dumps({"t": round(time.time() - t0, 3), "ev": kind, "id": r["id"],
@@ -398,8 +398,8 @@ def main():
 
     ev.close()
     if a.profiler == "sampling":
-        print(f"\ngpuperf 분석 중 (요청 {done}건, -c {a.period_ns}) ...", flush=True)
-        gpuperf_analyze(a, reqs)
+        print(f"\nxpuperf 분석 중 (요청 {done}건, -c {a.period_ns}) ...", flush=True)
+        xpuperf_analyze(a, reqs)
     causal = None
     if a.profiler == "coz":
         import causal as causal_mod
@@ -414,7 +414,7 @@ def main():
     with open(os.path.join(a.out, "timeline.csv"), "w") as f:
         f.write("t,queue_len,running\n" + "".join(f"{t},{q},{c}\n" for t, q, c in timeline))
     if a.profiler == "coz":
-        text_coz, causal = causal_mod.build([a.out], a.gpuperf)
+        text_coz, causal = causal_mod.build([a.out], a.xpuperf)
         with open(os.path.join(a.out, "causal.coz"), "w") as f:
             f.write(text_coz)
         with open(os.path.join(a.out, "causal.json"), "w") as f:

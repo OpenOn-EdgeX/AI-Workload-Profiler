@@ -9,7 +9,7 @@
                  다른 요청까지 포함한 평균 응답시간이 얼마나 줄어드나 (요청 간 효과).
   실측         : GPUMEM_CYCLE 로 1g/2g/4g 를 교차해 돈 run. 2g/4g 에서 커널 시간이 실제로 줄어든 비율이 x,
                  추론·요청 시간이 실제로 줄어든 비율이 y. 예측이 맞는지 보는 정답.
-  online COZ   : `--profiler coz` run (gpu_perf GPUPERF_COZ). 이 요청들은 너무 짧아 라운드가 적어 분산이 커서
+  online COZ   : `--profiler coz` run (xpu_perf XPUPERF_COZ). 이 요청들은 너무 짧아 라운드가 적어 분산이 커서
                  참고용으로만 넣는다.
 
 COZ 형식 그대로 쓴다: experiment 의 duration 은 "경과 시간 − 넣은 지연"(libcoz/profiler.cpp 와 같은 정의),
@@ -29,7 +29,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from models import MODELS  # noqa: E402
 
-PT_VIRTUAL = "online COZ (gpuperf coz, 참고용)"
+PT_VIRTUAL = "online COZ (xpuperf coz, 참고용)"
 PT_REPLAY_INFER = "예측: 추론 (coupled replay)"
 PT_REPLAY_REQ = "예측: 요청 전체 (coupled replay)"
 PT_TRUTH_INFER = "실측: 추론 (MIG 1g→2g→4g)"
@@ -99,7 +99,7 @@ def units_per_request(model):
 
 
 # ---------------------------------------------------------------- virtual (online COZ)
-def virtual_lines(run, reqs, gpuperf):
+def virtual_lines(run, reqs, xpuperf):
     """요청 파드마다 남은 <pid>.coz.jsonl 라운드를 COZ experiment 로 옮긴다."""
     lines, summary = [], {}
     by_model = {}
@@ -117,17 +117,17 @@ def virtual_lines(run, reqs, gpuperf):
                         continue  # 덤프 중 잘린 마지막 줄
                     prog = sum(v.get("progress", {}).values())
                     p = float(v.get("p", 0))
-                    eff = int(v["dur"] - p / 100.0 * v["tbusy"])  # 경과 − 넣은 지연 (gpuperf coz 의 delayPP 보정과 같음)
+                    eff = int(v["dur"] - p / 100.0 * v["tbusy"])  # 경과 − 넣은 지연 (xpuperf coz 의 delayPP 보정과 같음)
                     if prog <= 0 or eff <= 0:
                         continue
                     lines.append(f"experiment\tselected={model}\tspeedup={p / 100:.2f}\tduration={eff}"
                                  f"\tselected-samples={int(v['tbusy'] // 1000000)}")
                     lines.append(f"progress-point\tname={PT_VIRTUAL}\ttype=source\tdelta={int(prog)}")
-        # 같은 라운드를 gpuperf coz 로도 요약 (인접 baseline 비교 — 표에 쓰는 숫자는 이쪽)
+        # 같은 라운드를 xpuperf coz 로도 요약 (인접 baseline 비교 — 표에 쓰는 숫자는 이쪽)
         with tempfile.TemporaryDirectory() as td:
             for pod, path in files:
                 os.symlink(path, os.path.join(td, f"{pod}.coz.jsonl"))
-            out = subprocess.run([os.path.join(gpuperf, "bin", "gpuperf"), "coz", "-i", td],
+            out = subprocess.run([os.path.join(xpuperf, "bin", "xpuperf"), "coz", "-i", td],
                                  capture_output=True, text=True).stdout
         curve = {}
         for l in out.splitlines():
@@ -167,7 +167,7 @@ def load_trace(d):
 
 
 def coupled_replay(recs, xs, react_max=60_000):
-    """GPU 커널을 x 만큼 빠르게 했을 때 GPU 타임라인이 얼마나 줄어드나 (ns). gpuperf whatif 의 stream FIFO
+    """GPU 커널을 x 만큼 빠르게 했을 때 GPU 타임라인이 얼마나 줄어드나 (ns). xpuperf whatif 의 stream FIFO
     재생에, launch 시각을 고정하지 않고 CPU-GPU 결합 두 가지를 넣었다:
 
       큐가 꽉 찬 launch : 원래 launch 시점에 미완료 작업이 상한(관측 최대치)에 닿아 있었으면, 그 launch 는
@@ -418,7 +418,7 @@ def system_lines(run, reqs, meta, models):
     return lines, summary
 
 
-def build(runs, gpuperf):
+def build(runs, xpuperf):
     """runs 의 종류를 run.json 으로 가려서 선을 만든다:
        gpumem_cycle → 실측 · profiler=sampling + launches.txt → 예측(replay) · 요청 100건 이상의 일반 run → 시나리오
        · profiler=coz → online COZ."""
@@ -428,7 +428,7 @@ def build(runs, gpuperf):
         reqs, meta = read_run(run)
         t0 = t0 or meta.get("t0_epoch")
         if meta.get("profiler") == "coz":
-            l, s = virtual_lines(run, reqs, gpuperf)
+            l, s = virtual_lines(run, reqs, xpuperf)
             lines += l
             out["online"].update(s)
         if meta.get("gpumem_cycle"):
@@ -455,9 +455,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+")
     ap.add_argument("-o", "--out", required=True)
-    ap.add_argument("--gpuperf", default=os.path.expanduser("~/Edge/gpu_perf"))
+    ap.add_argument("--xpuperf", default=os.path.expanduser("~/Edge/xpu_perf"))
     a = ap.parse_args()
-    text, summary = build(a.runs, a.gpuperf)
+    text, summary = build(a.runs, a.xpuperf)
     with open(a.out, "w") as f:
         f.write(text)
     with open(os.path.splitext(a.out)[0] + ".json", "w") as f:

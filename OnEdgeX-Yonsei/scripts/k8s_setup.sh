@@ -22,18 +22,18 @@
 #   GPUMEM_CYCLE=20000,40000,80000  모델별 요청마다 MIG 크기를 1g/2g/4g 로 돌려 가며 (MIG 크기 효과 실측용)
 #   SEED=0
 #
-# 프로파일링 (gpu_perf 연결, all/run 에 적용):
+# 프로파일링 (xpu_perf 연결, all/run 에 적용):
 #   ./scripts/k8s_setup.sh --profiler sampling --period 1ms
 #   ./scripts/k8s_setup.sh run --profiler sampling --period 1us
-#   --profiler none|sampling|coz   기본 none. sampling 이면 요청마다 gpuperf 트레이서(LD_PRELOAD)를 붙인다
-#                              coz 면 gpu_perf online COZ 로 "GPU 가 p% 빨라지면" virtual speedup 을 잰다
+#   --profiler none|sampling|coz   기본 none. sampling 이면 요청마다 xpuperf 트레이서(LD_PRELOAD)를 붙인다
+#                              coz 면 xpu_perf online COZ 로 "GPU 가 p% 빨라지면" virtual speedup 을 잰다
 #                              (MIG 를 더 주면 얼마나 빨라지나 — 결과는 <run>/causal.coz, view 의 COZ 뷰어 링크)
-#   --period <n><ns|us|ms|s>   샘플 주기 = gpuperf -c (GPU 시간 몇 ns 마다 샘플 1개). 기본 1ms
-#   GPUPERF_DIR=~/Edge/gpu_perf   (make 로 lib/libgpuperf.so 와 bin/gpuperf 를 빌드해 둘 것)
+#   --period <n><ns|us|ms|s>   샘플 주기 = xpuperf -c (GPU 시간 몇 ns 마다 샘플 1개). 기본 1ms
+#   XPUPERF_DIR=~/Edge/xpu_perf   (make 로 lib/libxpuperf.so 와 bin/xpuperf 를 빌드해 둘 것)
 #   PYENV=~/miniconda3/envs/edge  HF_HOME=~/.cache/huggingface  TORCH_HOME=~/.cache/torch  JOB_IMAGE=ubuntu:24.04
-#   트레이서는 커널을 전수 기록하고, 주기는 그 타임라인을 샘플로 자를 때 쓰인다 (gpuperf 와 같은 의미).
+#   트레이서는 커널을 전수 기록하고, 주기는 그 타임라인을 샘플로 자를 때 쓰인다 (xpuperf 와 같은 의미).
 #   결과: <run>/profile/<파드>/ (raw 트레이스 + report.txt + folded.txt) — 다른 주기로 다시 보려면
-#         gpuperf report -i <run>/profile/<파드> -c <ns>
+#         xpuperf report -i <run>/profile/<파드> -c <ns>
 #
 # 구조:
 #   scenario.py (호스트)  도착 생성 → FIFO 큐 → 빈 슬롯마다 큐 맨 앞을 파드로 생성
@@ -252,11 +252,11 @@ do_run() {
     [ -n "$MODELS" ] && args+=(--models "$MODELS")
     [ -n "$GPUMEM_CYCLE" ] && args+=(--gpumem-cycle "$GPUMEM_CYCLE")
     if [ "$PROFILER" = sampling ]; then
-        log "프로파일러: gpuperf sampling, 주기 $PERIOD (= -c $PERIOD_NS ns) ← $GPUPERF_DIR"
-        args+=(--profiler sampling --period-ns "$PERIOD_NS" --gpuperf "$GPUPERF_DIR" --cupti-dir "$CUPTI_DIR")
+        log "프로파일러: xpuperf sampling, 주기 $PERIOD (= -c $PERIOD_NS ns) ← $XPUPERF_DIR"
+        args+=(--profiler sampling --period-ns "$PERIOD_NS" --xpuperf "$XPUPERF_DIR" --cupti-dir "$CUPTI_DIR")
     elif [ "$PROFILER" = coz ]; then
-        log "프로파일러: gpuperf online COZ (virtual speedup, target stream:7) ← $GPUPERF_DIR"
-        args+=(--profiler coz --gpuperf "$GPUPERF_DIR" --cupti-dir "$CUPTI_DIR")
+        log "프로파일러: xpuperf online COZ (virtual speedup, target stream:7) ← $XPUPERF_DIR"
+        args+=(--profiler coz --xpuperf "$XPUPERF_DIR" --cupti-dir "$CUPTI_DIR")
     fi
     "$PY" "$K8S_DIR/scenario.py" "${args[@]}"
 }
@@ -272,9 +272,9 @@ period_ns() {
     }'
 }
 
-check_gpuperf() {
-    [ -f "$GPUPERF_DIR/lib/libgpuperf.so" ] && [ -x "$GPUPERF_DIR/bin/gpuperf" ] \
-        || die "gpu_perf 빌드 산출물 없음: $GPUPERF_DIR/{lib/libgpuperf.so,bin/gpuperf} → make -C $GPUPERF_DIR"
+check_xpuperf() {
+    [ -f "$XPUPERF_DIR/lib/libxpuperf.so" ] && [ -x "$XPUPERF_DIR/bin/xpuperf" ] \
+        || die "xpu_perf 빌드 산출물 없음: $XPUPERF_DIR/{lib/libxpuperf.so,bin/xpuperf} → make -C $XPUPERF_DIR"
     # torch 휠이 같이 깐 CUPTI (python 버전과 무관하게 찾는다)
     CUPTI_DIR=$(ls -d "$PYENV"/lib/python3*/site-packages/nvidia/cuda_cupti/lib 2>/dev/null | head -1)
     [ -n "$CUPTI_DIR" ] && [ -f "$CUPTI_DIR/libcupti.so.12" ] \
@@ -290,7 +290,7 @@ do_view() {
             && git -C "$COZ_DIR" sparse-checkout set viewer \
             || warn "COZ 뷰어를 못 받음 — 인과 프로파일 링크만 안 열린다"
     fi
-    "$PY" "$K8S_DIR/viewer.py" --port "$PORT" --gpuperf "$GPUPERF_DIR" --coz-viewer "$COZ_DIR/viewer"
+    "$PY" "$K8S_DIR/viewer.py" --port "$PORT" --xpuperf "$XPUPERF_DIR" --coz-viewer "$COZ_DIR/viewer"
 }
 
 do_status() {
@@ -312,7 +312,7 @@ do_uninstall() {
     helm uninstall hami -n kube-system --wait 2>/dev/null || true
     echo "HAMi 제거됨. GPU 0 을 MIG 없는 통짜 GPU 로 되돌리려면:"
     echo "  sudo nvidia-smi -i 0 -mig 0 && sudo nvidia-smi --gpu-reset -i 0"
-    echo "이전 NVIDIA device plugin 이 필요하면: sudo ~/Edge/gpu_perf/setup.sh k8s"
+    echo "이전 NVIDIA device plugin 이 필요하면: sudo ~/Edge/xpu_perf/setup.sh k8s"
 }
 
 REQS_PER_MODEL="${REQS_PER_MODEL:-50}"
@@ -322,7 +322,7 @@ GPUMEM="${GPUMEM:-20000}"
 SEED="${SEED:-0}"
 MODELS="${MODELS:-}"
 GPUMEM_CYCLE="${GPUMEM_CYCLE:-}"
-GPUPERF_DIR="${GPUPERF_DIR:-$HOME/Edge/gpu_perf}"
+XPUPERF_DIR="${XPUPERF_DIR:-$HOME/Edge/xpu_perf}"
 PROFILER=none
 PERIOD=1ms
 PORT=8800
@@ -344,8 +344,8 @@ done
 case "$PROFILER" in
     none) ;;
     sampling) PERIOD_NS=$(period_ns "$PERIOD") || die "--period 형식: 숫자+단위 (ns|us|ms|s), 예: 1us 500us 1ms 1s — 받은 값: '$PERIOD'"
-              check_gpuperf ;;
-    coz) check_gpuperf ;;
+              check_xpuperf ;;
+    coz) check_xpuperf ;;
     *) die "--profiler 는 none | sampling | coz (받은 값: '$PROFILER')" ;;
 esac
 

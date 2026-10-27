@@ -7,9 +7,9 @@
   - 시나리오: MIG 슬롯별 요청 배치(간트) + 큐 길이, 요청 목록
   - 요청 1건: 샘플 타임라인(주기 P 마다 GPU 에 상주한 커널), 커널별 샘플/GPU 시간, 플레임그래프
 
-샘플은 gpuperf script 와 같은 규칙으로 raw 트레이스(<pid>.records.jsonl)에서 직접 센다:
+샘플은 xpuperf script 와 같은 규칙으로 raw 트레이스(<pid>.records.jsonl)에서 직접 센다:
 레코드 [b, e) 안에 드는 시각 k*P 하나가 샘플 하나. 그래서 주기를 바꿔도 다시 기록할 필요가 없다.
-플레임그래프는 gpuperf 가 심볼화한 folded.txt (GPU 시간 가중) 를 쓴다.
+플레임그래프는 xpuperf 가 심볼화한 folded.txt (GPU 시간 가중) 를 쓴다.
 stdlib 만 쓴다.
 """
 import argparse
@@ -70,9 +70,9 @@ def trace_busy(d):
 
 
 class Store:
-    def __init__(self, root, gpuperf, coz_viewer=None):
+    def __init__(self, root, xpuperf, coz_viewer=None):
         self.root = root            # outputs/k8s_scenario
-        self.gpuperf = gpuperf
+        self.xpuperf = xpuperf
         self.coz_viewer = coz_viewer  # plasma-umass/coz 의 viewer/ 디렉토리 (그대로 서빙)
         self.causal_cache = {}
         self.lock = threading.Lock()
@@ -181,7 +181,7 @@ class Store:
         key = tuple(run_ids)
         if key not in self.causal_cache:
             import causal as causal_mod
-            text, summary = causal_mod.build([os.path.join(self.root, r) for r in run_ids], self.gpuperf)
+            text, summary = causal_mod.build([os.path.join(self.root, r) for r in run_ids], self.xpuperf)
             self.causal_cache[key] = (text, summary)
         return self.causal_cache[key]
 
@@ -304,7 +304,7 @@ class Store:
         d = os.path.join(self.root, run_id, "profile", pod)
         path = os.path.join(d, "folded.txt")
         if not os.path.exists(path):  # 분석 전에 끊긴 run 이면 지금 만든다
-            subprocess.run([os.path.join(self.gpuperf, "bin", "gpuperf"), "folded", "-i", d, "-o", path],
+            subprocess.run([os.path.join(self.xpuperf, "bin", "xpuperf"), "folded", "-i", d, "-o", path],
                            capture_output=True)
         root = {"n": "all", "v": 0, "c": {}}
         with open(path) as f:
@@ -387,11 +387,11 @@ def main():
     ap.add_argument("--root", default=os.path.join(repo, "outputs", "k8s_scenario"))
     ap.add_argument("--port", type=int, default=8800)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--gpuperf", default=os.path.expanduser("~/Edge/gpu_perf"))
+    ap.add_argument("--xpuperf", default=os.path.expanduser("~/Edge/xpu_perf"))
     ap.add_argument("--coz-viewer", default=os.path.expanduser("~/.cache/onedgex-coz/coz/viewer"),
                     help="plasma-umass/coz 저장소의 viewer/ (k8s_setup.sh view 가 없으면 받아 둔다)")
     a = ap.parse_args()
-    Handler.store = Store(os.path.abspath(a.root), a.gpuperf,
+    Handler.store = Store(os.path.abspath(a.root), a.xpuperf,
                           a.coz_viewer if os.path.isdir(a.coz_viewer) else None)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"시나리오 뷰어: http://localhost:{a.port}   (결과 폴더 {a.root}, Ctrl-C 로 종료)", flush=True)

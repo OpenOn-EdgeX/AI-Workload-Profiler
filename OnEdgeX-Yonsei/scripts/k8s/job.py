@@ -25,16 +25,16 @@ PROMPT = "Explain how GPU partitioning helps an edge AI server run many models a
 
 
 def progress_hook():
-    """online COZ(GPUPERF_COZ) 로 돌 때만 gpu_perf progress point 를 부르는 함수, 아니면 None.
+    """online COZ(XPUPERF_COZ) 로 돌 때만 xpu_perf progress point 를 부르는 함수, 아니면 None.
 
     progress point 는 '일이 한 단위 끝남' 표시다 — LLM/MusicGen 은 생성 토큰 1개, SDXL 은 UNet 블록 1개.
-    COZ 는 이 점이 찍히는 속도로 virtual speedup 의 효과를 잰다. 평소 실행(GPUPERF_COZ 없음)은 그대로.
+    COZ 는 이 점이 찍히는 속도로 virtual speedup 의 효과를 잰다. 평소 실행(XPUPERF_COZ 없음)은 그대로.
     """
-    if not os.environ.get("GPUPERF_COZ"):
+    if not os.environ.get("XPUPERF_COZ"):
         return None
     import ctypes
     try:
-        fn = ctypes.CDLL(None).gpuperf_progress  # LD_PRELOAD 된 libgpuperf.so 의 심볼
+        fn = ctypes.CDLL(None).xpuperf_progress  # LD_PRELOAD 된 libxpuperf.so 의 심볼
     except AttributeError:
         return None
     fn.argtypes, fn.restype = [ctypes.c_char_p], None
