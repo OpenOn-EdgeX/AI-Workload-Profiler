@@ -26,10 +26,13 @@ forward(추론)만 모델링한다. 행의 kind (cv | llm) 는 명세의 model_t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import uuid
 from pathlib import Path
+
+from model_set import CV_MODELS, LLM_MODELS, NPU_SPLIT, NPU_UNSUPPORTED, gpu_onnx_dir
 
 WORKLOAD_KINDS = ("INFER", "TRAIN")
 
@@ -38,26 +41,8 @@ ONNX_DIR = ROOT / "src" / "onnx"
 FURIOSA_DIR = ROOT / "src" / "furiosa"
 MB = 1024 ** 2
 
-CV_MODELS = ["resnet50", "resnet101", "resnet18", "mobilenet_v3_small", "squeezenet1_1",
-             "efficientnet_b7", "vit_b_16", "mobilenet_v3_large", "mobilenet_v2",
-             "regnet_y_800mf"]
-
-# GPU ONNX dir = lower-cased HF repo name (export_llm_to_onnx); the keys are the
-# NPU artifact names, which drop suffixes like -v1.0.
-LLM_DIRS = {
-    "qwen2.5-0.5b-instruct": "qwen2.5-0.5b-instruct",
-    "qwen3-0.6b": "qwen3-0.6b",
-    "qwen2.5-1.5b": "qwen2.5-1.5b-instruct",
-    "qwen2.5-3b": "qwen2.5-3b-instruct",
-    "llama-3.2-3b": "llama-3.2-3b",
-    "qwen3-1.7b": "qwen3-1.7b",
-    "tinyllama-1.1b-chat": "tinyllama-1.1b-chat-v1.0",
-    "llama-3.2-1b": "llama-3.2-1b",
-    "exaone-4.0-1.2b": "exaone-4.0-1.2b",
-}
 
 LLM_SEQ = 128                      # prefill length for the LLM graph estimate
-NPU_LLM_IO_RESERVED_MB = 2048.0    # furiosa-llm fixed IO reservation (from load plan)
 
 
 def _skip(name: str, device: str, why: str) -> None:
@@ -85,7 +70,7 @@ def _estimate_gpu(kinds: tuple = ("cv", "llm")) -> list:
         if not path.exists():
             _skip(name, "gpu", f"no ONNX at {path.relative_to(ROOT)}")
             continue
-        model = onnx.load(str(path))
+        model = onnx.load(str(path), load_external_data=False)  # 모양 · dtype 만 씀
         flops, _ = calculate_total_flops(model, batch_size=1, img_height=224, img_width=224,
                                          model_type="cv", gpu_execution_model=True)
         mr = analyze_cv_model(model, batch_size=1, img_height=224, img_width=224,
@@ -94,12 +79,12 @@ def _estimate_gpu(kinds: tuple = ("cv", "llm")) -> list:
         rows.append({"model": name, "kind": "cv", "device": "gpu",
                      "flops_g": flops / 1e9, "memory_mb": mr["total_memory_mb"]})
 
-    for name, subdir in (LLM_DIRS.items() if "llm" in kinds else []):
-        path = ROOT / "outputs" / "gpu_artifacts" / "llm" / subdir / "model.onnx"
+    for name in (LLM_MODELS if "llm" in kinds else []):
+        path = ROOT / "outputs" / "gpu_artifacts" / "llm" / gpu_onnx_dir(name) / "model.onnx"
         if not path.exists():
             _skip(name, "gpu", f"no ONNX at {path.relative_to(ROOT)}")
             continue
-        model = onnx.load(str(path))
+        model = onnx.load(str(path), load_external_data=False)  # 모양 · dtype 만 씀
         flops, _ = calculate_total_flops(model, batch_size=1, seq_len=LLM_SEQ,
                                          model_type="llm", gpu_execution_model=True)
         mr = analyze_llm_model(model, batch_size=1, seq_len=LLM_SEQ,
@@ -110,20 +95,45 @@ def _estimate_gpu(kinds: tuple = ("cv", "llm")) -> list:
     return rows
 
 
+def _split_payload_mb(hf_id: str) -> float:
+    """split_llm.py 경로(model_set.NPU_SPLIT)가 NPU 에 올리는 바이트, 체크포인트 헤더만 읽어서.
+
+    가중치 = 체크포인트 전체 - 임베딩 테이블(CPU 에 남음) + 공유 lm_head(NPU 로 복사됨).
+    IO = 첫 hidden + RoPE cos/sin + causal mask (bf16) 입력, logits 출력, prefill LLM_SEQ 토큰.
+    """
+    from huggingface_hub import snapshot_download
+
+    snap = Path(snapshot_download(hf_id, allow_patterns=["*.json", "*.safetensors"]))
+    cfg = json.loads((snap / "config.json").read_text())
+    tensors = {}
+    for f in snap.glob("*.safetensors"):
+        with open(f, "rb") as fh:
+            header = json.loads(fh.read(int.from_bytes(fh.read(8), "little")))
+        tensors.update({k: v["data_offsets"][1] - v["data_offsets"][0]
+                        for k, v in header.items() if k != "__metadata__"})
+    embed = tensors["model.embed_tokens.weight"]
+    weights = sum(tensors.values()) - embed + (embed if "lm_head.weight" not in tensors else 0)
+    hidden, vocab = cfg["hidden_size"], cfg["vocab_size"]
+    head_dim = cfg.get("head_dim") or hidden // cfg["num_attention_heads"]
+    io = 2 * (LLM_SEQ * hidden + 2 * LLM_SEQ * head_dim + LLM_SEQ * LLM_SEQ + LLM_SEQ * vocab)
+    return (weights + io) / MB
+
+
 def _estimate_npu(kinds: tuple = ("cv", "llm")) -> list:
     """NPU: analyzed from the actual execution objects, NOT from ONNX.
 
     CV  -> the torchvision model that bench.py compiles on the fly.
-    LLM -> the compiled artifact directory (weights shards + binary + config).
+    LLM -> the FXB artifact (source/ checkpoint weights + model.fxb) + the model graph for FLOPs.
     """
-    import re
+    import onnx
+    sys.path.insert(0, str(ONNX_DIR))
+    from onnx_analyzer import calculate_total_flops
 
     import torch
     from torch.profiler import ProfilerActivity, profile
 
     bench = _load_module("furiosa_bench", FURIOSA_DIR / "bench.py")
     aflops = _load_module("artifact_flops", FURIOSA_DIR / "artifact_flops.py")
-    fprof = _load_module("furiosa_profile", FURIOSA_DIR / "profile.py")
 
     rows: list = []
     for name in (CV_MODELS if "cv" in kinds else []):
@@ -153,27 +163,38 @@ def _estimate_npu(kinds: tuple = ("cv", "llm")) -> list:
                      "flops_g": flops / 1e9, "memory_mb": (weights_b + io_b) / MB,
                      "flops_source": source})
 
-    for name in (LLM_DIRS if "llm" in kinds else []):
-        art = ROOT / "outputs" / "furiosa_artifacts" / "llm" / name
-        if not (art / "artifact.json").exists():
-            _skip(name, "npu", f"no RNGD artifact at {art.relative_to(ROOT)}")
+    for name in (LLM_MODELS if "llm" in kinds else []):
+        if name in NPU_UNSUPPORTED:
+            _skip(name, "npu", NPU_UNSUPPORTED[name])
             continue
-        # weights: only the param shards artifact.json actually references
-        text = (art / "artifact.json").read_text()
-        referenced = set(re.findall(r"params-[\w.\-=]+\.safetensors", text))
-        weights_b = 0
-        for shard in referenced:
-            p = art / shard
-            if p.is_dir():
-                weights_b += sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
-            elif p.exists():
-                weights_b += p.stat().st_size
-        binary_b = (art / "binary_bundle.zip").stat().st_size if (art / "binary_bundle.zip").exists() else 0
-        mem = (weights_b + binary_b) / MB + NPU_LLM_IO_RESERVED_MB
+        art = ROOT / "outputs" / "furiosa_artifacts" / "llm" / name
+        if name in NPU_SPLIT:   # split_llm.py: bytes it copies to the NPU
+            mem = _split_payload_mb(LLM_MODELS[name])
+        elif (art / "model.fxb").exists():
+            # what the runtime loads = the weight files of source/ (the checkpoint the FXB runs,
+            # FP8 for Qwen3) + the FXB kernel bundle. The KV pool is the runtime's greedy
+            # reservation of the rest of HBM, not a requirement, so it is not part of this.
+            src = art / "source"
+            index = src / "model.safetensors.index.json"
+            files = set(json.loads(index.read_text())["weight_map"].values()) if index.exists() \
+                else {"model.safetensors"}
+            weights_b = sum((src / f).stat().st_size for f in files)
+            mem = (weights_b + (art / "model.fxb").stat().st_size) / MB
+        else:
+            _skip(name, "npu", f"no FXB at {art.relative_to(ROOT)}")
+            continue
 
-        p = fprof.analyze_artifact(str(art), batch_size=1, seq_len=LLM_SEQ, phase="prefill")
+        # FLOPs: the model graph's prefill at LLM_SEQ (same op count as the GPU graph -- FP8
+        # weights change bytes, not FLOPs)
+        onnx_path = ROOT / "outputs" / "gpu_artifacts" / "llm" / gpu_onnx_dir(name) / "model.onnx"
+        if not onnx_path.exists():
+            _skip(name, "npu", f"no ONNX at {onnx_path.relative_to(ROOT)} (FLOPs)")
+            continue
+        flops, _ = calculate_total_flops(onnx.load(str(onnx_path), load_external_data=False),
+                                         batch_size=1, seq_len=LLM_SEQ, model_type="llm",
+                                         gpu_execution_model=True)
         rows.append({"model": name, "kind": "llm", "device": "npu",
-                     "flops_g": p.flops_gflops, "memory_mb": mem})
+                     "flops_g": flops / 1e9, "memory_mb": mem})
     return rows
 
 
@@ -201,8 +222,10 @@ def main() -> int:
     devices = ["gpu", "npu"] if args.device == "both" else [args.device]
     kinds = ("cv", "llm") if args.kind == "both" else (args.kind,)
     rows: list = []
-    for dev in devices:
-        rows += estimate(dev, kinds)
+    # --json 은 표준 출력이 JSON 이어야 해서 분석기가 찍는 경고는 stderr 로 돌린다
+    with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
+        for dev in devices:
+            rows += estimate(dev, kinds)
 
     if args.json:
         rows = [{"request_id": args.request_id or uuid.uuid4().hex,

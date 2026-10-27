@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # Install the RNGD / Furiosa stack.
 #
-# Exists because requirements-rngd.txt MUST be installed with --no-deps, and pip
-# refuses --no-deps inside a requirements file, so there is no way to enforce it
-# from the file itself. Running `pip install -r requirements-rngd.txt` directly
-# fails with ResolutionImpossible -- furiosa-models 2026.2.0 pins
-# furiosa-torch==2026.2.0 while the rest of the SDK is 2026.3.0.
+# Base requirements first, then the Furiosa SDK 2026.4.0 set. Both resolve with
+# normal dependency resolution (the 2026.3.0 SDK needed --no-deps; 2026.4.0 does not).
 #
 # Usage:
 #   ./install-rngd.sh              # install into the active environment
@@ -31,9 +28,8 @@ echo "[1/2] base requirements (with dependency resolution)"
 "$PYTHON" -m pip install -r requirement.txt "${EXTRA_ARGS[@]}"
 echo
 
-echo "[2/2] Furiosa SDK (--no-deps: the SDK's own pins are mutually unsatisfiable)"
-"$PYTHON" -m pip install -r requirements-rngd.txt --no-deps "${EXTRA_ARGS[@]}"
+echo "[2/2] Furiosa SDK 2026.4.0"
+"$PYTHON" -m pip install -r requirements-rngd.txt "${EXTRA_ARGS[@]}"
 echo
 
-echo "Done. 'pip check' will report furiosa-models/furiosa-native-runtime version"
-echo "mismatches -- that is expected and documented in requirements-rngd.txt."
+echo "Done. Check the NPU with: furiosa-smi info (driver/firmware must be 2026.4.0)"

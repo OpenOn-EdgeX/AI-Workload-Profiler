@@ -1,6 +1,6 @@
 {
  "generated_by": "furiosa.torch._db.aten_config.collect_supported_aten_ops + expand_decomposition_rules",
- "sdk_version": "2026.3.0",
+ "sdk_version": "2026.4.0",
  "arch": "rngd",
  "native_overloads": [
   "aten._adaptive_avg_pool2d.default",

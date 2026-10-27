@@ -83,28 +83,30 @@ python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-
 python src/onnx/main.py -model_type text-to-audio -model_name facebook/musicgen-medium -seq_len 512
 ```
 
-### Building RNGD artifacts (LLM)
+### Building RNGD artifacts (LLM) — Furiosa SDK 2026.4 (FXB)
 
-The commands above only *analyze*. To compile a small LLM into an RNGD
-artifact, use `build_artifact.py` in the `rngd` conda env. A finished artifact
-(`artifact.json` + `binary_bundle.zip`) is skipped on re-run; pass `--force` to
-rebuild.
+The commands above only *analyze*. SDK 2026.4 compiles an LLM into an FXB kernel bundle with
+`fxb build`; `build_artifact.py --type llm` wraps it (edge env). A finished `model.fxb` is
+skipped on re-run; pass `--force` to rebuild.
 
 ```bash
-conda activate rngd
-
-python src/furiosa/build_artifact.py --type llm \
-  --model Qwen/Qwen3-0.6B --mode build --max-model-len 128 \
-  --output outputs/furiosa_artifacts/llm/qwen3-0.6b
-
-python src/furiosa/build_artifact.py --type llm \
-  --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 --mode build --max-model-len 128 \
-  --output outputs/furiosa_artifacts/llm/tinyllama-1.1b-chat
+conda activate edge
+python src/furiosa/build_artifact.py --type llm --model llama-3.2-1b \
+  --output outputs/furiosa_artifacts/llm/llama-3.2-1b --max-model-len 2048   # -> model.fxb + source/ + fxb_source.json
+python src/furiosa/build_artifact.py --type llm --model llama-3.2-1b --dry-run  # buckets only
 ```
 
-`--max-model-len 128` matches the default small-bucket length; omitting it
-requests 2048 against a 128 bucket and the build is rejected. For longer
-context, raise it and pass matching `--prefill-bucket` / `--decode-bucket`.
+`--model` is a README name (settings in `src/profiler/model_set.py` `NPU_BUILD`) or an HF id.
+The FXB registry only has 4B+ models (Llama-3.1-8B, Qwen3-4B/8B-FP8, EXAONE-4.0-32B-FP8, ...), so
+the README models build against the nearest entry; `src/furiosa/fxb_compat.py` makes the config /
+`lm_head` fixes that needs and writes them to `source/` (weights are symlinks to the HF cache).
+Qwen3 has no bf16 entry and builds from the official FP8 checkpoints (GPU runs bf16).
+Qwen2.5-0.5B (no Qwen2 entry, no QKV-bias decoder kernel) and EXAONE-4.0-1.2B (the EXAONE-32B-FP8
+kernels do not compile on 2 chips) have no FXB; they run through `src/furiosa/split_llm.py`
+(`model_set.NPU_SPLIT`): embedding, causal mask and RoPE on the CPU, each decoder layer and the
+lm_head as its own furiosa.torch module on the NPU (bf16, prefill only — no KV cache). Load with `model_set.npu_llm_load(<dir>)` ->
+`furiosa_llm.LLM(<dir>/source, fxb=<dir>/model.fxb, devices=[...])`. furiosa-llm does not add a
+BOS token to a text prompt (HF tokenizers do), so compare outputs on the same token ids.
 
 ### Options
 

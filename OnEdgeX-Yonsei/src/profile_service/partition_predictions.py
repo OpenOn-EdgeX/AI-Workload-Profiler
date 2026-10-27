@@ -27,7 +27,8 @@ def _load_yaml(path: Path) -> Any:
         return yaml.safe_load(f)
 
 
-def _conditions(model_type: str, input_shape: list[int]) -> dict[str, int] | None:
+def request_conditions(model_type: str, input_shape: list[int]) -> dict[str, int] | None:
+    """입력 형태 -> model_map.yaml conditions 키 (cv imgHeight/imgWidth, llm promptLen/outputTokens)."""
     if model_type == "cv" and len(input_shape) == 4:
         return {"imgHeight": input_shape[2], "imgWidth": input_shape[3]}
     if model_type == "llm" and len(input_shape) == 3:
@@ -35,9 +36,9 @@ def _conditions(model_type: str, input_shape: list[int]) -> dict[str, int] | Non
     return None
 
 
-def slicewise_workload(model_id: str, model_type: str, input_shape: list[int]) -> str | None:
-    """model_map.yaml 에서 (모델, 입력 형태)에 맞는 SliceWise 워크로드 이름."""
-    conditions = _conditions(model_type, input_shape)
+def slicewise_entry(model_id: str, model_type: str, input_shape: list[int]) -> dict[str, str] | None:
+    """model_map.yaml 에서 (모델, 입력 형태)에 맞는 SliceWise 항목 {workload, modelMatch, runtimeModel}."""
+    conditions = request_conditions(model_type, input_shape)
     if conditions is None:
         return None
     for entry in _load_yaml(MODEL_MAP)["workloads"]:
@@ -46,15 +47,21 @@ def slicewise_workload(model_id: str, model_type: str, input_shape: list[int]) -
         if entry["onedge"]["name"] != model_id or entry["onedge"]["modelType"] != model_type:
             continue
         if all(conditions.get(k) == v for k, v in (entry.get("conditions") or {}).items()):
-            return entry["slicewise"]["workload"]
+            return entry["slicewise"]
     return None
 
 
-def _partitions() -> tuple[str, dict[str, float]]:
-    """(device_model, {파티션 이름: partition_size_mb})"""
-    device = _load_yaml(DEVICE)
-    rules = _load_yaml((DEVICE.parent / device["migRules"]).resolve())
-    return device["gpuModel"], {str(p["name"]): float(p["memoryMb"]) for p in rules["profiles"]}
+def slicewise_workload(model_id: str, model_type: str, input_shape: list[int]) -> str | None:
+    entry = slicewise_entry(model_id, model_type, input_shape)
+    return entry["workload"] if entry else None
+
+
+def device_profiles(device_path: Path = DEVICE) -> tuple[str, list[dict[str, Any]]]:
+    """(device_model, [{name, slices, memory_mb}]) — 장치 정의 + 참조하는 SliceWise mig-rules."""
+    device = _load_yaml(device_path)
+    rules = _load_yaml((Path(device_path).parent / device["migRules"]).resolve())
+    return device["gpuModel"], [{"name": str(p["name"]), "slices": int(p["slices"]),
+                                 "memory_mb": float(p["memoryMb"])} for p in rules["profiles"]]
 
 
 def catalog_batches(model_id: str, model_type: str, input_shape: list[int]) -> list[int]:
@@ -72,7 +79,8 @@ def partition_predictions(model_id: str, model_type: str, input_shape: list[int]
     workload = slicewise_workload(model_id, model_type, input_shape)
     if workload is None:
         return []
-    device_model, partition_size_mb = _partitions()
+    device_model, profiles = device_profiles()
+    partition_size_mb = {p["name"]: p["memory_mb"] for p in profiles}
     catalog = _load_yaml(SLICEWISE_CATALOGS / f"{workload}.yaml")
     order = {name: i for i, name in enumerate(partition_size_mb)}
     rows = []

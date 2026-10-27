@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Static profiler for Furiosa artifacts and source models.
 
-This profiler does not execute artifacts on RNGD.
+This profiler does not execute artifacts on RNGD. The LLM artifact path reads the SDK
+<=2026.3 legacy format (artifact.json + binary_bundle.zip); SDK 2026.4 FXB bundles are
+not analyzed here.
 The output intentionally follows src/onnx_c/profiler's summary format.
 """
 

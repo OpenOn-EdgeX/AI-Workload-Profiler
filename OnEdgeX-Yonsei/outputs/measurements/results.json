@@ -1,5 +1,5 @@
 {
-  "resnet50|gpu": {
+  "resnet50|gpu-ncu": {
     "model": "resnet50",
     "kind": "cv",
     "device": "gpu",
@@ -15,7 +15,7 @@
     },
     "ts": "2026-10-06 04:04:44"
   },
-  "resnet101|gpu": {
+  "resnet101|gpu-ncu": {
     "model": "resnet101",
     "kind": "cv",
     "device": "gpu",
@@ -31,7 +31,7 @@
     },
     "ts": "2026-10-06 04:06:21"
   },
-  "resnet18|gpu": {
+  "resnet18|gpu-ncu": {
     "model": "resnet18",
     "kind": "cv",
     "device": "gpu",
@@ -47,7 +47,7 @@
     },
     "ts": "2026-10-06 04:06:47"
   },
-  "mobilenet_v3_small|gpu": {
+  "mobilenet_v3_small|gpu-ncu": {
     "model": "mobilenet_v3_small",
     "kind": "cv",
     "device": "gpu",
@@ -63,7 +63,7 @@
     },
     "ts": "2026-10-06 04:07:25"
   },
-  "squeezenet1_1|gpu": {
+  "squeezenet1_1|gpu-ncu": {
     "model": "squeezenet1_1",
     "kind": "cv",
     "device": "gpu",
@@ -79,7 +79,7 @@
     },
     "ts": "2026-10-06 04:07:45"
   },
-  "qwen2.5-0.5b-instruct|gpu": {
+  "qwen2.5-0.5b-instruct|gpu-ncu": {
     "model": "qwen2.5-0.5b-instruct",
     "kind": "llm",
     "device": "gpu",
@@ -95,7 +95,7 @@
     },
     "ts": "2026-10-06 11:21:59"
   },
-  "qwen3-0.6b|gpu": {
+  "qwen3-0.6b|gpu-ncu": {
     "model": "qwen3-0.6b",
     "kind": "llm",
     "device": "gpu",
@@ -111,7 +111,7 @@
     },
     "ts": "2026-10-06 11:26:05"
   },
-  "qwen2.5-1.5b|gpu": {
+  "qwen2.5-1.5b|gpu-ncu": {
     "model": "qwen2.5-1.5b",
     "kind": "llm",
     "device": "gpu",
@@ -127,7 +127,7 @@
     },
     "ts": "2026-10-06 11:29:36"
   },
-  "qwen2.5-3b|gpu": {
+  "qwen2.5-3b|gpu-ncu": {
     "model": "qwen2.5-3b",
     "kind": "llm",
     "device": "gpu",
@@ -143,7 +143,7 @@
     },
     "ts": "2026-10-06 11:34:22"
   },
-  "llama-3.2-3b|gpu": {
+  "llama-3.2-3b|gpu-ncu": {
     "model": "llama-3.2-3b",
     "kind": "llm",
     "device": "gpu",
@@ -158,166 +158,6 @@
       "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
     },
     "ts": "2026-10-06 11:38:22"
-  },
-  "resnet50|gpu-ncu": {
-    "model": "resnet50",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 345,
-      "dram_traffic_mb": 206.28759765625,
-      "flops_g": 9.782210168,
-      "tensor_flops_g": 9.435086848,
-      "nontensor_flops_g": 0.34712332,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:10:24"
-  },
-  "resnet101|gpu-ncu": {
-    "model": "resnet101",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 685,
-      "dram_traffic_mb": 337.3680419921875,
-      "flops_g": 18.962362488,
-      "tensor_flops_g": 18.561892352,
-      "nontensor_flops_g": 0.400470136,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:11:38"
-  },
-  "resnet18|gpu-ncu": {
-    "model": "resnet18",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 158,
-      "dram_traffic_mb": 82.381103515625,
-      "flops_g": 4.445069176,
-      "tensor_flops_g": 4.140826624,
-      "nontensor_flops_g": 0.304242552,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:12:04"
-  },
-  "mobilenet_v3_small|gpu-ncu": {
-    "model": "mobilenet_v3_small",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 244,
-      "dram_traffic_mb": 21.5538330078125,
-      "flops_g": 0.316214424,
-      "tensor_flops_g": 0.262275072,
-      "nontensor_flops_g": 0.053939352,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:12:34"
-  },
-  "squeezenet1_1|gpu-ncu": {
-    "model": "squeezenet1_1",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 118,
-      "dram_traffic_mb": 31.5452880859375,
-      "flops_g": 1.181112056,
-      "tensor_flops_g": 1.117913088,
-      "nontensor_flops_g": 0.063198968,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:13:13"
-  },
-  "qwen2.5-0.5b-instruct|gpu-ncu": {
-    "model": "qwen2.5-0.5b-instruct",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1004,
-      "dram_traffic_mb": 1586.8050537109375,
-      "flops_g": 128.35134634,
-      "tensor_flops_g": 127.86335744,
-      "nontensor_flops_g": 0.4879889,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:15:30"
-  },
-  "qwen3-0.6b|gpu-ncu": {
-    "model": "qwen3-0.6b",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1616,
-      "dram_traffic_mb": 2268.5626220703125,
-      "flops_g": 155.917058076,
-      "tensor_flops_g": 155.390574592,
-      "nontensor_flops_g": 0.526483484,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:18:54"
-  },
-  "qwen2.5-1.5b|gpu-ncu": {
-    "model": "qwen2.5-1.5b",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1224,
-      "dram_traffic_mb": 4556.3375244140625,
-      "flops_g": 398.407862884,
-      "tensor_flops_g": 397.318029312,
-      "nontensor_flops_g": 1.089833572,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:21:53"
-  },
-  "qwen2.5-3b|gpu-ncu": {
-    "model": "qwen2.5-3b",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1568,
-      "dram_traffic_mb": 9812.272216796875,
-      "flops_g": 795.244960048,
-      "tensor_flops_g": 793.629425664,
-      "nontensor_flops_g": 1.615534384,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:26:47"
-  },
-  "llama-3.2-3b|gpu-ncu": {
-    "model": "llama-3.2-3b",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1225,
-      "dram_traffic_mb": 10213.584350585938,
-      "flops_g": 827.898225088,
-      "tensor_flops_g": 826.646986752,
-      "nontensor_flops_g": 1.251238336,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-07-21 14:33:12"
   },
   "qwen2.5-0.5b-instruct|npu-artifact": {
     "model": "qwen2.5-0.5b-instruct",
@@ -605,13 +445,14 @@
     "device": "npu",
     "ok": true,
     "metric": {
-      "npu_time_ms": 1.764586615,
+      "npu_time_ms": 1.358301475,
+      "npu_cycles": 2716602.95,
       "device_payload_mb": 48.984527587890625,
       "busy_pe": 4,
       "fusion": 4,
       "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
     },
-    "ts": "2026-07-24 07:18:58"
+    "ts": "2026-10-27 03:54:43"
   },
   "resnet101|npu": {
     "model": "resnet101",
@@ -619,13 +460,14 @@
     "device": "npu",
     "ok": true,
     "metric": {
-      "npu_time_ms": 3.3288305750000005,
+      "npu_time_ms": 2.556545225,
+      "npu_cycles": 5113090.45,
       "device_payload_mb": 85.15933227539062,
       "busy_pe": 4,
       "fusion": 4,
       "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
     },
-    "ts": "2026-07-24 07:19:02"
+    "ts": "2026-10-27 03:57:38"
   },
   "resnet18|npu": {
     "model": "resnet18",
@@ -668,118 +510,6 @@
       "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
     },
     "ts": "2026-07-24 07:19:06"
-  },
-  "efficientnet_b7|gpu": {
-    "model": "efficientnet_b7",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1284,
-      "dram_traffic_mb": 497.775146484375,
-      "flops_g": 14.899356544,
-      "tensor_flops_g": 13.312720896,
-      "nontensor_flops_g": 1.586635648,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 04:10:50"
-  },
-  "vit_b_16|gpu": {
-    "model": "vit_b_16",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 129,
-      "dram_traffic_mb": 242.787109375,
-      "flops_g": 49.08953716,
-      "tensor_flops_g": 48.721035264,
-      "nontensor_flops_g": 0.368501896,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 04:11:16"
-  },
-  "mobilenet_v3_large|gpu": {
-    "model": "mobilenet_v3_large",
-    "kind": "cv",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 297,
-      "dram_traffic_mb": 44.568115234375,
-      "flops_g": 0.8210386,
-      "tensor_flops_g": 0.723582976,
-      "nontensor_flops_g": 0.097455624,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 04:12:02"
-  },
-  "qwen3-1.7b|gpu": {
-    "model": "qwen3-1.7b",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1672,
-      "dram_traffic_mb": 4632.996337890625,
-      "flops_g": 445.613451952,
-      "tensor_flops_g": 444.26067968,
-      "nontensor_flops_g": 1.352772272,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 11:43:08"
-  },
-  "tinyllama-1.1b-chat|gpu": {
-    "model": "tinyllama-1.1b-chat",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1011,
-      "dram_traffic_mb": 2852.71044921875,
-      "flops_g": 269.545209596,
-      "tensor_flops_g": 268.502564864,
-      "nontensor_flops_g": 1.042644732,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 11:45:55"
-  },
-  "llama-3.2-1b|gpu": {
-    "model": "llama-3.2-1b",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 725,
-      "dram_traffic_mb": 3036.5322265625,
-      "flops_g": 319.469810788,
-      "tensor_flops_g": 318.498668544,
-      "nontensor_flops_g": 0.971142244,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 11:47:57"
-  },
-  "exaone-3.5-2.4b-instruct|gpu": {
-    "model": "exaone-3.5-2.4b-instruct",
-    "kind": "llm",
-    "device": "gpu",
-    "ok": true,
-    "metric": {
-      "profiler": "ncu",
-      "kernels": 1371,
-      "dram_traffic_mb": 6014.4140625,
-      "flops_g": 623.402301668,
-      "tensor_flops_g": 621.76362496,
-      "nontensor_flops_g": 1.638676708,
-      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
-    },
-    "ts": "2026-10-06 07:51:51"
   },
   "efficientnet_b7|npu0": {
     "model": "efficientnet_b7",
@@ -830,17 +560,53 @@
     "model": "qwen3-1.7b",
     "kind": "llm",
     "device": "npu",
-    "ok": false,
-    "error": "ValueError: NPU error: Npu npu0pe0-3: EBUSY: Device or resource busy",
-    "ts": "2026-10-06 09:56:10"
+    "ok": true,
+    "metric": {
+      "prompt_tokens": 1,
+      "gen_tokens": 32,
+      "total_tokens": 33,
+      "prefill_tokens": 128,
+      "prefill_time_ms": 5.979020500000001,
+      "prefill_cycles": 11958041.0,
+      "decode_ms_per_token": 3.304627742424243,
+      "decode_eff_bw_gbps": 617.3492522045449,
+      "npu_time_ms": 109.0527155,
+      "busy_pe": 8,
+      "memory_mb": 2609.0,
+      "weights_mb": 1945.6,
+      "io_mb": 1056.0,
+      "binary_mb": null,
+      "dram_used_mb": 47584.0,
+      "kv_pool_mb": 44975.0,
+      "note": "MEASURED only. time: PE cycle counter (prefill / decode phases). memory: runtime load-plan log (weights+binary+IO) + smi DRAM in_use delta (KV pool = runtime greedy reservation, uncappable in SDK). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 07:22:15"
   },
   "llama-3.2-1b|npu0": {
     "model": "llama-3.2-1b",
     "kind": "llm",
     "device": "npu",
-    "ok": false,
-    "error": "ValueError: NPU error: Npu npu0pe0-3: EBUSY: Device or resource busy",
-    "ts": "2026-10-06 09:56:12"
+    "ok": true,
+    "metric": {
+      "prompt_tokens": 1,
+      "gen_tokens": 32,
+      "total_tokens": 33,
+      "prefill_tokens": 128,
+      "prefill_time_ms": 4.1507518333333335,
+      "prefill_cycles": 8301503.666666667,
+      "decode_ms_per_token": 2.7867739494949495,
+      "decode_eff_bw_gbps": 1078.8378109192772,
+      "npu_time_ms": 91.96354033333333,
+      "busy_pe": 8,
+      "memory_mb": 2925.0,
+      "weights_mb": 2867.2,
+      "io_mb": 1056.0,
+      "binary_mb": null,
+      "dram_used_mb": 47584.0,
+      "kv_pool_mb": 44659.0,
+      "note": "MEASURED only. time: PE cycle counter (prefill / decode phases). memory: runtime load-plan log (weights+binary+IO) + smi DRAM in_use delta (KV pool = runtime greedy reservation, uncappable in SDK). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 07:22:30"
   },
   "efficientnet_b7|npu1": {
     "model": "efficientnet_b7",
@@ -1160,7 +926,119 @@
     "error": "FileNotFoundError: Path does not exist: /home/seungwon/Edge/OnEdgeX-Yonsei/outputs/furiosa_artifacts/llm/exaone-3.5-2.4b-instruct",
     "ts": "2026-10-06 10:05:18"
   },
-  "exaone-4.0-1.2b|gpu": {
+  "efficientnet_b7|gpu-ncu": {
+    "model": "efficientnet_b7",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 1284,
+      "dram_traffic_mb": 497.775146484375,
+      "flops_g": 14.899356544,
+      "tensor_flops_g": 13.312720896,
+      "nontensor_flops_g": 1.586635648,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 04:10:50"
+  },
+  "vit_b_16|gpu-ncu": {
+    "model": "vit_b_16",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 129,
+      "dram_traffic_mb": 242.787109375,
+      "flops_g": 49.08953716,
+      "tensor_flops_g": 48.721035264,
+      "nontensor_flops_g": 0.368501896,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 04:11:16"
+  },
+  "mobilenet_v3_large|gpu-ncu": {
+    "model": "mobilenet_v3_large",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 297,
+      "dram_traffic_mb": 44.568115234375,
+      "flops_g": 0.8210386,
+      "tensor_flops_g": 0.723582976,
+      "nontensor_flops_g": 0.097455624,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 04:12:02"
+  },
+  "qwen3-1.7b|gpu-ncu": {
+    "model": "qwen3-1.7b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 1672,
+      "dram_traffic_mb": 4632.996337890625,
+      "flops_g": 445.613451952,
+      "tensor_flops_g": 444.26067968,
+      "nontensor_flops_g": 1.352772272,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 11:43:08"
+  },
+  "tinyllama-1.1b-chat|gpu-ncu": {
+    "model": "tinyllama-1.1b-chat",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 1011,
+      "dram_traffic_mb": 2852.71044921875,
+      "flops_g": 269.545209596,
+      "tensor_flops_g": 268.502564864,
+      "nontensor_flops_g": 1.042644732,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 11:45:55"
+  },
+  "llama-3.2-1b|gpu-ncu": {
+    "model": "llama-3.2-1b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 725,
+      "dram_traffic_mb": 3036.5322265625,
+      "flops_g": 319.469810788,
+      "tensor_flops_g": 318.498668544,
+      "nontensor_flops_g": 0.971142244,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 11:47:57"
+  },
+  "exaone-3.5-2.4b-instruct|gpu-ncu": {
+    "model": "exaone-3.5-2.4b-instruct",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "profiler": "ncu",
+      "kernels": 1371,
+      "dram_traffic_mb": 6014.4140625,
+      "flops_g": 623.402301668,
+      "tensor_flops_g": 621.76362496,
+      "nontensor_flops_g": 1.638676708,
+      "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
+    },
+    "ts": "2026-10-06 07:51:51"
+  },
+  "exaone-4.0-1.2b|gpu-ncu": {
     "model": "exaone-4.0-1.2b",
     "kind": "llm",
     "device": "gpu",
@@ -1175,5 +1053,425 @@
       "note": "hardware-executed via Nsight Compute (tensor-core padding included)"
     },
     "ts": "2026-10-06 11:52:48"
+  },
+  "resnet50|gpu": {
+    "model": "resnet50",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 48.74617004394531,
+      "peak_mem_mb": 64.041015625,
+      "activation_mb": 15.294845581054688,
+      "flops_g": 8.178368512,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:31"
+  },
+  "resnet101|gpu": {
+    "model": "resnet101",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 84.97077941894531,
+      "peak_mem_mb": 101.14013671875,
+      "activation_mb": 16.169357299804688,
+      "flops_g": 15.60281088,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:31"
+  },
+  "efficientnet_b7|gpu": {
+    "model": "efficientnet_b7",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 126.54869079589844,
+      "peak_mem_mb": 146.859375,
+      "activation_mb": 20.310684204101562,
+      "flops_g": 10.339800544,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:32"
+  },
+  "vit_b_16|gpu": {
+    "model": "vit_b_16",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 165.1147003173828,
+      "peak_mem_mb": 185.5634765625,
+      "activation_mb": 20.448776245117188,
+      "flops_g": 33.700783872,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:33"
+  },
+  "mobilenet_v3_large|gpu": {
+    "model": "mobilenet_v3_large",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 10.458053588867188,
+      "peak_mem_mb": 23.44140625,
+      "activation_mb": 12.983352661132812,
+      "flops_g": 0.433183576,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:33"
+  },
+  "mobilenet_v2|gpu": {
+    "model": "mobilenet_v2",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 6.6850128173828125,
+      "peak_mem_mb": 21.22607421875,
+      "activation_mb": 14.541061401367188,
+      "flops_g": 0.601764928,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:33"
+  },
+  "regnet_y_800mf|gpu": {
+    "model": "regnet_y_800mf",
+    "kind": "cv",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 12.26904296875,
+      "peak_mem_mb": 26.8349609375,
+      "activation_mb": 14.56591796875,
+      "flops_g": 1.66883512,
+      "dtype": "bf16",
+      "image_size": 224
+    },
+    "ts": "2026-10-27 02:55:33"
+  },
+  "qwen2.5-0.5b-instruct|gpu": {
+    "model": "qwen2.5-0.5b-instruct",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 942.292724609375,
+      "peak_mem_mb": 999.19921875,
+      "activation_mb": 56.906494140625,
+      "flops_g": 126.489650176,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:35"
+  },
+  "qwen3-0.6b|gpu": {
+    "model": "qwen3-0.6b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 1433.625,
+      "peak_mem_mb": 1494.109375,
+      "activation_mb": 60.484375,
+      "flops_g": 152.64207168,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:37"
+  },
+  "llama-3.2-3b|gpu": {
+    "model": "llama-3.2-3b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 6127.833984375,
+      "peak_mem_mb": 6184.2109375,
+      "activation_mb": 56.376953125,
+      "flops_g": 822.537193728,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:41"
+  },
+  "qwen3-1.7b|gpu": {
+    "model": "qwen3-1.7b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 3875.236328125,
+      "peak_mem_mb": 3936.470703125,
+      "activation_mb": 61.234375,
+      "flops_g": 440.53142336,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:44"
+  },
+  "tinyllama-1.1b-chat|gpu": {
+    "model": "tinyllama-1.1b-chat",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 2098.17578125,
+      "peak_mem_mb": 2118.365234375,
+      "activation_mb": 20.189453125,
+      "flops_g": 264.870354688,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:46"
+  },
+  "llama-3.2-1b|gpu": {
+    "model": "llama-3.2-1b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 2357.12890625,
+      "peak_mem_mb": 2402.068359375,
+      "activation_mb": 44.939453125,
+      "flops_g": 316.400826624,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:47"
+  },
+  "exaone-4.0-1.2b|gpu": {
+    "model": "exaone-4.0-1.2b",
+    "kind": "llm",
+    "device": "gpu",
+    "ok": true,
+    "metric": {
+      "weight_mb": 2440.24560546875,
+      "peak_mem_mb": 2482.39453125,
+      "activation_mb": 42.14892578125,
+      "flops_g": 327.578340736,
+      "dtype": "bf16",
+      "seq_len": 128,
+      "note": "single forward (prefill), not full generation"
+    },
+    "ts": "2026-10-27 02:55:50"
+  },
+  "exaone-4.0-1.2b|npu": {
+    "model": "exaone-4.0-1.2b",
+    "kind": "llm",
+    "device": "npu",
+    "ok": false,
+    "error": "ValueError: engine terminated",
+    "ts": "2026-10-27 03:21:14"
+  },
+  "efficientnet_b7|npu": {
+    "model": "efficientnet_b7",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 1.7335269500000001,
+      "npu_cycles": 3467053.9,
+      "device_payload_mb": 126.5413818359375,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 04:01:29"
+  },
+  "vit_b_16|npu": {
+    "model": "vit_b_16",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 1.22826536,
+      "npu_cycles": 2456530.72,
+      "device_payload_mb": 165.40371704101562,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 04:03:15"
+  },
+  "mobilenet_v3_large|npu": {
+    "model": "mobilenet_v3_large",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 0.310824005,
+      "npu_cycles": 621648.01,
+      "device_payload_mb": 10.723800659179688,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 04:04:43"
+  },
+  "mobilenet_v2|npu": {
+    "model": "mobilenet_v2",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 0.242506695,
+      "npu_cycles": 485013.39,
+      "device_payload_mb": 6.941497802734375,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 04:04:45"
+  },
+  "regnet_y_800mf|npu": {
+    "model": "regnet_y_800mf",
+    "kind": "cv",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "npu_time_ms": 0.47158887,
+      "npu_cycles": 943177.74,
+      "device_payload_mb": 12.529037475585938,
+      "busy_pe": 4,
+      "fusion": 4,
+      "note": "MEASURED only. npu_time_ms from the PE cycle counter (host time excluded); device_payload_mb = weights/consts + IO tensors actually copied to the NPU (smi in_use does not track the eager torch path, so the payload is ground truth). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 04:08:37"
+  },
+  "tinyllama-1.1b-chat|npu0": {
+    "model": "tinyllama-1.1b-chat",
+    "kind": "llm",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "prompt_tokens": 1,
+      "gen_tokens": 32,
+      "total_tokens": 33,
+      "prefill_tokens": 128,
+      "prefill_time_ms": 3.9419939999999998,
+      "prefill_cycles": 7883988.0,
+      "decode_ms_per_token": 2.875590772727273,
+      "decode_eff_bw_gbps": 746.7973775570575,
+      "npu_time_ms": 94.8944955,
+      "busy_pe": 8,
+      "memory_mb": 2128.0,
+      "weights_mb": 2048.0,
+      "io_mb": 288.0,
+      "binary_mb": null,
+      "dram_used_mb": 48352.0,
+      "kv_pool_mb": 46224.0,
+      "note": "MEASURED only. time: PE cycle counter (prefill / decode phases). memory: runtime load-plan log (weights+binary+IO) + smi DRAM in_use delta (KV pool = runtime greedy reservation, uncappable in SDK). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 07:22:22"
+  },
+  "qwen3-0.6b|npu0": {
+    "model": "qwen3-0.6b",
+    "kind": "llm",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "prompt_tokens": 1,
+      "gen_tokens": 32,
+      "total_tokens": 33,
+      "prefill_tokens": 128,
+      "prefill_time_ms": 4.288577833333334,
+      "prefill_cycles": 8577155.666666666,
+      "decode_ms_per_token": 2.5751745252525255,
+      "decode_eff_bw_gbps": 291.911917824787,
+      "npu_time_ms": 84.98075933333334,
+      "busy_pe": 8,
+      "memory_mb": 1092.0,
+      "weights_mb": 716.9,
+      "io_mb": 1056.0,
+      "binary_mb": null,
+      "dram_used_mb": 47584.0,
+      "kv_pool_mb": 46492.0,
+      "note": "MEASURED only. time: PE cycle counter (prefill / decode phases). memory: runtime load-plan log (weights+binary+IO) + smi DRAM in_use delta (KV pool = runtime greedy reservation, uncappable in SDK). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 07:22:08"
+  },
+  "llama-3.2-3b|npu0": {
+    "model": "llama-3.2-3b",
+    "kind": "llm",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "prompt_tokens": 1,
+      "gen_tokens": 32,
+      "total_tokens": 33,
+      "prefill_tokens": 128,
+      "prefill_time_ms": 9.549727666666668,
+      "prefill_cycles": 19099455.333333332,
+      "decode_ms_per_token": 6.558837813131313,
+      "decode_eff_bw_gbps": 1096.8513669291992,
+      "npu_time_ms": 216.44164783333332,
+      "busy_pe": 8,
+      "memory_mb": 6983.0,
+      "weights_mb": 6860.8,
+      "io_mb": 1056.0,
+      "binary_mb": null,
+      "dram_used_mb": 47584.0,
+      "kv_pool_mb": 40601.0,
+      "note": "MEASURED only. time: PE cycle counter (prefill / decode phases). memory: runtime load-plan log (weights+binary+IO) + smi DRAM in_use delta (KV pool = runtime greedy reservation, uncappable in SDK). FLOPs are not measurable on the NPU (no HW counter); they are produced in estimate.py by the graph technique"
+    },
+    "ts": "2026-10-27 07:22:38"
+  },
+  "qwen2.5-0.5b-instruct|npu0": {
+    "model": "qwen2.5-0.5b-instruct",
+    "kind": "llm",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "prefill_tokens": 128,
+      "prefill_time_ms": 3.816477,
+      "prefill_cycles": 7632954.0,
+      "busy_pe": 4,
+      "fusion": 4,
+      "device_payload_mb": 979.667724609375,
+      "npu_weights_mb": 942.292724609375,
+      "compile_s": 20.047094345092773,
+      "last_top1_agree": true,
+      "last_logits_rel_err": 0.025751929730176926,
+      "runner": "split_llm: CPU = embedding, causal mask, RoPE cos/sin; NPU = decoder layers + norm/lm_head",
+      "note": "MEASURED only. prefill only (no KV cache -> no decode). time: PE cycle counter. device_payload_mb: weights of the NPU modules + IO tensors copied to the NPU (smi does not track furiosa.torch, as for CV)"
+    },
+    "ts": "2026-10-27 07:50:55"
+  },
+  "exaone-4.0-1.2b|npu0": {
+    "model": "exaone-4.0-1.2b",
+    "kind": "llm",
+    "device": "npu",
+    "ok": true,
+    "metric": {
+      "prefill_tokens": 128,
+      "prefill_time_ms": 6.811541500000001,
+      "prefill_cycles": 13623083.0,
+      "busy_pe": 4,
+      "fusion": 4,
+      "device_payload_mb": 2465.80810546875,
+      "npu_weights_mb": 2440.24560546875,
+      "compile_s": 26.720648050308228,
+      "last_top1_agree": true,
+      "last_logits_rel_err": 0.0308613870292902,
+      "runner": "split_llm: CPU = embedding, causal mask, RoPE cos/sin; NPU = decoder layers + norm/lm_head",
+      "note": "MEASURED only. prefill only (no KV cache -> no decode). time: PE cycle counter. device_payload_mb: weights of the NPU modules + IO tensors copied to the NPU (smi does not track furiosa.torch, as for CV)"
+    },
+    "ts": "2026-10-27 07:51:26"
   }
 }

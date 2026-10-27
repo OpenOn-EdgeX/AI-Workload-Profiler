@@ -81,7 +81,7 @@ python src/furiosa/bench.py --model mobilenet_v2 --repeat 50
 python src/furiosa/bench.py --model mobilenet_v2 --profile-dir /tmp/prof --json
 ```
 
-Note that `src/furiosa/trace.py` does **not** run against SDK 2026.3.0. It
+(SDK 2026.3.0 기록 — 지금 환경은 2026.4.0.) Note that `src/furiosa/trace.py` does **not** run against SDK 2026.3.0. It
 targets an older API on three counts: `furiosa.native_torch` (module gone),
 `RNGDProfiler` / `RNGDRecordFunction` (renamed to `Profiler` / `RecordFunction`),
 and `EdfModule` / `ir.Edf` (EDF deserialization is no longer exposed in Python).
@@ -140,7 +140,7 @@ the tactic solver:
 EdgeIndex(32) has empty transition cost table
 ```
 
-Measured on this SDK build (2026.3.0):
+Measured on SDK 2026.3.0 (지금 환경은 2026.4.0; CV 지원 aten 연산 목록은 2026.4 에서도 같음):
 
 | model | mode | fusion | result |
 |---|---|---|---|
@@ -233,7 +233,3 @@ of `build_tensor_shapes`, since the heuristic propagation still mangles ViT's
 token dimension (it produced 119.61 GFLOPs against an actual 35.22). Official
 inference is exact wherever the graph has static dims; the heuristic then only
 fills the dynamic remainder, which is what LLM graphs need.
-
-Note that `main_analyzer_only.py` carries its own copy of the same shape
-propagation code and still has the `Flatten` bug at line 869. It is not
-imported anywhere, so it was left alone.

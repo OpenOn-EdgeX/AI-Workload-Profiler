@@ -1,9 +1,6 @@
 ultralytics
-# Pinned to 5.1.0 because furiosa-llm 2026.3.0 hard-requires transformers==5.1.0
-# (its tokenizer imports transformers.tokenization_python, which only exists in
-# the 5.x line). Without this the NPU LLM path fails at LLM() load with
-# "No module named 'transformers.tokenization_python'".
-transformers==5.1.0
+# furiosa-llm 2026.4.0 requires transformers>=5.8.0; pinned to the verified version.
+transformers==5.20.2
 pandas
 diffusers
 fastapi
@@ -17,17 +14,15 @@ onnxscript
 deepspeed
 # Plain `optimum` (not optimum[onnx]): the [onnx] extra pulls optimum-onnx, which
 # pins transformers<4.58 and is therefore mutually exclusive with furiosa-llm's
-# transformers==5.1.0. The ONNX artifacts under outputs/ are already exported, so
+# transformers 5.x. The ONNX artifacts under outputs/ are already exported, so
 # optimum-onnx is not needed here. If you must re-export ONNX, do it in a separate
 # env with transformers<4.58 (pip install 'optimum[onnx]').
 optimum
 accelerate
 
-# furiosa-llm 2026.3.0 runtime dependencies. These are NOT installed by
-# requirements-rngd.txt (that file is installed with --no-deps), and the Furiosa
-# SDK does not pull them here, so they must be listed explicitly or the NPU LLM
-# path fails with a cascade of ModuleNotFoundError (orjson, partial_json_parser,
-# blake3, ...). Installed WITH dependency resolution (unlike the --no-deps SDK).
+# Runtime dependencies of the NPU LLM path (orjson, partial_json_parser, blake3, ...).
+# furiosa-llm 2026.4.0 also pulls most of these itself; kept explicit so the GPU-only
+# install (without requirements-rngd.txt) matches the measured environment.
 blake3
 cachetools
 datasets>=4.0
@@ -41,14 +36,13 @@ ray[default]
 tabulate
 
 # torch is pinned because the RNGD stack requires exactly this version
-# (furiosa-torch 2026.3.0 hard-pins torch==2.10.0). It is also fine for the
+# (furiosa-llm / furiosa-torch 2026.4.0 hard-pin torch==2.10.0). It is also fine for the
 # GPU-only paths, so both targets can share one pin.
 torch==2.10.0
 torchvision==0.25.0
 
-# RNGD / Furiosa packages are kept in requirements-rngd.txt on purpose: the SDK
-# has an internal version conflict that pip cannot resolve, so it has to be
-# installed separately with --no-deps. See that file for details.
+# RNGD / Furiosa packages are in requirements-rngd.txt (SDK 2026.4.0); install both
+# with ./install-rngd.sh.
 #
 # NOTE: furiosa-llm also pins fastapi==0.128.0, pydantic==2.12.5 and
 # uvicorn[standard]==0.30.6 for its serving API. Those are left unpinned above

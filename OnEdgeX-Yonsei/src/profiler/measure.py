@@ -19,7 +19,8 @@ Results go to outputs/measurements/results.json keyed by "<model>|<device>", so
 GPU and NPU passes accumulate independently. NPU holds furiosa:0 exclusively, so
 run it as its own pass:
 
-    python src/profiler/measure.py --device gpu          # 실측 (CUDA)
+    CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+    python src/profiler/measure.py --device gpu          # 실측 (L40S, OnEdgeX 기준 GPU)
     python src/profiler/measure.py --device npu          # 실측 (NPU 단독 점유)
     python src/profiler/measure.py --report              # 예측(estimate.py) + 역검증
 """
@@ -34,7 +35,9 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
+
+import model_set
 
 # Keep the native runtime at INFO: the memory allocation plan (weights / IO / KV)
 # we parse for the memory breakdown is emitted at INFO. We must NOT drop it to warn
@@ -56,27 +59,10 @@ MB = 1024 ** 2
 # All CV models compile at fusion=4 (one uniform group -> one process, no
 # write-once set_fusion headaches). fusion=1 is NOT an option for the resnets
 # (3x3 convs fail to tile in a single PE's SRAM), so 4 is the uniform choice.
-CV_MODELS = {"resnet50": 4, "resnet101": 4, "resnet18": 4,
-             "mobilenet_v3_small": 4, "squeezenet1_1": 4,
-             "efficientnet_b7": 4, "vit_b_16": 4, "mobilenet_v3_large": 4,
-             "mobilenet_v2": 4, "regnet_y_800mf": 4}
-
-LLM_MODELS = {
-    "qwen2.5-0.5b-instruct": "Qwen/Qwen2.5-0.5B-Instruct",
-    "qwen3-0.6b": "Qwen/Qwen3-0.6B",
-    "qwen2.5-1.5b": "Qwen/Qwen2.5-1.5B-Instruct",
-    "qwen2.5-3b": "Qwen/Qwen2.5-3B-Instruct",
-    "llama-3.2-3b": "meta-llama/Llama-3.2-3B-Instruct",
-    "qwen3-1.7b": "Qwen/Qwen3-1.7B",
-    "tinyllama-1.1b-chat": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
-    "llama-3.2-1b": "meta-llama/Llama-3.2-1B",
-    "exaone-4.0-1.2b": "LGAI-EXAONE/EXAONE-4.0-1.2B",
-}
-
-# LLMs the RNGD SDK (2026.3) cannot compile, so they have no artifact to measure.
-NPU_UNSUPPORTED = {
-    "tinyllama-1.1b-chat": "compile fails: einsum_rope_k has no tactic with 4 KV heads (tp 8 and tp 4)",
-}
+CV_FUSION = 4
+CV_MODELS = {name: CV_FUSION for name in model_set.CV_MODELS}   # README 모델 세트 (model_set.py)
+LLM_MODELS = model_set.LLM_MODELS
+NPU_UNSUPPORTED = model_set.NPU_UNSUPPORTED
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -233,15 +219,14 @@ def measure_llm_gpu(hf_id: str, seq_len: int = 128, dtype: str = "bf16") -> dict
 def _npu_used_bytes(smi, device_index: int = 0) -> int:
     """NPU DRAM bytes in use, summed over the device's per-PE memory blocks.
 
-    furiosa-smi exposes memory_utilization().dram().memory() as one MemoryBlock
-    per PE, each with in_use_bytes / total_bytes. This is the NPU analogue of
+    furiosa-smi (2026.4) exposes memory_usage() as {PE range: MemoryInfo}, each with
+    in_use_bytes() / total_bytes(). This is the NPU analogue of
     torch.cuda.max_memory_allocated -- the only hardware-measured resource on the
     NPU (there is no FLOP counter; PE counters report cycles, not ops).
     """
     dev = smi.list_devices()[device_index]
     try:
-        blocks = dev.memory_utilization().dram().memory()
-        return int(sum(b.in_use_bytes() for b in blocks))  # in_use_bytes is a method
+        return int(sum(m.in_use_bytes() for m in dev.memory_usage().values()))
     except Exception:
         return -1
 
@@ -262,7 +247,7 @@ def _quiet_stderr():
 
 
 def _pe_exec_cycles(smi, device_index: int = 0) -> list:
-    pcs = smi.list_devices()[device_index].device_performance_counter().pe_performance_counters()
+    pcs = smi.list_devices()[device_index].performance_counter().values()   # {PE 번호: 카운터}
     return [int(pc.task_execution_cycle()) for pc in pcs]
 
 
@@ -282,8 +267,7 @@ def measure_cv_npu(name: str, fusion: int, bench: Any, device_index: int = 0,
     in estimate.py by the graph technique.
     device_index picks the physical NPU (npu0, npu1, ...).
     """
-    import furiosa_smi_py as smi
-    smi.init()
+    import furiosa_smi as smi
 
     # furiosa:K indexes groups of `fusion` PEs (8 PEs per NPU), so at fusion=4
     # furiosa:1 is npu0 PE4-7, not npu1 -- map the physical NPU to its first group.
@@ -291,7 +275,7 @@ def measure_cv_npu(name: str, fusion: int, bench: Any, device_index: int = 0,
     model, example = bench.build_model(name, image_size, "bf16")
     runnable, lifted = bench.compile_for_rngd(model, example, dev, fusion)
     inputs = [t.to(dev) for t in example]
-    call = (*lifted, *inputs)
+    call = tuple(inputs)   # SDK 2026.4: 모듈이 가중치를 들고 있어 입력만 넘긴다 (lifted 는 payload 계산용)
 
     result = runnable(*call)  # first run: weights/IO land on the NPU
     outs = result if isinstance(result, (list, tuple)) else [result]
@@ -302,7 +286,7 @@ def measure_cv_npu(name: str, fusion: int, bench: Any, device_index: int = 0,
 
     for _ in range(max(0, warmup - 1)):
         runnable(*call)
-    freq_hz = smi.list_devices()[device_index].core_frequency().pe_frequency()[0].frequency() * 1e6
+    freq_hz = smi.list_devices()[device_index].core_frequency()[0] * 1e6   # PE 주파수 MHz
     before = _pe_exec_cycles(smi, device_index)
     for _ in range(repeat):
         runnable(*call)
@@ -323,9 +307,67 @@ def measure_cv_npu(name: str, fusion: int, bench: Any, device_index: int = 0,
                     "produced in estimate.py by the graph technique"}
 
 
+def measure_llm_npu_split(name: str, device_index: int = 0, fusion: int = 4, repeat: int = 3) -> dict:
+    """LLM NPU measurement for models furiosa-llm cannot build (model_set.NPU_SPLIT):
+    prefill only, CPU part (embedding/mask/RoPE) + per-layer NPU modules (src/furiosa/split_llm.py).
+
+      - time   : PE cycle counter over one prefill of LLM_SEQ tokens (NPU work only; the
+                 host<->NPU hops between layers are not in it)
+      - memory : bytes copied to the NPU = weights of the NPU modules + IO tensors (smi in_use
+                 does not track furiosa.torch modules, same as the CV path)
+      - accuracy: last-position logits vs the same model on CPU (bf16)
+    """
+    import furiosa_smi as smi
+    import torch
+
+    split = _load_module("split_llm", ROOT / "src" / "furiosa" / "split_llm.py")
+    from transformers import AutoTokenizer
+
+    hf_id = LLM_MODELS[name]
+    tok = AutoTokenizer.from_pretrained(hf_id)
+    ids = tok("The quick brown fox jumps over the lazy dog. " * 32, return_tensors="pt",
+              add_special_tokens=False).input_ids[:, :LLM_SEQ]
+    run = split.SplitPrefill(hf_id, LLM_SEQ, fusion=fusion, device=f"furiosa:{device_index}")
+    with torch.no_grad():
+        ref = run.model(ids, attention_mask=run.mask, use_cache=False).logits[0, -1].float()
+
+    t0 = time.time()
+    run.build(ids)
+    compile_s = time.time() - t0
+    out = run(ids)   # warm
+
+    freq_hz = smi.list_devices()[device_index].core_frequency()[0] * 1e6
+    before = _pe_exec_cycles(smi, device_index)
+    for _ in range(repeat):
+        out = run(ids)
+    after = _pe_exec_cycles(smi, device_index)
+    deltas = [a - b for a, b in zip(after, before)]
+    peak = max(deltas) if deltas else 0
+    busy_pe = sum(1 for d in deltas if d > peak * 0.1) if peak else 0
+    last = out[0, -1].float()
+    return {"prefill_tokens": int(ids.shape[1]),
+            "prefill_time_ms": (peak / freq_hz / repeat) * 1e3 if freq_hz > 0 else None,
+            "prefill_cycles": peak / repeat if repeat else None,
+            "busy_pe": busy_pe, "fusion": fusion,
+            # smi in_use does not track furiosa.torch modules (as for CV) -> bytes copied to the NPU
+            "device_payload_mb": (run.npu_weight_bytes() + run.io_bytes(ids)) / MB,
+            "npu_weights_mb": run.npu_weight_bytes() / MB,
+            "compile_s": compile_s,
+            "last_top1_agree": bool(last.argmax() == ref.argmax()),
+            "last_logits_rel_err": float((last - ref).norm() / ref.norm()),
+            "runner": f"split_llm: CPU = {split.CPU_PARTS}; NPU = decoder layers + norm/lm_head",
+            "note": "MEASURED only. prefill only (no KV cache -> no decode). time: PE cycle counter. "
+                    "device_payload_mb: weights of the NPU modules + IO tensors copied to the NPU "
+                    "(smi does not track furiosa.torch, as for CV)"}
+
+
 def measure_llm_npu(name: str, artifact_dir: Path, device_index: Optional[int] = None,
                     gen_tokens: int = 32, repeat: int = 3) -> dict:
     """LLM NPU measurement -- MEASURED quantities only (time + memory + tokens).
+
+    SDK 2026.4: artifact_dir holds the FXB from build_artifact.py (model.fxb + fxb_source.json +
+    source/, the HF checkout fixed for the registry fallback) -> LLM(source/, fxb=model.fxb) on the
+    chips the build used (model_set.npu_llm_load). Multi-chip builds sum HBM / PE counters over them.
 
       - memory : real HBM occupancy, measured two ways that cross-check:
                  (a) furiosa-smi DRAM in_use_bytes delta across load (actual bytes
@@ -347,25 +389,18 @@ def measure_llm_npu(name: str, artifact_dir: Path, device_index: Optional[int] =
     import re
     import tempfile
 
-    import furiosa_smi_py as smi
-    smi.init()
-
-    # SDK version-skew shim. furiosa-torch 2026.3.0 dropped TacticKernelModule, but
-    # furiosa-models 2026.2.0 (no 2026.3.0 exists on the index) still imports it at
-    # module load via the quantization-ops chain that LLM() pulls in -> ImportError
-    # before any measurement runs. TacticKernelModule is MoE-only; the dense models
-    # we measure (Qwen/Llama) never construct it. Inject a placeholder so the eager
-    # import resolves; a real MoE load would still fail loudly on first use (None is
-    # not callable), which is the correct signal that this combo can't run MoE.
-    import torch  # noqa: F401  (loads libc10 so furiosa.torch._C resolves)
-    import furiosa.torch as _furiosa_torch
-    if not hasattr(_furiosa_torch, "TacticKernelModule"):
-        _furiosa_torch.TacticKernelModule = None
+    import furiosa_smi as smi
 
     from furiosa_llm import LLM, SamplingParams
 
     ci = device_index if device_index is not None else 0
-    dram_before = _npu_used_bytes(smi, ci)  # HBM in use before the model is on-device
+    source, fxb, devices = model_set.npu_llm_load(artifact_dir, ci)
+    chips = sorted({int(d.split(":")[1]) for d in devices})
+    # HBM in use before the model is on-device (multi-chip builds: summed over their chips)
+    dram_before = sum(_npu_used_bytes(smi, c) for c in chips)
+
+    def _pe_cycles() -> list:   # every PE of every chip the model runs on
+        return [c for chip in chips for c in _pe_exec_cycles(smi, chip)]
 
     # Load with fd-level capture to also read the runtime's allocation plan.
     saved_err, saved_out = os.dup(2), os.dup(1)
@@ -373,41 +408,53 @@ def measure_llm_npu(name: str, artifact_dir: Path, device_index: Optional[int] =
     try:
         os.dup2(tmp.fileno(), 2); os.dup2(tmp.fileno(), 1)
         try:
-            # devices=None -> artifact's own topology (may span npu0+npu1 for dp=2);
-            # explicit index pins load + counter to one physical NPU.
-            # NOTE: this SDK (2026.3.0) has no supported way to cap the KV pool block
-            # count -- num_blocks_per_pp_stage / num_kv_cache_blocks are unimplemented,
-            # so the runtime always reserves all free HBM. kv_pool_mb below reports
-            # that reservation as-measured (it is occupancy, not a requirement).
-            load_kw = {} if device_index is None else {"devices": f"npu:{device_index}:*"}
-            llm = LLM(str(artifact_dir), **load_kw)
+            # Pin load + counters to the chips the FXB was built for ("npu:<chip>:<pe>").
+            # The runtime reserves all free HBM for the KV pool, so kv_pool_mb below is
+            # occupancy as-measured, not a requirement.
+            llm = LLM(source, fxb=fxb, devices=devices)
         finally:
             os.dup2(saved_err, 2); os.dup2(saved_out, 1)
             os.close(saved_err); os.close(saved_out)
     finally:
         tmp.flush(); tmp.seek(0); log = tmp.read(); tmp.close(); os.unlink(tmp.name)
 
-    dram_after = _npu_used_bytes(smi, ci)  # HBM in use with weights + KV resident
+    # HBM in use with weights + KV resident. smi refreshes a few seconds after the load, so wait
+    # until the reading has moved off the pre-load value and holds for 1 s.
+    dram_after, prev = -1, None
+    for _ in range(60):
+        dram_after = sum(_npu_used_bytes(smi, c) for c in chips)
+        if dram_after > dram_before and dram_after == prev:
+            break
+        prev = dram_after
+        time.sleep(1)
     dram_used_mb = ((dram_after - dram_before) / MB) if (dram_before >= 0 and dram_after >= 0) else None
 
-    def _mib(p):
-        m = re.search(p, log)
-        return (float(m.group(1)) * (1024 if m.group(2).lower().startswith("gi") else 1)) if m else None
-    weights = _mib(r"Model weights=([\d.]+)\s*(MiB|GiB)")
-    binary = _mib(r"Binary=([\d.]+)\s*(MiB|GiB)")
-    io_mem = _mib(r"Reserved IO memory=([\d.]+)\s*(MiB|GiB)")
-    kv = _mib(r"KV cache=([\d.]+)\s*(MiB|GiB)")
-    model_footprint = sum(v for v in (weights, binary, io_mem) if v) or None
+    def _mib(p):   # summed over PP ranks / chips (multi-chip loads log one line each)
+        ms = re.findall(p, log)
+        return sum(float(v) * (1024 if u.lower().startswith("gi") else 1) for v, u in ms) if ms else None
+    # SDK 2026.4 load log: weights are printed to 0.1 GiB, the kernel binary is not printed
+    weights = _mib(r"Total size of parameters loaded: ([\d.]+)\s*(MiB|GiB)")
+    binary = None
+    io_mem = _mib(r"target_io_reserve=([\d.]+)\s*(MB|MiB|GiB)")
+    kv = _mib(r"kv_cache_budget=([\d.]+)\s*(MB|MiB|GiB)")
+    # model footprint = HBM the load took (smi) minus the KV pool the runtime reserves greedily:
+    # weights + kernel binary + IO, all measured. Falls back to the log sum without smi.
+    model_footprint = (dram_used_mb - kv) if (dram_used_mb is not None and kv is not None) \
+        else (sum(v for v in (weights, io_mem) if v) or None)
 
     # Two separated phases so the measured time actually validates something:
     #   prefill (long prompt, 1 new token)  -> compute-bound -> checks the FLOPs estimate
     #   decode  (2-token prompt, N tokens)  -> memory-bound  -> checks bytes/token
-    prefill_prompt = ("The quick brown fox jumps over the lazy dog. " * 16).strip()
+    # prefill = exactly LLM_SEQ tokens, the length estimate.py counts the graph FLOPs at
+    from transformers import BatchEncoding
+    prefill_prompt = ("The quick brown fox jumps over the lazy dog. " * 32).strip()
+    ids = llm.tokenizer(prefill_prompt, add_special_tokens=False)["input_ids"][:LLM_SEQ]
+    prefill_ids = BatchEncoding({"input_ids": ids, "attention_mask": [1] * len(ids)})
     sp_prefill = SamplingParams(max_tokens=1, temperature=0.0)
     sp_decode = SamplingParams(max_tokens=gen_tokens, temperature=0.0)
     try:
         with _quiet_stderr():
-            warm_p = llm.generate(prefill_prompt, sp_prefill)  # warm prefill bucket
+            warm_p = llm.generate(prefill_prompt, sp_prefill, prompt_token_ids=prefill_ids)  # warm prefill bucket
             warm_d = llm.generate("hello", sp_decode)          # warm decode path
         outp = warm_p[0] if isinstance(warm_p, (list, tuple)) else warm_p
         n_prefill = len(getattr(outp, "prompt_token_ids", []) or [])
@@ -417,30 +464,36 @@ def measure_llm_npu(name: str, artifact_dir: Path, device_index: Optional[int] =
         n_gen = len(comp[0].token_ids) if comp else gen_tokens
         total_tokens = n_prompt + n_gen
 
-        freq_hz = smi.list_devices()[ci].core_frequency().pe_frequency()[0].frequency() * 1e6
+        freq_hz = smi.list_devices()[ci].core_frequency()[0] * 1e6   # PE 주파수 MHz
 
         # phase A: prefill-dominated (the single decode step is ~1/n_prefill noise)
-        before = _pe_exec_cycles(smi, ci)
+        before = _pe_cycles()
         with _quiet_stderr():
             for _ in range(repeat):
-                llm.generate(prefill_prompt, sp_prefill)
-        after = _pe_exec_cycles(smi, ci)
+                llm.generate(prefill_prompt, sp_prefill, prompt_token_ids=prefill_ids)
+        after = _pe_cycles()
         d_p = [a - b for a, b in zip(after, before)]
         peak_p = max(d_p) if d_p else 0
         prefill_time_s = (peak_p / freq_hz / repeat) if freq_hz > 0 else 0.0
 
         # phase B: decode-dominated
-        before = _pe_exec_cycles(smi, ci)
+        before = _pe_cycles()
         with _quiet_stderr():
             for _ in range(repeat):
                 llm.generate("hello", sp_decode)
-        after = _pe_exec_cycles(smi, ci)
+        after = _pe_cycles()
     finally:
         # release the NPU so the next model can allocate it (the weakref finalizer
         # is non-deterministic; without this the next load hits "No available devices")
         with _quiet_stderr():
             with contextlib.suppress(Exception):
                 llm.shutdown()
+        # shutdown returns before the HBM is handed back; wait for it so the next model's
+        # "before" reading is not taken with this model's KV pool still resident
+        for _ in range(120):
+            if sum(_npu_used_bytes(smi, c) for c in chips) <= dram_before + 64 * MB:
+                break
+            time.sleep(0.5)
 
     deltas = [a - b for a, b in zip(after, before)]
     peak_cyc = max(deltas) if deltas else 0
@@ -467,7 +520,7 @@ def measure_llm_npu(name: str, artifact_dir: Path, device_index: Optional[int] =
             "decode_eff_bw_gbps": decode_eff_bw_gbps,   # weights(meas)/decode-time(meas)
             "npu_time_ms": npu_time_s * 1e3, "busy_pe": busy_pe,
             # --- memory (MEASURED) ---
-            "memory_mb": model_footprint,               # weights+binary+IO, runtime load plan
+            "memory_mb": model_footprint,               # smi DRAM delta - KV pool = weights+binary+IO
             "weights_mb": weights, "io_mb": io_mem, "binary_mb": binary,
             "dram_used_mb": dram_used_mb, "kv_pool_mb": kv,  # smi DRAM delta / runtime reservation
             "note": "MEASURED only. time: PE cycle counter (prefill / decode phases). "
@@ -533,7 +586,8 @@ def _roofline_npu_fpc(rngd: Any, flops_g: float, kind: str, name: str,
 def _load_measured() -> dict:
     """Measured values from results.json, keyed by (model, device).
 
-    GPU: flops_g (ncu HW counter) + memory (torch peak or ncu DRAM traffic).
+    GPU: flops_g = ncu HW counter (<name>|gpu-ncu), memory = torch peak (<name>|gpu).
+         ncu DRAM traffic 은 읽고 쓴 바이트 총량이라 메모리 크기와 비교하지 않는다.
     NPU: memory (device payload / load plan) + time (PE cycle); NO FLOPs
     (no hardware counter). LLM time uses the prefill phase (compute-bound).
     """
@@ -541,20 +595,21 @@ def _load_measured() -> dict:
         return {}
     results = json.loads(RESULTS_PATH.read_text())
 
-    def entry(prefix: str):
-        for k in (prefix, *[k for k in results if k.startswith(prefix)]):
-            v = results.get(k)
-            if v and v.get("ok"):
-                return v["metric"]
-        return None
+    def entry(prefix: str):   # newest ok run among <name>|npu, <name>|npu0, <name>|npu1, ...
+        runs = [v for k, v in results.items()
+                if (k == prefix or (k.startswith(prefix) and k[len(prefix):].isdigit())) and v.get("ok")]
+        return max(runs, key=lambda v: v.get("ts", ""))["metric"] if runs else None
 
     out: dict = {}
     for name in list(CV_MODELS) + list(LLM_MODELS):
-        g = entry(f"{name}|gpu")
-        if g:
+        ncu = results.get(f"{name}|gpu-ncu")
+        ncu = ncu["metric"] if ncu and ncu.get("ok") else None
+        torch_gpu = results.get(f"{name}|gpu")
+        torch_gpu = torch_gpu["metric"] if torch_gpu and torch_gpu.get("ok") else None
+        if ncu or torch_gpu:
             out[(name, "gpu")] = {
-                "flops_g": g.get("flops_g"),
-                "memory_mb": g.get("peak_mem_mb") or g.get("dram_traffic_mb"),
+                "flops_g": (ncu or {}).get("flops_g"),
+                "memory_mb": (torch_gpu or {}).get("peak_mem_mb"),
                 "time_ms": None,
             }
         n = entry(f"{name}|npu")
@@ -608,7 +663,8 @@ def run_report(devices: list) -> int:
                 r["achieved_fpc"] = r["flops_g"] * 1e9 / cyc
             r["full_fpc"] = NPU_PEAK_TFLOPS_PER_PE * 1e3 * (m.get("busy_pe") or NPU_PE_COUNT)
             r["rf_fpc"] = _roofline_npu_fpc(rngd, r["flops_g"], r["kind"], r["model"],
-                                            est.LLM_DIRS.get(r["model"]), CV_MODELS.get(r["model"], 4))
+                                            model_set.gpu_onnx_dir(r["model"]) if r["model"] in LLM_MODELS else None,
+                                            CV_MODELS.get(r["model"], CV_FUSION))
             if r["achieved_fpc"] and r["rf_fpc"]:
                 r["fpc_err"] = 100 * (r["achieved_fpc"] / r["rf_fpc"] - 1)
 
@@ -631,7 +687,7 @@ def run_report(devices: list) -> int:
                       f"| {f(r['full_fpc'],10,0)} {f(r['rf_fpc'],10,0)} {f(r['achieved_fpc'],8,0)} "
                       f"{f(r['fpc_err'],6,1,'%')}")
         else:
-            print(f"\n=== GPU (예측=그래프, 실측=ncu FLOPs / torch mem) ===")
+            print("\n=== GPU (예측=그래프, 실측=ncu FLOPs / torch mem) ===")
             print(f"{'model':22} | {'FLOPs예측':>10} {'FLOPs실측':>10} {'오차':>6} "
                   f"| {'mem예측':>9} {'mem실측':>9} {'오차':>6}")
             print("-" * 84)
@@ -709,11 +765,24 @@ def main() -> int:
                                    check=False)
                 continue
 
+        # A second furiosa-llm engine in the same process reads 0 HBM in use from smi after
+        # its load, so each NPU LLM is measured in its own process.
+        if kind == "llm" and devices == ["npu"]:
+            sel = [n for n in LLM_MODELS if not want or n in want]
+            if len(sel) > 1:
+                import subprocess
+                for n in sel:
+                    subprocess.run([sys.executable, __file__, "--device", args.device,
+                                    "--kind", "llm", "--models", n], check=False)
+                continue
+
         for name, meta in table.items():
             if want and name not in want:
                 continue
             for dev in devices:
                 key = f"{name}|{dev}{npu_index if (dev == 'npu' and npu_explicit) else ''}"
+                if dev == "gpu" and args.profiler == "ncu":
+                    key = f"{name}|gpu-ncu"  # ncu(FLOPs) 와 torch(최대 메모리) 가 서로 덮어쓰지 않게
                 try:
                     if dev == "npu":  # NPU measurement = MEASURED time + memory only
                         if kind == "cv":
@@ -721,9 +790,12 @@ def main() -> int:
                         else:
                             if name in NPU_UNSUPPORTED:
                                 raise RuntimeError(f"NPU unsupported: {NPU_UNSUPPORTED[name]}")
-                            art = ROOT / "outputs" / "furiosa_artifacts" / "llm" / name
-                            m = measure_llm_npu(name, art,
-                                                device_index=npu_index if npu_explicit else None)
+                            if name in model_set.NPU_SPLIT:
+                                m = measure_llm_npu_split(name, device_index=npu_index)
+                            else:
+                                art = ROOT / "outputs" / "furiosa_artifacts" / "llm" / name
+                                m = measure_llm_npu(name, art,
+                                                    device_index=npu_index if npu_explicit else None)
                     elif args.profiler == "ncu":  # GPU measurement = Nsight
                         m = measure_ncu_gpu(kind, name, sys.executable)
                     else:
@@ -745,8 +817,7 @@ def main() -> int:
                     if dev == "npu":
                         # CV: device payload; LLM: runtime load-plan memory. both MEASURED.
                         # time is still recorded in results.json but not shown (not a deliverable).
-                        mem = (m.get("memory_mb") if "total_tokens" in m
-                               else m.get("device_payload_mb")) or 0
+                        mem = m.get("device_payload_mb") or m.get("memory_mb") or 0
                         print(f"{name:22} {'NPU':>6} {mem:>12.1f}", flush=True)
                     else:
                         mem = m.get("peak_mem_mb") or m.get("dram_traffic_mb") or 0

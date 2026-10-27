@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Capture execution traces for Furiosa LLM and CV artifacts on RNGD."""
+"""Capture execution traces for Furiosa LLM and CV artifacts on RNGD.
+
+Reads the SDK <=2026.3 legacy artifact layout (artifact.json + EDF / binary_bundle.zip).
+SDK 2026.4 LLMs ship as FXB bundles (build_artifact.py --type llm) and are not traced here.
+"""
 
 from __future__ import annotations
 

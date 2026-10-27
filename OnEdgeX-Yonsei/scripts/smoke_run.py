@@ -4,13 +4,13 @@
 측정이 아니라 "한 번 돌아가고 출력이 말이 되는가"만 본다:
   CV  : 1x3x224x224 bf16 forward (pretrained). CPU fp32 참조와 출력 cosine 비교.
   LLM : 채팅 프롬프트 1개로 16 토큰 greedy 생성. 생성 텍스트를 그대로 보여준다.
-        GPU = HF transformers, NPU = furiosa_llm.LLM(아티팩트) (Python API, serve 아님).
+        GPU = HF transformers, NPU = furiosa_llm.LLM(HF id, fxb=...) (Python API, serve 아님).
 
 각 (모델, 디바이스)는 자식 프로세스 하나에서 돈다. NPU 네이티브 런타임이 종료 시
 죽거나 set_fusion 이 프로세스당 1회라서, 한 모델의 실패가 나머지를 막지 않게 하려는 것.
 자식 로그는 outputs/measurements/smoke_logs/, 결과는 outputs/measurements/smoke.json.
 
-    CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 python scripts/smoke_run.py --device gpu
+    CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 python scripts/smoke_run.py --device gpu   # L40S
     python scripts/smoke_run.py --device npu                 # npu0
     python scripts/smoke_run.py --device npu --models qwen3-1.7b --profile
 """
@@ -33,19 +33,9 @@ TRACE_DIR = OUT_DIR / "npu_trace"
 RESULTS_PATH = OUT_DIR / "smoke.json"
 MARK = "@@SMOKE "
 
-CV_MODELS = ["resnet50", "resnet101", "efficientnet_b7", "vit_b_16", "mobilenet_v3_large",
-             "mobilenet_v2", "regnet_y_800mf"]
-
-# name -> HF id. name 은 NPU 아티팩트 디렉토리 이름(outputs/furiosa_artifacts/llm/<name>)이기도 하다.
-LLM_MODELS = {
-    "qwen2.5-0.5b-instruct": "Qwen/Qwen2.5-0.5B-Instruct",
-    "qwen3-0.6b": "Qwen/Qwen3-0.6B",
-    "qwen3-1.7b": "Qwen/Qwen3-1.7B",
-    "tinyllama-1.1b-chat": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
-    "llama-3.2-1b": "meta-llama/Llama-3.2-1B",
-    "llama-3.2-3b": "meta-llama/Llama-3.2-3B",
-    "exaone-4.0-1.2b": "LGAI-EXAONE/EXAONE-4.0-1.2B",
-}
+sys.path.insert(0, str(ROOT / "src" / "profiler"))
+from model_set import CV_MODELS, LLM_MODELS, NPU_UNSUPPORTED, npu_llm_load  # noqa: E402  README 모델 세트
+CV_MODELS = list(CV_MODELS)
 
 QUESTION = "What is the capital of France?"
 MAX_TOKENS = 16
@@ -89,7 +79,7 @@ def child_cv(name: str, device: str, npu: int, fusion: int) -> dict:
         torch.cuda.synchronize()
         return {**_cv_compare(out, ref), "where": torch.cuda.get_device_name(0)}
 
-    # NPU: measure.py 와 같은 경로 (bench.prepare_for_rngd -> bf16 -> DfgModule 컴파일).
+    # NPU: measure.py 와 같은 경로 (bench.prepare_for_rngd -> bf16 -> CompileModule 컴파일).
     # bench.build_model 은 weights=None 이라 같은 단계를 pretrained 가중치로 밟는다.
     import importlib.util
     spec = importlib.util.spec_from_file_location("furiosa_bench", ROOT / "src" / "furiosa" / "bench.py")
@@ -102,7 +92,7 @@ def child_cv(name: str, device: str, npu: int, fusion: int) -> dict:
     xb = x.to(torch.bfloat16)
     model = bench.prepare_for_rngd(getattr(tvm, name)(weights="DEFAULT").eval()).to(torch.bfloat16)
     runnable, lifted = bench.compile_for_rngd(model, (xb,), dev, fusion)
-    out = runnable(*lifted, xb.to(dev))
+    out = runnable(xb.to(dev))
     out = out[0] if isinstance(out, (list, tuple)) else out
     # 참조 = NPU 에 올라간 것과 같은 (prepare_for_rngd 된) 모델의 CPU fp32 출력
     with torch.no_grad():
@@ -128,23 +118,17 @@ def child_llm(name: str, device: str, npu: int) -> dict:
         return {"text": text, "where": torch.cuda.get_device_name(0), "source": hf_id}
 
     art = ART_DIR / name
-    if not (art / "artifact.json").exists():
-        raise FileNotFoundError(f"NPU 아티팩트 없음: {art} (build_artifact.py 로 먼저 빌드)")
+    fxb = art / "model.fxb"
+    if not fxb.exists():
+        raise FileNotFoundError(f"NPU FXB 없음: {fxb} (build_artifact.py --type llm 로 먼저 빌드)")
 
-    # SDK skew shim: furiosa-models 2026.2.0 이 furiosa-torch 2026.3.0 에서 사라진
-    # TacticKernelModule 을 import 한다 (MoE 전용, dense 모델엔 무해). measure.py 와 동일.
-    import torch  # noqa: F401  (libc10 먼저 로드)
-    import furiosa.torch as _ft
-    if not hasattr(_ft, "TacticKernelModule"):
-        _ft.TacticKernelModule = None
     from furiosa_llm import LLM, SamplingParams
 
-    # 아티팩트 config.json 엔 원본 이름이 없다; params 파일명이 원본 가중치를 적고 있음
-    # (예: params-Llama-3.2-3B-Instruct-llama-28L-W16A16KV16-shard_size=...).
-    params = sorted(p.name for p in art.glob("params-*.safetensors"))
-    source = params[0].split("-shard_size")[0] if params else str(art)
+    # SDK 2026.4: FXB 는 커널만 담는다. 가중치는 build_artifact.py 가 만든 source/ (HF 캐시 symlink
+    # + 대체 항목용 config) 에서 읽고, 빌드 때 정한 칩 수만큼 npu 부터 쓴다.
+    source, fxb, devices = npu_llm_load(art, npu)
     # with 블록을 벗어날 때 shutdown -> --profile 이면 이때 profile.json 이 쓰인다.
-    with LLM(str(art), devices=f"npu:{npu}:*") as llm:
+    with LLM(source, fxb=fxb, devices=devices) as llm:
         outs = llm.generate([_prompt(llm.tokenizer)],
                             SamplingParams(temperature=0.0, max_tokens=MAX_TOKENS))
         text = outs[0].outputs[0].text
@@ -205,7 +189,8 @@ def main() -> int:
     jobs = [(k, n, d) for k in kinds
             for n in (CV_MODELS if k == "cv" else LLM_MODELS)
             if not want or n in want
-            for d in devices]
+            for d in devices
+            if not (k == "llm" and d == "npu" and n in NPU_UNSUPPORTED)]
     unknown = (want or set()) - set(CV_MODELS) - set(LLM_MODELS)
     if unknown:
         p.error(f"모르는 모델: {sorted(unknown)}. 가능: {CV_MODELS + list(LLM_MODELS)}")

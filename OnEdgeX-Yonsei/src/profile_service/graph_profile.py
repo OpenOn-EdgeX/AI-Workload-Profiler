@@ -31,7 +31,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 ONNX_DIR = ROOT / "src" / "onnx"
 # LLM ONNX export 는 transformers<4.58 + optimum-onnx 가 필요해서 setup.sh 가 만든
-# 별도 venv 에서 돌린다 (edge env 는 furiosa-llm 때문에 transformers 5.1.0).
+# 별도 venv 에서 돌린다 (edge env 는 furiosa-llm 2026.4 때문에 transformers 5.x).
 ONNX_EXPORT_PYTHON = ROOT / ".venv-onnx" / "bin" / "python"
 LLM_EXPORT_TIMEOUT_S = 3600
 

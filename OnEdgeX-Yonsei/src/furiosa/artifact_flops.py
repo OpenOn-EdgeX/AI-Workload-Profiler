@@ -191,7 +191,6 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
             w = shapes.get(args[1][1]) if isinstance(args[1], tuple) else None
             if inp and w and len(inp) == 4 and len(w) == 4:
                 stride, padding, dilation = args[3], args[4], args[5]
-                groups = args[8] if len(args) > 8 else 1
                 n, _, h, wd = inp
                 c_out, c_in_g, kh, kw = w
                 h_out = math.floor((h + 2 * padding[0] - dilation[0] * (kh - 1) - 1) / stride[0]) + 1

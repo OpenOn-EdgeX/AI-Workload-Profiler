@@ -4,14 +4,16 @@
 Unlike trace.py, which replays a pre-built EDF artifact, this compiles from a
 torch model through the current SDK path and times it on device:
 
-    torch.export -> DfgModule -> lower -> compile_to_runnable -> run
+    torch.export -> furiosa.torch.CompileModule.from_exported -> .to(device) -> run (SDK 2026.4)
 
-Two SDK details this has to work around:
+SDK details:
 
-  * torch.export lifts parameters and buffers into graph inputs, and the
-    compiled Runnable does not bundle them. They must be passed positionally,
-    in graph-signature order, ahead of the user inputs.
+  * The compiled CompileModule holds the parameters/buffers itself, so it is
+    called with the user inputs only. The lifted tensors are still returned by
+    compile_for_rngd -- measure.py counts them as the on-device weight payload.
   * Devices are named furiosa:N (N over PEs, 8 per chip), not npu:N.
+  * Do not set TORCH_DEVICE_BACKEND_AUTOLOAD=0 here: it also skips registering
+    the furiosa device ("Expected one of cpu, cuda, ... device type: furiosa").
 
 Example:
     python src/furiosa/bench.py --model resnet50
@@ -167,7 +169,11 @@ def compile_for_rngd(
     model: Any, example: Sequence[Any], device: str, fusion: int = 1
 ) -> Tuple[Any, List[Any]]:
     """
-    Compile a torch model to an RNGD Runnable placed on `device`.
+    Compile a torch model for RNGD and place it on `device`.
+
+    Returns (module, lifted): call module(*inputs); lifted = the parameters and
+    buffers torch.export lifted out of the graph (now carried inside the module),
+    returned only so callers can count the device weight payload.
 
     `fusion` fuses that many PEs into one logical device, which multiplies the
     SRAM available to a single operator. At the SDK default of 1 PE, large 3x3
@@ -199,7 +205,8 @@ def compile_for_rngd(
 
     with torch.no_grad():
         ep = torch.export.export(model, tuple(example))
-        runnable = ft.DfgModule.from_exported(ep).lower().compile_to_runnable().to(device)
+        runnable = ft.CompileModule.from_exported(ep)
+        runnable.to(device)
 
     lifted = [t.to(device) for t in _lifted_inputs(ep)]
     return runnable, lifted
@@ -217,7 +224,7 @@ def compile_via_torch_compile(
     Compile with torch.compile and the Furiosa backend.
 
     This is the path the video_runtime stack uses. Unlike the monolithic
-    DfgModule route it partitions the graph, so a subgraph the compiler cannot
+    export route (compile_for_rngd) it partitions the graph, so a subgraph the compiler cannot
     lower does not fail the whole model -- with eager_fallback it runs on the
     host instead. Whole ResNet50 needs this: even at fusion=8 the single-DFG
     route dies inside the tactic solver ("empty transition cost table").
@@ -271,7 +278,7 @@ def benchmark(
     compile_s = time.perf_counter() - t0
 
     inputs = [t.to(device) for t in example]
-    call_args = (*lifted, *inputs)
+    call_args = tuple(inputs)
 
     with torch.no_grad():
         for _ in range(max(0, warmup)):

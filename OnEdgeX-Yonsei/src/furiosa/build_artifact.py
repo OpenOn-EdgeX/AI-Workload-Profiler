@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Build Furiosa RNGD artifacts for LLM and CV models."""
+"""Build Furiosa RNGD artifacts (SDK 2026.4).
+
+  llm : `fxb build <output>/source <output>/model.fxb` -- an FXB kernel bundle. source/ is the HF
+        checkout (symlinks) with the config/lm_head fixes the registry fallback needs
+        (fxb_compat.py); furiosa_llm.LLM(<output>/source, fxb=<output>/model.fxb) loads both.
+        --model is a README name (settings from src/profiler/model_set.py NPU_BUILD) or an HF id.
+  cv  : torch.export -> Furiosa rewrites -> furiosa.torch compiler -> EDF (or graph only with
+        --skip-compile, which is what artifact_flops.py reads).
+"""
 
 from __future__ import annotations
 
 import argparse
 import copy
-import contextlib
 import json
 import math
 import operator
 import os
 import re
-import shutil
 import shlex
 import subprocess
 import sys
@@ -20,13 +26,12 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_MODEL = "furiosa-ai/Qwen2.5-0.5B-Instruct"
 THIS_DIR = Path(__file__).resolve().parent
 ROOT = THIS_DIR.parents[1]
 DEFAULT_ARTIFACT_ROOT = ROOT / "outputs" / "furiosa_artifacts"
-DEFAULT_LLM_OUTPUT = DEFAULT_ARTIFACT_ROOT / "llm" / "qwen2.5-0.5b-instruct"
-DEFAULT_SMALL_LLM_BUCKET_LEN = int(os.getenv("FURIOSA_SMALL_LLM_BUCKET_LEN", "128"))
-RNGD_PES_PER_NPU = 8
+FXB_NAME = "model.fxb"
+FXB_SOURCE = "fxb_source.json"   # model.fxb 옆: {"model", "hf_id", "source", "chips", "changes", "furiosa_llm"}
+FXB_SOURCE_DIR = "source"         # fxb_compat.prepare_source 가 만든 로컬 모델 폴더 (LLM(<이 폴더>, fxb=...))
 
 
 def ensure_stdlib_profile_module() -> None:
@@ -50,102 +55,22 @@ def ensure_stdlib_profile_module() -> None:
         sys.path = saved_path
 
 
-def remove_local_furiosa_from_pythonpath(env: dict[str, str]) -> dict[str, str]:
-    pythonpath = env.get("PYTHONPATH")
-    if not pythonpath:
-        return env
-
-    cleaned = []
-    for entry in pythonpath.split(os.pathsep):
-        if not entry:
-            continue
-        try:
-            if Path(entry).resolve() == THIS_DIR:
-                continue
-        except OSError:
-            pass
-        cleaned.append(entry)
-    if cleaned:
-        env["PYTHONPATH"] = os.pathsep.join(cleaned)
-    else:
-        env.pop("PYTHONPATH", None)
-    return env
-
-
-def _shim_tactic_kernel_module() -> None:
-    """Bridge a rename that breaks furiosa-llm on SDK 2026.3.0.
-
-    furiosa-torch 2026.3.0 renamed TacticKernelModule to TclModule, but
-    furiosa-models is still pinned at 2026.2.0 (no 2026.3.0 was ever published)
-    and imports the old name, so `from furiosa.torch import TacticKernelModule`
-    raises ImportError and the whole LLM path dies at import time.
-
-    Aliasing the new class under the old name is enough: furiosa-models only
-    uses it as a base class for its MoE operator.
-    """
-    try:
-        import torch  # noqa: F401  (loads libc10 for furiosa.torch._C)
-        import furiosa.torch as furiosa_torch
-    except ImportError:
-        return
-
-    if not hasattr(furiosa_torch, "TacticKernelModule") and hasattr(furiosa_torch, "TclModule"):
-        furiosa_torch.TacticKernelModule = furiosa_torch.TclModule
-
-
-def _build_worker_setup() -> None:
-    """Per-process setup for the build: SDK shim, then pin the furiosa device.
-
-    Tracing opens a stream on the *current* furiosa device (thread-local, default
-    furiosa:0). If another process holds that NPU, the open panics across the FFI
-    boundary and the Ray worker dies with SIGABRT -- so point it at --npu instead.
-    The index comes from FURIOSA_BUILD_NPU (Ray cannot export a partial as the hook).
-    At fusion=1 furiosa:N counts PEs, not chips (furiosa:8 = npu1 PE0), hence * 8.
-    """
-    _shim_tactic_kernel_module()
-    import torch
-
-    npu = int(os.environ.get("FURIOSA_BUILD_NPU", "0"))
-    torch.furiosa.exchange_device(torch.device("furiosa", npu * RNGD_PES_PER_NPU))
-
-
-@contextlib.contextmanager
-def safe_llm_import_context() -> Any:
-    saved_cwd = os.getcwd()
-    saved_path = list(sys.path)
-    try:
-        sys.path = [
-            entry
-            for entry in sys.path
-            if Path(entry or saved_cwd).resolve() != THIS_DIR
-        ]
-        os.chdir(ROOT)
-        ensure_stdlib_profile_module()
-        _shim_tactic_kernel_module()
-        yield
-    finally:
-        os.chdir(saved_cwd)
-        sys.path = saved_path
-
-
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build a Furiosa RNGD artifact.")
+    parser = argparse.ArgumentParser(description="Build a Furiosa RNGD artifact (SDK 2026.4).")
     parser.add_argument("--type", choices=["auto", "llm", "cv"], default="auto", help="Artifact type to build.")
-    parser.add_argument("--model", default=os.getenv("FURIOSA_MODEL_ID", DEFAULT_MODEL))
-    parser.add_argument("--model-tpye", dest="model", help=argparse.SUPPRESS)
-    parser.add_argument("--revision", default=os.getenv("FURIOSA_MODEL_REVISION"))
+    parser.add_argument("--model", required=True,
+                        help="LLM: README name (src/profiler/model_set.py) or Hugging Face id. CV: torchvision model name.")
     parser.add_argument(
         "--mode",
-        choices=["auto", "download-prebuilt", "build"],
-        default=os.getenv("FURIOSA_ARTIFACT_MODE", "auto"),
-        help="auto downloads Furiosa prebuilt artifacts and builds regular HF models.",
+        choices=["build", "download"],
+        default="build",
+        help="LLM: build = fxb build; download = fxb download <repo> (prebuilt FXB into the FXB cache).",
     )
-    parser.add_argument("--download", action="store_true", help="Alias for --mode download-prebuilt.")
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=Path(os.getenv("FURIOSA_ARTIFACT_DIR")) if os.getenv("FURIOSA_ARTIFACT_DIR") else None,
-    )
+    parser.add_argument("--output", type=Path, help="Output directory (default outputs/furiosa_artifacts/<type>/<name>).")
+    parser.add_argument("--force", action="store_true",
+                        help="Rebuild even if the output already exists. By default a finished build is skipped.")
+    parser.add_argument("--dry-run", action="store_true")
+    # -- CV
     parser.add_argument("--image-size", type=int, default=224, help="CV input image size.")
     parser.add_argument("--split", action="store_true", help="For CV, build one EDF per model stage/block.")
     parser.add_argument(
@@ -161,55 +86,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verify-rewrites", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--rewrite-rtol", type=float, default=1e-4)
     parser.add_argument("--rewrite-atol", type=float, default=1e-4)
-    parser.add_argument("--name", default=os.getenv("FURIOSA_ARTIFACT_NAME"))
-    parser.add_argument("-tp", "--tensor-parallel-size", type=int, default=int(os.getenv("FURIOSA_TP", "8")))
-    parser.add_argument("-pp", "--pipeline-parallel-size", type=int, default=int(os.getenv("FURIOSA_PP", "1")))
-    parser.add_argument("--max-model-len", type=int, default=int(os.getenv("FURIOSA_MAX_MODEL_LEN", "2048")))
-    parser.add_argument(
-        "--model-dtype",
-        choices=["auto", "bfloat16", "float16", "float32"],
-        default=os.getenv("FURIOSA_MODEL_DTYPE", "bfloat16"),
-        help="LLM model/KV-cache dtype hint. Default bfloat16 keeps Furiosa CausalModelServer tracing consistent.",
-    )
-    parser.add_argument("--prefill-bucket", action="append", default=[], help="batch,context pair. Example: 1,128")
-    parser.add_argument("--decode-bucket", action="append", default=[], help="batch,context pair. Example: 1,2048")
-    parser.add_argument("--append-bucket", action="append", default=[], help="batch,attention,input_ids triple. Example: 1,1024,128")
-    parser.add_argument("--tokenwise-seq-len", action="append", type=int, default=[])
-    parser.add_argument(
-        "--skip-q-len",
-        action="append",
-        type=int,
-        default=[],
-        help="With the preset buckets: drop every bucket whose tokenwise q_len (batch x input "
-             "tokens) is this value -- for a shape the compiler has no tactic for "
-             "(EXAONE-4.0-1.2B: 2).",
-    )
-    parser.add_argument(
-        "--bucket-mode",
-        choices=["small", "preset"],
-        default=os.getenv("FURIOSA_BUCKET_MODE", "small"),
-        help="LLM bucket policy. small compiles a minimal bucket set first; preset uses Furiosa's full model preset.",
-    )
-    parser.add_argument("--num-hidden-layers", type=int, help="LLM smoke-test override for config.num_hidden_layers.")
-    parser.add_argument("--num-compile-workers", type=int)
-    parser.add_argument("--num-pipeline-builder-workers", type=int)
-    parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--trust-remote-code", action="store_true")
-    parser.add_argument("--no-bundle-binaries", action="store_true")
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Rebuild even if a complete artifact already exists at --output. "
-             "By default a finished artifact is skipped so re-running a batch is cheap.",
-    )
-    parser.add_argument("--npu", type=int, default=int(os.getenv("FURIOSA_BUILD_NPU", "0")),
-                        help="LLM build: physical NPU the tracing step opens (default 0). It must "
-                             "not be held by another process.")
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
-    if args.download:
-        args.mode = "download-prebuilt"
-    return args
+    # -- LLM (passed through to fxb build, same names)
+    parser.add_argument("-tp", "--tensor-parallel-size", type=int, help="PEs per tensor-parallel group (default: model preset)")
+    parser.add_argument("-pp", "--pipeline-parallel-size", type=int)
+    parser.add_argument("--max-model-len", type=int)
+    parser.add_argument("-O", "--optim-level", choices=["O0", "O1", "O2", "O3"],
+                        help="bucket filtering: O0 minimal .. O3 full (fxb default O3)")
+    parser.add_argument("--tokenwise-buckets")
+    parser.add_argument("--attention-buckets")
+    parser.add_argument("--exclude-attention-buckets")
+    parser.add_argument("--concurrency", type=int, help="parallel kernel compilations")
+    parser.add_argument("--compiler-cache-dir", type=Path)
+    return parser.parse_args()
+
 
 
 def safe_name(value: str) -> str:
@@ -232,283 +121,8 @@ def resolve_artifact_type(args: argparse.Namespace) -> str:
 def default_output_for(args: argparse.Namespace, artifact_type: str) -> Path:
     if args.output is not None:
         return args.output
-    if artifact_type == "cv":
-        return DEFAULT_ARTIFACT_ROOT / "cv" / safe_name(args.model)
-    if args.model == DEFAULT_MODEL:
-        return DEFAULT_LLM_OUTPUT
-    return DEFAULT_ARTIFACT_ROOT / "llm" / safe_name(args.model)
+    return DEFAULT_ARTIFACT_ROOT / artifact_type / safe_name(args.model.split("/")[-1])
 
-
-def parse_int_tuple(value: str, expected_len: int, flag: str) -> tuple[int, ...]:
-    try:
-        parsed = tuple(int(item) for item in value.split(","))
-    except Exception as exc:
-        raise ValueError(f"Invalid {flag} value: {value}") from exc
-    if len(parsed) != expected_len or any(item <= 0 for item in parsed):
-        raise ValueError(f"Invalid {flag} value: {value}")
-    return parsed
-
-
-def has_explicit_llm_buckets(args: argparse.Namespace) -> bool:
-    return bool(args.prefill_bucket or args.decode_bucket or args.append_bucket or args.tokenwise_seq_len)
-
-
-def small_llm_bucket_len(args: argparse.Namespace) -> int:
-    if args.max_model_len:
-        return max(1, min(DEFAULT_SMALL_LLM_BUCKET_LEN, int(args.max_model_len)))
-    return DEFAULT_SMALL_LLM_BUCKET_LEN
-
-
-def small_llm_append_input_len(bucket_len: int) -> int:
-    if bucket_len <= 2:
-        return 1
-    return max(2, min(bucket_len - 1, bucket_len // 2))
-
-
-def apply_llm_bucket_defaults(args: argparse.Namespace) -> None:
-    if args.mode == "download-prebuilt" or args.bucket_mode != "small":
-        return
-
-    bucket_len = small_llm_bucket_len(args)
-    append_input_len = small_llm_append_input_len(bucket_len)
-    if not args.prefill_bucket:
-        args.prefill_bucket = [f"1,{bucket_len}"]
-    if not args.decode_bucket:
-        args.decode_bucket = [f"1,{bucket_len}"]
-    if not args.append_bucket:
-        args.append_bucket = [f"1,{bucket_len},{append_input_len}"]
-    if not args.tokenwise_seq_len:
-        args.tokenwise_seq_len = sorted({1, append_input_len, bucket_len})
-
-
-def has_python_api_only_options(args: argparse.Namespace) -> bool:
-    return bool(args.append_bucket or args.tokenwise_seq_len or args.skip_q_len
-                or (args.model_dtype and args.model_dtype != "auto"))
-
-
-def preset_without_q_lens(args: argparse.Namespace, skip: set[int]) -> tuple[list, list, list, list]:
-    """The preset furiosa-llm would pick for this model, minus every bucket whose
-    tokenwise q_len (batch x input tokens) is in `skip`.
-
-    find_preset falls back to the nearest preset of the same model_type, so
-    EXAONE-4.0-1.2B gets the EXAONE-4.0-32B buckets, whose q_len 2 (tokenwise 2,
-    batch-2 decode) has no einsum_rope_q tactic at head_dim 64. Keeping the rest
-    of the preset keeps the artifact comparable with the other models' builds.
-    """
-    from transformers import AutoConfig
-    from furiosa_llm.artifact.presets import filter_preset_by_max_model_len, find_preset
-
-    config = AutoConfig.from_pretrained(args.model, revision=args.revision,
-                                        trust_remote_code=args.trust_remote_code)
-    preset = find_preset(config.model_type, config.hidden_size, config.intermediate_size,
-                         is_generative=True)
-    if preset is None:
-        raise SystemExit(f"--skip-q-len: no bucket preset for model_type={config.model_type}")
-    preset = filter_preset_by_max_model_len(preset, args.max_model_len)
-    # q_len per bucket: prefill (batch, seq) -> batch*seq, decode (batch, ctx) -> batch
-    # (one new token each), append (batch, attn, input) -> batch*input.
-    return (
-        [b for b in preset.prefill_buckets if b[0] * b[1] not in skip],
-        [b for b in preset.decode_buckets if b[0] not in skip],
-        [b for b in preset.append_buckets if b[0] * b[2] not in skip],
-        [s for s in preset.tokenwise_seq_lens if s not in skip],
-    )
-
-
-def llm_hf_overrides(args: argparse.Namespace) -> dict[str, Any]:
-    overrides: dict[str, Any] = {}
-    if args.model_dtype and args.model_dtype != "auto":
-        overrides["torch_dtype"] = args.model_dtype
-    if args.num_hidden_layers:
-        overrides["num_hidden_layers"] = args.num_hidden_layers
-    return overrides
-
-
-def preflight_llm_model(args: argparse.Namespace) -> None:
-    if args.mode == "download-prebuilt":
-        return
-    aliases: dict[str, Any] = {}
-    model_type = ""
-    try:
-        ensure_stdlib_profile_module()
-        from transformers import AutoConfig
-
-        config = AutoConfig.from_pretrained(
-            args.model,
-            trust_remote_code=args.trust_remote_code,
-            revision=args.revision,
-        )
-        config_dict = config.to_dict()
-        model_type = str(config_dict.get("model_type", ""))
-        aliases = {
-            "max_position_embeddings": config_dict.get("n_positions") or config_dict.get("n_ctx"),
-            "hidden_size": config_dict.get("n_embd"),
-            "intermediate_size": config_dict.get("n_inner") or (
-                4 * int(config_dict["n_embd"]) if config_dict.get("n_embd") else None
-            ),
-        }
-    except Exception:
-        pass
-
-    looks_like_gpt2 = "gpt2" in safe_name(args.model)
-    if model_type != "gpt2" and not looks_like_gpt2:
-        return
-
-    if not aliases:
-        aliases = {
-            "max_position_embeddings": 1024,
-            "hidden_size": 768,
-            "intermediate_size": 3072,
-        }
-    alias_text = ", ".join(f"{key}={value}" for key, value in aliases.items() if value is not None)
-    raise SystemExit(
-        "GPT-2 is not a good target for the current Furiosa-LLM artifact builder path. "
-        "Its HuggingFace config uses GPT-2 field names "
-        f"({alias_text}) instead of the required generic fields, and this SDK build path "
-        "is optimized for Furiosa-supported Llama/Qwen-style causal models. "
-        "Use a supported model such as Qwen/Qwen2.5-0.5B-Instruct for --mode build, "
-        "or use --download with a Furiosa prebuilt artifact repository."
-    )
-
-
-def is_prebuilt_artifact_dir(path: Path) -> bool:
-    return (path / "artifact.json").exists() and (path / "binary_bundle.zip").exists()
-
-
-def materialize_prebuilt_artifact(args: argparse.Namespace) -> int:
-    from huggingface_hub import snapshot_download
-
-    if Path(args.model).expanduser().exists():
-        snapshot_path = Path(args.model).expanduser().resolve()
-    else:
-        snapshot_path = Path(
-            snapshot_download(
-                repo_id=args.model,
-                revision=args.revision,
-            )
-        )
-
-    if not is_prebuilt_artifact_dir(snapshot_path):
-        if args.mode == "download-prebuilt":
-            raise RuntimeError(f"{args.model} is not a Furiosa prebuilt artifact: {snapshot_path}")
-        return -1
-
-    args.output.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(snapshot_path, args.output, dirs_exist_ok=True, symlinks=False)
-    print(f"[furiosa-llm] materialized prebuilt artifact: {snapshot_path} -> {args.output}")
-    return 0
-
-
-def build_command(args: argparse.Namespace) -> list[str]:
-    furiosa_llm_cli = shutil.which("furiosa-llm")
-    if furiosa_llm_cli is None:
-        sibling = Path(sys.executable).with_name("furiosa-llm")
-        furiosa_llm_cli = str(sibling) if sibling.exists() else "furiosa-llm"
-
-    cmd = [
-        furiosa_llm_cli,
-        "build",
-        args.model,
-        str(args.output),
-        "--tensor-parallel-size",
-        str(args.tensor_parallel_size),
-        "--pipeline-parallel-size",
-        str(args.pipeline_parallel_size),
-        "--max-model-len",
-        str(args.max_model_len),
-    ]
-
-    if args.name:
-        cmd.extend(["--name", args.name])
-    for bucket in args.prefill_bucket:
-        cmd.extend(["--prefill-buckets", bucket])
-    for bucket in args.decode_bucket:
-        cmd.extend(["--decode-buckets", bucket])
-    if args.num_compile_workers:
-        cmd.extend(["--num-compile-workers", str(args.num_compile_workers)])
-    if args.num_pipeline_builder_workers:
-        cmd.extend(["--num-pipeline-builder-workers", str(args.num_pipeline_builder_workers)])
-    if args.cache_dir:
-        cmd.extend(["--cache-dir", str(args.cache_dir)])
-    if args.trust_remote_code:
-        cmd.append("--trust-remote-code")
-    if args.no_bundle_binaries:
-        cmd.append("--no-bundle-binaries")
-    if args.num_hidden_layers:
-        cmd.extend(["--additional-model-config", f"num_hidden_layers={args.num_hidden_layers}"])
-
-    return cmd
-
-
-def build_with_python_api(args: argparse.Namespace) -> int:
-    with safe_llm_import_context():
-        from furiosa_llm.artifact import (
-            ArtifactBuilder,
-            ArtifactConfig,
-            BucketConfig,
-            CompilerConfig,
-            ModelConfig,
-            ParallelConfig,
-        )
-
-        prefill_buckets = [parse_int_tuple(bucket, 2, "--prefill-bucket") for bucket in args.prefill_bucket]
-        decode_buckets = [parse_int_tuple(bucket, 2, "--decode-bucket") for bucket in args.decode_bucket]
-        append_buckets = [parse_int_tuple(bucket, 3, "--append-bucket") for bucket in args.append_bucket]
-        tokenwise_seq_lens = list(args.tokenwise_seq_len)
-        if args.skip_q_len:
-            if prefill_buckets or decode_buckets or append_buckets or tokenwise_seq_lens:
-                raise SystemExit("--skip-q-len filters the preset; do not pass explicit buckets with it")
-            prefill_buckets, decode_buckets, append_buckets, tokenwise_seq_lens = \
-                preset_without_q_lens(args, set(args.skip_q_len))
-            print(f"[furiosa-llm] preset minus q_len {sorted(set(args.skip_q_len))}: "
-                  f"prefill={len(prefill_buckets)} decode={len(decode_buckets)} "
-                  f"append={len(append_buckets)} tokenwise={tokenwise_seq_lens}")
-
-        builder = ArtifactBuilder(
-            args.model,
-            name=args.name or "",
-            model_config=ModelConfig(
-                trust_remote_code=args.trust_remote_code or None,
-                revision=args.revision,
-                hf_overrides=llm_hf_overrides(args),
-                max_model_len=args.max_model_len,
-            ),
-            parallel_config=ParallelConfig(
-                tensor_parallel_size=args.tensor_parallel_size,
-                pipeline_parallel_size=args.pipeline_parallel_size,
-            ),
-            bucket_config=BucketConfig(
-                prefill_buckets=tuple(prefill_buckets),
-                decode_buckets=tuple(decode_buckets),
-                append_buckets=tuple(append_buckets),
-                tokenwise_seq_lens=tuple(tokenwise_seq_lens),
-            ),
-            compiler_config=CompilerConfig(),
-            artifact_config=ArtifactConfig(bundle_binaries=not args.no_bundle_binaries),
-        )
-        build_kwargs = {
-            "num_pipeline_builder_workers": args.num_pipeline_builder_workers or 1,
-            "num_compile_workers": args.num_compile_workers or 1,
-        }
-        if args.cache_dir:
-            build_kwargs["cache_dir"] = args.cache_dir
-        # The pipeline builder runs in Ray actors -- fresh interpreters that re-import
-        # furiosa-models and hit the TacticKernelModule ImportError our in-process shim
-        # fixed. furiosa-llm only calls ray.init() when Ray is not up yet, so start it
-        # here with the shim as a worker setup hook. The hook imports torch before Ray
-        # blanks CUDA_VISIBLE_DEVICES for the (num_gpus=0) actor, which leaves torch
-        # believing CUDA exists with zero devices (dynamo IndexError in has_triton);
-        # the build never uses a GPU, so hide it from process start.
-        import ray
-
-        os.environ["FURIOSA_BUILD_NPU"] = str(args.npu)
-        _build_worker_setup()
-        if not ray.is_initialized():
-            ray.init(runtime_env={
-                "worker_process_setup_hook": _build_worker_setup,
-                "env_vars": {"CUDA_VISIBLE_DEVICES": "", "FURIOSA_BUILD_NPU": str(args.npu)}})
-        builder.build(args.output, **build_kwargs)
-    return 0
 
 
 def make_conv_max_pool2d(torch_mod: Any, nn_mod: Any, channels: int, *, stride: int = 2, padding: int = 1) -> Any:
@@ -1500,56 +1114,72 @@ def build_cv_artifact(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_llm_artifact(args: argparse.Namespace) -> int:
-    if not args.force and is_prebuilt_artifact_dir(args.output):
-        print(f"[furiosa-llm] skip: complete artifact already at {args.output} "
-              f"(artifact.json + binary_bundle.zip). Use --force to rebuild.")
-        return 0
-
-    preflight_llm_model(args)
-    apply_llm_bucket_defaults(args)
-
+def fxb_build_command(args: argparse.Namespace, source: Path, build: dict) -> list[str]:
+    # fxb_compat.py = fxb CLI + EXAONE 소형 모델 우회. --no-enable-sampler: 레지스트리 대체 항목의
+    # 장치 샘플러는 대체 항목의 eos 를 쓰므로 샘플링은 호스트에서 한다 (fxb_compat.py 머리말).
+    cmd = [sys.executable, str(THIS_DIR / "fxb_compat.py")]
+    if build["qkv_tile"] is not None:
+        cmd += ["--exaone-chips", str(build["chips"]), "--exaone-qkv-tile", str(build["qkv_tile"])]
+    cmd += ["build", "--no-enable-sampler", str(source), str(args.output / FXB_NAME)]
+    tp = args.tensor_parallel_size or (8 * build["chips"] if build["chips"] > 1 else None)
+    for flag, value in (("-tp", tp), ("-pp", args.pipeline_parallel_size),
+                        ("--max-model-len", args.max_model_len), ("-O", args.optim_level),
+                        ("--tokenwise-buckets", args.tokenwise_buckets),
+                        ("--attention-buckets", args.attention_buckets),
+                        ("--exclude-attention-buckets", args.exclude_attention_buckets),
+                        ("--concurrency", args.concurrency), ("--compiler-cache-dir", args.compiler_cache_dir)):
+        if value is not None:
+            cmd += [flag, str(value)]
     if args.dry_run:
-        print(f"[furiosa-llm] mode={args.mode}")
-        if args.mode in {"auto", "download-prebuilt"}:
-            print(f"[furiosa-llm] prebuilt artifact target: {args.model} -> {args.output}")
-        if args.mode == "download-prebuilt":
-            return 0
-        if has_python_api_only_options(args):
-            print("[furiosa-llm] fallback build backend: python api")
-            print(
-                f"[furiosa-llm] dtype={args.model_dtype} prefill={args.prefill_bucket} "
-                f"decode={args.decode_bucket} append={args.append_bucket} "
-                f"tokenwise={args.tokenwise_seq_len} bucket_mode={args.bucket_mode} "
-                f"num_hidden_layers={args.num_hidden_layers}"
-            )
-        else:
-            cmd = build_command(args)
-            print("[furiosa-llm] fallback build command:")
-            print(" ".join(shlex.quote(part) for part in cmd))
+        cmd.append("--dry-run")
+    return cmd
+
+
+def npu_build_config(model: str) -> dict:
+    """README 모델 이름이면 model_set.NPU_BUILD, 아니면 HF id 그대로 1칩."""
+    sys.path.insert(0, str(ROOT / "src" / "profiler"))
+    import model_set
+
+    if model in model_set.LLM_MODELS:
+        if model in model_set.NPU_UNSUPPORTED:
+            raise SystemExit(f"[fxb] {model}: NPU 미지원 - {model_set.NPU_UNSUPPORTED[model]}")
+        if model in model_set.NPU_SPLIT:
+            raise SystemExit(f"[fxb] {model}: FXB 빌드 불가 ({model_set.NPU_SPLIT[model]}) "
+                             "-> src/furiosa/split_llm.py (CPU+NPU prefill) 로 측정, 빌드할 것 없음")
+        return model_set.npu_build(model)
+    return {"hf_id": model, "chips": 1, "qkv_tile": None}
+
+
+def build_llm_artifact(args: argparse.Namespace) -> int:
+    if args.mode == "download":
+        cmd = ["fxb", "download", args.model]
+        print("[fxb] " + " ".join(shlex.quote(c) for c in cmd))
+        return 0 if args.dry_run else subprocess.call(cmd, cwd=ROOT)
+
+    fxb = args.output / FXB_NAME
+    if fxb.exists() and not args.force and not args.dry_run:
+        print(f"[fxb] skip: {fxb} already exists. Use --force to rebuild.")
         return 0
+    build = npu_build_config(args.model)
+    args.output.mkdir(parents=True, exist_ok=True)
+    # 가중치는 HF 캐시 symlink, 대체 항목에 맞춘 config / lm_head 만 새로 쓴 로컬 모델 폴더
+    from fxb_compat import prepare_source
 
-    if args.mode in {"auto", "download-prebuilt"}:
-        materialized = materialize_prebuilt_artifact(args)
-        if materialized == 0:
-            return 0
+    source = args.output / FXB_SOURCE_DIR
+    changes = prepare_source(build["hf_id"], source)
+    for change in changes:
+        print(f"[fxb] {build['hf_id']}: {change}")
+    cmd = fxb_build_command(args, source, build)
+    print("[fxb] " + " ".join(shlex.quote(c) for c in cmd))
+    rc = subprocess.call(cmd, cwd=ROOT)
+    if rc == 0 and not args.dry_run:
+        import importlib.metadata as md
+        (args.output / FXB_SOURCE).write_text(json.dumps(
+            {"model": args.model, "hf_id": build["hf_id"], "source": FXB_SOURCE_DIR,
+             "chips": build["chips"], "changes": changes,
+             "furiosa_llm": md.version("furiosa-llm")}, ensure_ascii=False, indent=2) + "\n")
+    return rc
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    if has_python_api_only_options(args):
-        print("[furiosa-llm] build backend: python api")
-        print(
-            f"[furiosa-llm] dtype={args.model_dtype} prefill={args.prefill_bucket} "
-            f"decode={args.decode_bucket} append={args.append_bucket} "
-            f"tokenwise={args.tokenwise_seq_len} bucket_mode={args.bucket_mode} "
-            f"num_hidden_layers={args.num_hidden_layers}"
-        )
-        return build_with_python_api(args)
-
-    cmd = build_command(args)
-    print("[furiosa-llm] build command:")
-    print(" ".join(shlex.quote(part) for part in cmd))
-    env = remove_local_furiosa_from_pythonpath(os.environ.copy())
-    return subprocess.call(cmd, cwd=ROOT, env=env)
 
 
 def main() -> int:

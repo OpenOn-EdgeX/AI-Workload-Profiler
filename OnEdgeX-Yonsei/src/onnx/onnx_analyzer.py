@@ -677,8 +677,6 @@ model_type :str ="llm")->Dict [str ,List [int ]]:
 
         for node in model .graph .node :
             try :
-                input_shapes =[tensor_shapes .get (inp )for inp in node .input if inp ]
-
                 if node .op_type =='Gather':
                     data_shape =tensor_shapes .get (node .input [0 ])
                     if data_shape and len (node .input )>1 :
@@ -722,7 +720,7 @@ model_type :str ="llm")->Dict [str ,List [int ]]:
                         for output_name in node .output :
                             tensor_shapes [output_name ]=output_shape 
 
-                elif node .op_type in ['Add','Sub','Mul','Div','And','Or','Xor']:
+                elif node .op_type in ['Add','Sub','Mul','Div','Mod','And','Or','Xor']:
                     input0_shape =tensor_shapes .get (node .input [0 ])
                     input1_shape =tensor_shapes .get (node .input [1 ])if len (node .input )>1 else None 
 
@@ -1117,7 +1115,7 @@ model_type :str ="llm")->Dict [str ,List [int ]]:
                         for output_name in node .output :
                             tensor_shapes [output_name ]=output_shape 
 
-            except Exception as e :
+            except Exception :
                 pass 
 
         if len (tensor_shapes )==prev_count :
@@ -1392,7 +1390,7 @@ gpu_execution_model :bool =False )->Tuple [int ,bool ]:
                 comparisons_per_pixel =kernel_h *kernel_w -1 
                 flops =batch *channels *H_out *W_out *comparisons_per_pixel 
 
-        elif op_type in ['Add','Sub','Mul','Div','And','Or','Xor','Equal',
+        elif op_type in ['Add','Sub','Mul','Div','Mod','And','Or','Xor','Equal',
         'Greater','Less','GreaterOrEqual','LessOrEqual']:
             input_shape =tensor_shapes .get (node .input [0 ])if node .input else None 
             if input_shape :
@@ -1497,7 +1495,7 @@ gpu_execution_model :bool =False )->Tuple [int ,bool ]:
         
             is_supported =False 
 
-    except Exception as e :
+    except Exception :
         pass 
 
     return flops ,is_supported 
@@ -1682,9 +1680,6 @@ gpu_execution_model :bool =False )->Tuple [int ,Dict ]:
             output_to_node [output_name ]=node 
 
 
-    model_inputs ={inp .name for inp in model .graph .input }
-    model_outputs ={out .name for out in model .graph .output }
-
     total_flops =0 
     flops_by_op ={}
     unsupported_ops =[]
@@ -1735,7 +1730,7 @@ gpu_execution_model :bool =False )->Tuple [int ,Dict ]:
             op_type_counts [op_type ]=op_type_counts .get (op_type ,0 )+1 
 
         print (f"Total unsupported operation nodes: {len (unsupported_ops )}")
-        print (f"\nBreakdown by operation type:")
+        print ("\nBreakdown by operation type:")
         for op_type ,count in sorted (op_type_counts .items (),key =lambda x :x [1 ],reverse =True ):
             print (f"  - {op_type }: {count } node(s)")
         print ("="*70 +"\n")
@@ -3472,12 +3467,7 @@ RWKV models use custom CUDA kernels (pybind11) that cannot be traced by torch.ex
 
 Options:
 1. Use a pre-converted ONNX model: Place your ONNX file at {onnx_path }
-2. Use the PyTorch model directly with deepspeed_profiling.py instead
-3. Convert using a pure PyTorch implementation of RWKV (without custom kernels)
-
-For analysis, you can:
-- Run: python test/profiling/deepspeed_profling.py (with TASK="rnn")
-- Or provide a direct path to an already-converted ONNX file
+2. Convert using a pure PyTorch implementation of RWKV (without custom kernels)
 """
         raise RuntimeError (error_msg )from e 
 

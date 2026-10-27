@@ -415,7 +415,7 @@ def summarize_result(
     print(f"  flops: {flops_g:.2f} GFLOPs")
 
     if args.trace_file:
-        print(f"Trace:")
+        print("Trace:")
         print(f"  chrome_trace: {args.trace_file}")
 
     return 0

@@ -7,16 +7,13 @@ partition_predictions 한 행 = 카탈로그 options[] 한 개. 필드 대응은
 from __future__ import annotations
 
 import argparse
+import sys
 
-from common import dump_yaml, find_mapping, load_device, load_json
+from common import ROOT, dump_yaml, load_json
 
-def request_conditions(model_type: str, input_shape: list[int]) -> dict[str, int]:
-    """model_map.yaml conditions 키로 바꾼 입력 형태."""
-    if model_type == "cv":
-        return {"imgHeight": input_shape[2], "imgWidth": input_shape[3]}
-    if model_type == "llm":
-        return {"promptLen": input_shape[1], "outputTokens": input_shape[2]}
-    return {}
+# model_map 조회 · 장치 정의는 profile_service 와 같은 코드를 쓴다
+sys.path.insert(0, str(ROOT / "src" / "profile_service"))
+from partition_predictions import device_profiles, request_conditions, slicewise_entry  # noqa: E402
 
 
 def main() -> int:
@@ -28,18 +25,18 @@ def main() -> int:
 
     request = load_json(args.request)
     workload = request["workload"]
-    device = load_device(args.device)
-    conditions = request_conditions(request["model_type"], workload["input_shape"])
-    try:
-        sw = find_mapping(onedge_name=request["model_id"], conditions=conditions)["slicewise"]
+    gpu_model, profiles = device_profiles(args.device)
+    conditions = request_conditions(request["model_type"], workload["input_shape"]) or {}
+    sw = slicewise_entry(request["model_id"], request["model_type"], workload["input_shape"])
+    if sw:
         name, model_match, runtime_model = sw["workload"], sw["modelMatch"], sw["runtimeModel"]
-    except ValueError:  # SliceWise 에 짝이 없는 모델: 워크로드 번호를 이름으로
+    else:  # SliceWise 에 짝이 없는 모델: 워크로드 번호를 이름으로
         name = model_match = runtime_model = workload["workload_id"]
     latency_slo_ms = float(workload["slo"]["latency_p95"])
 
     options = []
     for row in request["partition_predictions"]:
-        if row["device_model"] != device["gpuModel"]:
+        if row["device_model"] != gpu_model:
             continue
         fit_slo = row["latency_p95"] is None or row["latency_p95"] <= latency_slo_ms
         option = {
@@ -65,21 +62,21 @@ def main() -> int:
                 option[theirs] = row[ours]
         options.append(option)
     if not options:
-        raise SystemExit(f"{device['gpuModel']} 행이 없음")
-    slices = {p["name"]: p["slices"] for p in device["profiles"]}
+        raise SystemExit(f"{gpu_model} 행이 없음")
+    slices = {p["name"]: p["slices"] for p in profiles}
     options.sort(key=lambda o: (-slices[o["profile"]], o["batch"]))
 
     catalog = {
         "metadata": {
             "source": "연세대 성균관대 1-1 요청 (명세 v5)",
             "generatedBy": "integration/profile_to_catalog.py",
-            "gpuModel": device["gpuModel"],
+            "gpuModel": gpu_model,
             "workload": name,
             "modelMatch": model_match,
             "runtimeModel": runtime_model,
             "requestShape": conditions,
             "slo": {"latencyMs": latency_slo_ms},
-            "profileOrder": [p["name"] for p in sorted(device["profiles"], key=lambda p: -p["slices"])],
+            "profileOrder": [p["name"] for p in sorted(profiles, key=lambda p: -p["slices"])],
             "analysisWorkloadId": workload["workload_id"],
             "analysisVersion": request["profile_version"],
         },

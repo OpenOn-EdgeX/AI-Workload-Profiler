@@ -94,10 +94,11 @@ CV_EAGER_TASK_US = 0.9          # per-task issue/sync overhead in microseconds
 # LLM serving-path (furiosa-llm) memory model, from the runtime's own load-plan
 # log across 5 artifacts (qwen2.5-0.5b/1.5b/3b, qwen3-0.6b, llama-3.2-3b):
 #   resident = weights (tied) + reserved IO + compiled binary
-# Reserved IO is a fixed 2048 MiB in SDK 2026.3.0 regardless of model size or
-# bucket set; the binary is 5-21 MiB. The KV pool then greedily reserves all
-# remaining HBM (uncappable in this SDK) -- that is occupancy, not requirement,
-# so it is deliberately NOT part of this estimate.
+# Reserved IO was a fixed 2048 MiB in SDK 2026.3.0 regardless of model size or
+# bucket set; the binary is 5-21 MiB. (SDK 2026.4 makes the IO reservation a
+# LLM(max_io_memory_mb=...) option; these numbers are the 2026.3 legacy-artifact
+# measurements.) The KV pool then greedily reserves all remaining HBM -- that is
+# occupancy, not requirement, so it is deliberately NOT part of this estimate.
 LLM_SERVING_IO_RESERVED_MB = 2048.0
 LLM_SERVING_BINARY_MB = 13.0
 
