@@ -1,0 +1,84 @@
+// KETI <-> 연세대 연산량 프로파일링 (명세 "연세대 모델 정의 및 메트릭" 1-1 / 1-2).
+// 필드 이름은 명세의 JSON 필드 이름과 같다. [추가] 표시는 v5 에서 더한 필드.
+// 미제공 값은 optional 필드를 비워 null 로 나타낸다 (실제 0 과 구분).
+syntax = "proto3";
+
+package onedgex.profile.v1;
+
+service ProfileService {
+  // 1-1 요청 -> 1-2 응답. 실패도 gRPC OK 로 돌려주고 status / error 에 담는다.
+  rpc Profile(ProfileRequest) returns (ProfileResponse);
+}
+
+// ---------------------------------------------------------------- 1-1 요청
+
+message ProfileRequest {
+  string request_id = 1;
+  string request_type = 2;          // "profile"
+  string model_id = 3;              // torchvision / Hugging Face 모델 식별자
+  string model_version = 4;
+  string model_type = 5;            // "cv" | "llm" | "diffusion" | "text-to-audio"
+  Workload workload = 6;
+  optional string model_uri = 7;    // [추가] "hf://<repo>" | "file:///<path>.onnx"
+}
+
+message Workload {
+  string workload_id = 1;
+  string kind = 2;                  // "INFER" | "TRAIN"
+  // cv: [배치, 채널, 높이, 너비]  llm: [배치, 입력 토큰 수, 생성 토큰 수]
+  repeated int64 input_shape = 3;
+  string precision = 4;             // "fp32" | "fp16" | "bf16" | "int8"
+  Slo slo = 5;
+  optional string runtime = 6;      // [추가] "torch" | "vllm" | "furiosa-llm" | "onnxruntime"
+  optional string optimizer = 7;    // [추가] TRAIN 필수: "sgd" | "sgd_momentum" | "adam" | "adamw"
+}
+
+message Slo {
+  string latency_p95 = 1;           // ms
+  string throughput_per_sec = 2;    // req/s
+}
+
+// ---------------------------------------------------------------- 1-2 응답
+
+message ProfileResponse {
+  string request_id = 1;
+  string request_type = 2;
+  string model_id = 3;
+  string model_version = 4;
+  string model_type = 5;
+  Profile profile = 6;              // status 가 "failed" 면 비어 있음
+  string workload_id = 7;           // [추가] 요청의 workload.workload_id
+  optional string profile_id = 8;   // [추가] YR-2 / YR-3 의 profile_id 와 같은 값, failed 면 null
+  optional int32 profile_version = 9; // [추가] 같은 workload_id 의 결과가 바뀔 때마다 +1, failed 면 null
+  string created_at = 10;           // [추가] ISO 8601, 시간대 포함
+  string status = 11;               // [추가] "ok" | "failed"
+  optional string error = 12;       // [추가] status 가 "failed" 일 때 사유
+}
+
+message Profile {
+  ResourceProfile resource_profile = 1;
+  repeated PartitionPrediction partition_predictions = 2;
+}
+
+message ResourceProfile {
+  double required_memory_gib = 1;   // model + runtime_data + train_state + other (other 가 null 이면 빼고)
+  MemoryBreakdownGib memory_breakdown_gib = 2;
+  double flops_per_request = 3;     // FLOPs, input_shape 배치 전체 (TRAIN 은 학습 1 step)
+  string device_type = 4;           // [추가] 분석한 실행 방식: "gpu" | "npu"
+}
+
+message MemoryBreakdownGib {
+  double model = 1;
+  double runtime_data = 2;
+  optional double other = 3;        // 런타임 기본 사용량, 실측 없는 런타임이면 null
+  double train_state = 4;           // [추가] TRAIN: gradient + optimizer 상태, INFER 면 0
+}
+
+message PartitionPrediction {
+  string device_model = 1;
+  string partition = 2;
+  double partition_size_gib = 3;
+  int32 batchsize = 4;
+  double latency_p95 = 5;           // ms
+  double throughput_per_sec = 6;    // req/s
+}

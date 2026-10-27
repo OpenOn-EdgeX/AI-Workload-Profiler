@@ -60,6 +60,9 @@ binary_bundle.zip
 
 # k8s 시나리오 결과 / 머신별 생성 파일 (scripts/k8s_setup.sh)
 outputs/k8s_scenario/
+
+# src/profile_service 결과 저장소 (서버가 쓰는 런타임 데이터)
+outputs/profile_store/
 scripts/k8s/hami-values.generated.yaml
 
 # LLM ONNX export venv (setup.sh; needs transformers<4.58)

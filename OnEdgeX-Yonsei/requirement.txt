@@ -8,6 +8,9 @@ pandas
 diffusers
 fastapi
 uvicorn
+# src/profile_service (KETI <-> 연세대 gRPC). grpcio-tools 는 proto 재생성(gen_proto.sh)에만 씀
+grpcio==1.83.0
+grpcio-tools==1.83.0
 onnx
 onnxruntime
 onnxscript

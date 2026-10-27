@@ -1,0 +1,19 @@
+{
+  "request_id": "keti-20261023-0001",
+  "request_type": "profile",
+  "model_id": "resnet50",
+  "model_version": "IMAGENET1K_V1",
+  "model_type": "cv",
+  "model_uri": null,
+  "workload": {
+    "workload_id": "infer1",
+    "kind": "INFER",
+    "input_shape": [1, 3, 224, 224],
+    "precision": "fp32",
+    "runtime": "torch",
+    "slo": {
+      "latency_p95": "100",
+      "throughput_per_sec": "1000"
+    }
+  }
+}
