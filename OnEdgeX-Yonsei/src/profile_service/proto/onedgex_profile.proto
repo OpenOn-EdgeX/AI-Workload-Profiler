@@ -1,4 +1,4 @@
-// KETI <-> 연세대 연산량 프로파일링 (명세 "연세대 모델 정의 및 메트릭_v5" 1-1 / 1-2).
+// KETI <-> 연세대 프로파일링 (명세 "연세대 모델 정의 및 메트릭_v5" 1-1 / 1-2, 2-1 / 2-2).
 // 필드 이름 · 형식은 명세 표 그대로다. 메모리는 MB (1 MB = 1024^2 bytes).
 syntax = "proto3";
 
@@ -7,6 +7,8 @@ package onedgex.profile.v1;
 service ProfileService {
   // 1-1 요청 -> 1-2 응답. 분석할 수 없는 요청은 gRPC INVALID_ARGUMENT 와 사유 메시지.
   rpc Profile(ProfileRequest) returns (ProfileResponse);
+  // 2-1 요청 -> 2-2 응답 (샘플링 = xpu_perf 기록). 기록이 없으면 NOT_FOUND.
+  rpc Sample(SampleRequest) returns (SampleResponse);
 }
 
 // 1-1) 연산량 프로파일링 요청 (Keti -> 연세대)
@@ -62,4 +64,85 @@ message PartitionPrediction {
   string method = 7;
   optional double ttft_p95 = 8;
   optional double tpot_p95 = 9;
+}
+
+// 2-1) 샘플링 기반 성능 향상 예측 프로파일링 요청 (Keti -> 연세대)
+message SampleRequest {
+  string request_id = 1;
+  string model_id = 2;
+  string model_type = 3;
+  Workload workload = 4;
+}
+
+// 2-2) 샘플링 기반 성능 향상 예측 프로파일링 응답 (연세대 -> Keti)
+message SampleResponse {
+  string request_id = 1;
+  string model_id = 2;
+  string model_type = 3;
+  Sample sample = 4;
+  repeated Plan plans = 5;          // 민감도 & 성능 향상 예측 (아직 빈 배열)
+}
+
+// sample: GPU 선택 시 gpu_raw, NPU 선택 시 npu_raw 만 채운다
+message Sample {
+  repeated GpuRaw gpu_raw = 1;
+  repeated NpuRaw npu_raw = 2;
+  repeated TimelineRow timeline = 3;
+}
+
+// gpu_raw - GPU 샘플링 데이터 (1개)
+message GpuRaw {
+  int64 dev = 1;                    // CUPTI 장치 번호, MIG 파드 안에서는 항상 0
+  int64 stream = 2;                 // 작업이 돈 CUDA stream
+  int64 pid = 3;                    // 파드 안 python 프로세스
+  int64 t = 4;                      // ns (epoch, CUPTI 클럭), k x P 격자 시각, b <= t < e
+  string kind = 5;                  // "kernel" | "memcpy"
+  string name = 6;                  // 커널 이름 또는 복사 API 이름
+  repeated string callchain = 7;    // leaf 먼저: 커널 -> CUDA API -> 네이티브 -> Python 함수(파일:줄)
+}
+
+// npu_raw - NPU 샘플링 데이터 (1개)
+message NpuRaw {
+  int64 t0 = 1;                     // ns (epoch), 값이 바뀌기 전 마지막으로 읽은 시각
+  int64 t = 2;                      // ns (epoch), 바뀐 값을 처음 읽은 시각
+  int64 chip = 3;                   // NPU 칩 번호
+  repeated int64 pe = 4;            // [첫 PE, 마지막 PE]
+  int64 pid = 5;
+  int64 cyc = 6;                    // cycle, 장치 사이클 카운터 (sysfs CycleCount)
+  int64 task = 7;                   // cycle, 누적 task 사이클 (TaskCycleCount)
+  int64 hz = 8;                     // Hz, 장치 클럭
+}
+
+// timeline - timeline 순서의 샘플링 데이터
+message TimelineRow {
+  int64 t_ns = 1;                   // ns (epoch), k x P 격자 시각
+  string source = 2;                // "cpu" | "gpu" | "npu"
+  string device = 3;                // "CPU" | "GPU0" | "NPU0" ...
+  string partition = 4;             // NPU "pe0-3", MIG 프로파일 "2g", 분할 안 했으면 ""
+  int64 pid = 5;
+  optional int64 tid = 6;           // CPU 행만
+  optional int64 stream = 7;        // GPU 행만
+  string kind = 8;                  // "kernel" | "memcpy" | "npu_op" | "cpu"
+  string name = 9;                  // GPU 커널, NPU op, 또는 CPU 함수 "함수 [모듈]"
+  optional int64 bytes = 10;        // GPU memcpy 행만
+  optional string py_stack = 11;    // GPU/NPU 작업을 launch 한 Python 위치 (; 구분, leaf 먼저)
+}
+
+// plans(계획안) - 민감도 & 성능 향상 예측 정보
+message Plan {
+  string plan_id = 1;
+  repeated Placement placements = 2;
+  double expected_latency_p95 = 3;  // ms
+  double expected_throughput_per_sec = 4;
+  bool slo = 5;
+  bool reconfig_required = 6;
+}
+
+message Placement {
+  string node = 1;
+  string device = 2;
+  string partition = 3;
+  int64 partition_size_gib = 4;
+  optional int64 slot = 5;
+  int32 batchsize = 6;
 }

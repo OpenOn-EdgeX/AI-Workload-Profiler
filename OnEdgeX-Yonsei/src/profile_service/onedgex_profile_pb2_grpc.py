@@ -39,6 +39,11 @@ class ProfileServiceStub:
                 request_serializer=onedgex__profile__pb2.ProfileRequest.SerializeToString,
                 response_deserializer=onedgex__profile__pb2.ProfileResponse.FromString,
                 _registered_method=True)
+        self.Sample = channel.unary_unary(
+                '/onedgex.profile.v1.ProfileService/Sample',
+                request_serializer=onedgex__profile__pb2.SampleRequest.SerializeToString,
+                response_deserializer=onedgex__profile__pb2.SampleResponse.FromString,
+                _registered_method=True)
 
 
 class ProfileServiceServicer:
@@ -51,6 +56,13 @@ class ProfileServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Sample(self, request, context):
+        """2-1 요청 -> 2-2 응답 (샘플링 = xpu_perf 기록). 기록이 없으면 NOT_FOUND.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ProfileServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -58,6 +70,11 @@ def add_ProfileServiceServicer_to_server(servicer, server):
                     servicer.Profile,
                     request_deserializer=onedgex__profile__pb2.ProfileRequest.FromString,
                     response_serializer=onedgex__profile__pb2.ProfileResponse.SerializeToString,
+            ),
+            'Sample': grpc.unary_unary_rpc_method_handler(
+                    servicer.Sample,
+                    request_deserializer=onedgex__profile__pb2.SampleRequest.FromString,
+                    response_serializer=onedgex__profile__pb2.SampleResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -87,6 +104,33 @@ class ProfileService:
             '/onedgex.profile.v1.ProfileService/Profile',
             onedgex__profile__pb2.ProfileRequest.SerializeToString,
             onedgex__profile__pb2.ProfileResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Sample(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/onedgex.profile.v1.ProfileService/Sample',
+            onedgex__profile__pb2.SampleRequest.SerializeToString,
+            onedgex__profile__pb2.SampleResponse.FromString,
             options,
             channel_credentials,
             insecure,
