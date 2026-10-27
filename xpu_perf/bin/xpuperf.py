@@ -1342,7 +1342,7 @@ def _npu_expand_samples(samples, calls, ops):
 def npu_import_one(indir, pid):
     src = os.path.join(indir, pid + ".")
     dst = os.path.join(indir, "npu" + pid + ".")
-    calls = [(v["b"], v["e"], v["tid"], v["n"], v["st"])
+    calls = [(v["b"], v["e"], v["tid"], v["n"], v["st"], v.get("g", 0))  # g: compiled graph
              for v in _jsonl(src + "npu_calls.jsonl")]
     calls.sort(key=lambda c: (c[0], -c[1]))  # outer before inner at the same start
 
@@ -1392,6 +1392,36 @@ def npu_import_one(indir, pid):
             stack_lines = [l.rstrip("\n") for l in f if l.rstrip("\n")]
     except OSError:
         stack_lines = []
+    # Per compiled graph (sitecustomize's npu_graphs.jsonl, with the compiler
+    # summary's FLOPs and DRAM plan): runs = submissions tagged with the graph
+    # that got device work, busy = the union of that work's device time.
+    use = {}
+    for o in ops:
+        if o["call"] >= 0 and calls[o["call"]][5] > 0:
+            u = use.setdefault(calls[o["call"]][5], (set(), []))
+            u[0].add(o["call"])
+            u[1].append((o["b"], o["e"]))
+    graphs = []
+    for v in _jsonl(src + "npu_graphs.jsonl"):
+        u = use.get(v.get("g", 0))
+        if u is None:  # compiled, never run
+            continue
+        busy, b, e = 0, -1, -1
+        for sb, se in sorted(u[1]):
+            if sb > e:
+                busy += e - b
+                b, e = sb, se
+            else:
+                e = max(e, se)
+        busy += e - b
+        graphs.append(
+            f'{{"g":{v.get("g", 0)},"at":"{json_escape(v.get("at") or "?")}",'
+            f'"summary":{"true" if isinstance(v.get("cache"), str) else "false"},'
+            f'"flops":{v.get("flops", 0)},"flops_hw":{v.get("flops_hw", 0)},'
+            f'"dram":[{v.get("dram_io", 0)},{v.get("dram_weight", 0)},'
+            f'{v.get("dram_stack", 0)},{v.get("dram_inter_chip", 0)}],'
+            f'"est_cycles":{v.get("est_cycles", 0)},"runs":{len(u[0])},"busy_ns":{busy}}}')
+
     try:
         with open(src + "meta.json") as f:
             meta = json.load(f)
@@ -1449,6 +1479,8 @@ def npu_import_one(indir, pid):
         clk = meta.get("clk") or []
         if len(clk) == 2 and len(clk[0]) == 2 and len(clk[1]) == 2:
             f.write(f',"clk":[[{clk[0][0]},{clk[0][1]}],[{clk[1][0]},{clk[1][1]}]]')
+        if graphs:
+            f.write(',"graphs":[' + ",".join(graphs) + "]")
         f.write("}\n")
     if trace:
         print(f"[xpuperf] npu{pid}: {len(ops)} device ops in {tasks} tasks, "
@@ -1487,6 +1519,15 @@ def cmd_npu_import(args):
     return 0 if imported else 1
 
 
+def si_flop(x):
+    """3.632e9 -> "3.632 GFLOP"."""
+    x, u = float(x), 0
+    while x >= 1000 and u < 6:
+        x /= 1000
+        u += 1
+    return f"{x:.4g} {['', 'K', 'M', 'G', 'T', 'P', 'E'][u]}FLOP"
+
+
 def print_header(prof, period, total_ns, nsamples):
     print("# ========")
     npu = sum(1 for r in prof.records if is_npu(r["d"]))
@@ -1507,6 +1548,22 @@ def print_header(prof, period, total_ns, nsamples):
             print(f"# NPU op split: {m.get('traced_tasks', 0)} tasks traced by the SDK profiler, "
                   f"{m['projected_tasks']} more projected from them (traced op mix, each "
                   "task's own measured length)")
+    for m in prof.metas:
+        for g in m.get("graphs") or []:
+            busy, runs = g.get("busy_ns", 0), g.get("runs", 0)
+            if g.get("summary") is not True:
+                print(f"# NPU graph {g.get('g', 0)} ({g.get('at', '?')}): {runs} runs, "
+                      f"{busy / 1e6:.2f} ms busy — no compiler summary, so no FLOPs")
+                continue
+            flops = g.get("flops", 0)
+            dram = [x / 1e6 for x in (g.get("dram") or [])[:4]] + [0.0] * 4
+            rate = flops * runs / (busy / 1e9) if busy > 0 else 0
+            print(f"# NPU graph {g.get('g', 0)} ({g.get('at', '?')}): {si_flop(flops)}/run x "
+                  f"{runs} runs = {si_flop(flops * runs)} in {busy / 1e6:.2f} ms busy -> "
+                  f"{si_flop(rate)}/s")
+            print(f"#   compiler plan: {si_flop(g.get('flops_hw', 0))}/run with tile padding, "
+                  f"DRAM {sum(dram[:4]):.2f} MB (io {dram[0]:.2f}, weight {dram[1]:.2f}, "
+                  f"stack {dram[2]:.2f}, inter-chip {dram[3]:.2f})")
     ns = [m.get("sample_n", 1) for m in prof.metas if m.get("sample_n", 1) > 1]
     if ns:
         launched = sum(m.get("launches", 0) for m in prof.metas)
@@ -2982,7 +3039,9 @@ def main():
     pr.add_argument("--npu", action="store_true",
                     help="(always on) FuriosaAI RNGD NPU: per-task device time from "
                          "the PE hardware counters, launch sites from the host calls; "
-                         "imported as NPU records after the run")
+                         "imported as NPU records after the run. Graphs compiled by "
+                         "furiosa-torch also get their FLOPs and DRAM plan from the "
+                         "compiler summary (XPUPERF_NPU_SUMMARY=0: off)")
     pr.add_argument("--npu-period", type=lambda v: max(10, int(v)), default=20,
                     metavar="US", help="PE counter poll period (default 20)")
     pr.add_argument("--npu-detail", type=lambda v: max(0, int(v)), default=5, metavar="N",

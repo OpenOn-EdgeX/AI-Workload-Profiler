@@ -47,17 +47,33 @@ the tracer itself, which polls the PE hardware counters; nothing here.)
    names each counter task after its program. It cannot run alongside
    FURIOSA_PROFILER_OUTPUT_PATH, so that one being set turns it off too.
 
+4. FLOPs and the DRAM plan per compiled graph. The RNGD counters say how long
+   a task ran, not what it computed. furiosa-torch's compiler can write a
+   summary of each graph it compiles into its cache entry
+   (<cache>/<key>/summary/): per-operator effective_mac_count, which counts
+   2 per multiply-accumulate (a 3x3 512->512 conv at 7x7: 231,211,008 =
+   2 x 115,605,504), so its sum is the graph's FLOPs; and the DRAM the graph
+   is laid out in (io, weight, stack, inter-chip stack). This turns the
+   summary on in the cache config (XPUPERF_NPU_SUMMARY=0 leaves it off),
+   finds each compiled graph's entry by its binary, writes one line per graph
+   to <pid>.npu_graphs.jsonl, and tags each submission with its graph, so
+   npu-import can count runs and busy time per graph. The summary flag is
+   part of the cache key: a graph cached without it compiles once more.
+
 A sitecustomize that this one shadows is still run, so an environment that
 ships its own keeps working.
 """
 import atexit
 import ctypes
 import functools
+import glob
 import importlib.abc
 import importlib.util
+import json
 import os
 import sys
 import threading
+import traceback
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -172,6 +188,129 @@ def _tracer_calls():
     return begin, end
 
 
+_graph_of = {}     # id(compiled program) -> graph number in npu_graphs.jsonl
+_graph_keep = []   # the programs themselves, so their ids are not reused
+_graph_by_entry = {}  # cache entry -> graph number: a cache hit is the same graph
+
+
+def _user_site():
+    """file:line of the innermost frame in the program's own code."""
+    for fr in reversed(traceback.extract_stack()[:-2]):
+        f = fr.filename
+        if f.startswith("<") or f == __file__ or "site-packages" in f or "/lib/python3." in f:
+            continue
+        return f"{os.path.basename(f)}:{fr.lineno}"
+    return "?"
+
+
+def _summary_entry(root, blob):
+    """The cache entry, newest first, whose output.bin holds this binary and
+    that has a summary."""
+    found = glob.glob(os.path.join(root, "*", "summary", "summary.json")) + \
+        glob.glob(os.path.join(root, "*", "*", "summary", "summary.json"))
+    found.sort(key=lambda p: os.stat(p).st_mtime, reverse=True)
+    for sj in found:
+        entry = os.path.dirname(os.path.dirname(sj))
+        try:
+            with open(os.path.join(entry, "output.bin"), "rb") as f:
+                if blob in f.read():
+                    return entry
+        except OSError:
+            pass
+    return None
+
+
+def _summary_numbers(entry):
+    """FLOPs (padded too), DRAM plan and estimated cycles from a summary."""
+    with open(os.path.join(entry, "summary", "summary.json")) as f:
+        js = json.load(f)
+    st = js.get("rlir_stats") or js.get("lir_stats") or {}
+    dram = st.get("dram_usage_by_kind") or {}
+    flops = flops_hw = 0
+    hdr, einsum = None, False
+    # per-operator counts are only in the log's "Einsum operators" table
+    with open(os.path.join(entry, "summary", "summary.log")) as f:
+        for line in f:
+            if line.startswith("- "):
+                einsum, hdr = line.startswith("- Einsum operators"), None
+                continue
+            if not einsum or not line.startswith("|"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if "effective_mac_count" in cells:
+                hdr = cells
+            elif hdr and len(cells) == len(hdr) and cells[0].isdigit():
+                flops += int(cells[hdr.index("effective_mac_count")])
+                flops_hw += int(cells[hdr.index("theoretical_max_mac_count")])
+    return {"flops": flops, "flops_hw": flops_hw,
+            "dram_io": dram.get("io", 0), "dram_weight": dram.get("weight", 0),
+            "dram_stack": dram.get("stack", 0),
+            "dram_inter_chip": dram.get("inter_chip_stack", 0),
+            "est_cycles": st.get("total_cycle", 0)}
+
+
+def _note_graph(runnable, at):
+    """Gives a freshly compiled program its graph number and logs the graph."""
+    from furiosa.torch._C.config.cache import get_cache_config
+    root = get_cache_config().root_dir
+    entry = None
+    if root:
+        try:
+            entry = _summary_entry(root, runnable.binary.numpy().tobytes())
+        except Exception as e:
+            _log(f"could not read the compiler summary ({type(e).__name__}: {e})")
+    g = _graph_by_entry.get(entry) if entry else None
+    if g is None:
+        g = len(_graph_by_entry) + 1
+        line = {"g": g, "at": at, "cache": entry}
+        if entry:
+            try:
+                line.update(_summary_numbers(entry))
+            except (OSError, ValueError) as e:
+                _log(f"unreadable compiler summary in {entry} ({e})")
+        else:
+            _log(f"no compiler summary for the graph compiled at {at} "
+                 "(the program set its own cache config?)")
+        _graph_by_entry[entry or ("none", g)] = g
+        out = os.environ.get("XPUPERF_OUT") or "xpuperf.data"
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, f"{os.getpid()}.npu_graphs.jsonl"), "a") as f:
+            f.write(json.dumps(line) + "\n")
+    _graph_of[id(runnable)] = g
+    _graph_keep.append(runnable)
+
+
+def _wrap_compile(module):
+    """Turns the compiler summary on and numbers every graph compiled through
+    furiosa.torch.compiler (CompileModule and DfgModule both end there)."""
+    if os.environ.get("XPUPERF_NPU_SUMMARY", "1") == "0":
+        return
+    from furiosa.torch._C.config.cache import get_cache_config, set_cache_config
+    cfg = get_cache_config()
+    if not cfg.root_dir:
+        _log("furiosa compile cache is off -- no compiler summary, no NPU FLOPs")
+        return
+    if not cfg.summary:
+        cfg.summary = True
+        set_cache_config(cfg)
+
+    for attr in ("compile", "compile_raw_dfg"):
+        orig = getattr(module, attr, None)
+        if orig is None or getattr(orig, "_xpuperf", False):
+            continue
+
+        def make(orig):
+            @functools.wraps(orig)
+            def compile_(*args, **kwargs):
+                runnable = orig(*args, **kwargs)
+                _note_graph(runnable, _user_site())
+                return runnable
+            compile_._xpuperf = True
+            return compile_
+
+        setattr(module, attr, make(orig))
+
+
 def _wrap_llm(module):
     """Wraps furiosa_llm.api.LLM.generate: the native engine runs every
     prefill and decode step inside it, so it is the launch site of them all."""
@@ -186,6 +325,12 @@ def _wrap_submit(module):
     begin, end = _tracer_calls()
     if begin is None:
         return
+    begin_graph = _tracer("xpuperf_npu_begin_graph")
+    if begin_graph is not None:
+        begin_graph.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint32]
+        begin_graph.restype = None
+    else:  # an older libxpuperf.so
+        begin_graph = lambda label, skip, g: begin(label, skip)  # noqa: E731
     import torch
 
     sampler = None
@@ -211,7 +356,8 @@ def _wrap_submit(module):
             key = id(getattr(self, "_inner", self))  # the compiled program
             if sampler is not None:
                 sampler.before(key)
-            begin(label, 1)  # 1: leave this wrapper's frame out of the callchain
+            # 1: leave this wrapper's frame out of the callchain
+            begin_graph(label, 1, _graph_of.get(key, 0))
             try:
                 return orig(self, *args, **kwargs)
             finally:
@@ -226,6 +372,21 @@ def _wrap_submit(module):
         cls = getattr(module, name, None)
         if cls is not None:
             wrap(cls, "forward")
+
+    # a TpModule runs its Runnable's graph
+    runnable_cls = getattr(module, "Runnable", None)
+    orig_build = runnable_cls.__dict__.get("build_tp_module") if runnable_cls else None
+    if orig_build is not None and not getattr(orig_build, "_xpuperf", False):
+        @functools.wraps(orig_build)
+        def build_tp_module(self, *args, **kwargs):
+            tp = orig_build(self, *args, **kwargs)
+            g = _graph_of.get(id(getattr(self, "_inner", self)))
+            if g:
+                _graph_of[id(tp)] = g
+                _graph_keep.append(tp)
+            return tp
+        build_tp_module._xpuperf = True
+        runnable_cls.build_tp_module = build_tp_module
 
 
 def _profiler_open(name, quiet=False):
@@ -334,6 +495,7 @@ _mode = os.environ.get("XPUPERF_NPU_HOOK", "wrap").lower()
 if _mode == "profile":
     _install_profile_hook()
 elif _mode == "wrap":
+    _hooks["furiosa.torch.compiler"] = _wrap_compile
     _hooks["furiosa.torch._module.runnable"] = _wrap_submit
     _hooks["furiosa_llm.api"] = _wrap_llm
 # torch loads furiosa-torch through its device-backend entry point, the module

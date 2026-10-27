@@ -64,9 +64,16 @@ lands on line 86 (`gmodel(gx)`).
 | GPU | CUPTI Activity: start and end of every kernel, memcpy and memset | CUPTI launch callback: native stack plus CPython frames, joined to the kernel by correlation ID | kernel; instruction with `XPUPERF_PC` |
 | NPU | PE counters: start, end and length of every task | wrapped submit call (`Runnable.forward`, `LLM.generate`, …) matched to the task by time | task (one run of a compiled graph) |
 
-Each device also reports busy time and utilization.
+Each device also reports busy time and utilization. For each NPU graph compiled
+with furiosa-torch, the report also gives its FLOPs, run count, achieved FLOP/s
+and the DRAM the compiler laid it out in:
 
-**Not measured yet: FLOPs and peak memory**, on any device.
+```
+# NPU graph 1 (npu_mix.py:41): 3.632 GFLOP/run x 101 runs = 366.8 GFLOP in 162.98 ms busy -> 2.251 TFLOP/s
+#   compiler plan: 5.916 GFLOP/run with tile padding, DRAM 28.85 MB (io 23.67, weight 3.34, stack 1.84, inter-chip 0.00)
+```
+
+**Not measured yet:** GPU FLOPs, GPU memory, and NPU graphs from furiosa-llm.
 
 ## How each device is sampled
 
@@ -97,6 +104,18 @@ moment and tagged `[G-w]`.
 - For furiosa-llm, each task is also named after its program
   (e.g. `Tokenwise(TokenwiseBucket { input_size: 128 })`), taken from the runtime's
   EDF profiler CSV.
+- **FLOPs and DRAM per graph.** The NPU has no FLOP counter, so `record` turns on
+  furiosa-torch's compiler summary, which the compiler writes into each cache
+  entry (`~/.cache/furiosa/compiler/<key>/summary/`):
+  - The graph's FLOPs are the sum of its operators' `effective_mac_count`, which
+    counts 2 per multiply-accumulate. For resnet18 this is 3.632 GFLOP; PyTorch's
+    `FlopCounterMode` gives 3.628.
+  - The DRAM plan is split into io, weight, stack and inter-chip stack.
+  - Each submission is tagged with its graph. Run count × FLOPs ÷ the graph's busy
+    time gives the achieved FLOP/s.
+  - The summary flag is part of the cache key, so a graph cached without it
+    compiles once more on its first recording. `XPUPERF_NPU_SUMMARY=0` turns
+    this off.
 
 ## Sample and trace modes
 
@@ -242,6 +261,7 @@ order (see Limitations).
 | `XPUPERF_PC=N` | Warp PC sampling every 2^N cycles (N = 5–31). |
 | `XPUPERF_NPU_HOOK=wrap\|profile` | NPU host hook: wrap the submit methods (default) or a CPython profile hook for other frameworks (+5%). |
 | `XPUPERF_NPU_EDF=0` | Do not turn on furiosa-llm's EDF CSV for program names. |
+| `XPUPERF_NPU_SUMMARY=0` | Do not turn on furiosa-torch's compiler summary (no NPU FLOPs or DRAM plan). |
 | `XPUPERF_COZ`, `XPUPERF_COZ_PS`, `XPUPERF_COZ_ROUND_MS` | Online causal profiling target, speedup list and round length. |
 | `XPUPERF_CRASH_BT=1` | Print a native backtrace on SIGSEGV or SIGABRT. |
 | `XPUPERF_NO_CUPTI=1`, `XPUPERF_NO_ACTIVITY=1` | Diagnostics: run without CUPTI, or without activity records. |
@@ -259,7 +279,8 @@ order (see Limitations).
 | `<pid>.stacks.jsonl`, `<pid>.corr2stack.txt` | launch stacks and the correlation-ID → stack map |
 | `<pid>.meta.json` | clock pairs and settings |
 | `<pid>.npu_counters.jsonl` | NPU counter changes |
-| `<pid>.npu_calls.jsonl` | NPU submit calls |
+| `<pid>.npu_calls.jsonl` | NPU submit calls, each tagged with its graph |
+| `<pid>.npu_graphs.jsonl` | one line per compiled NPU graph: FLOPs and DRAM plan from the compiler summary |
 | `perf.data`, `cpu_samples.jsonl` | perf samples, raw and converted |
 | `record.json` | mode and period |
 

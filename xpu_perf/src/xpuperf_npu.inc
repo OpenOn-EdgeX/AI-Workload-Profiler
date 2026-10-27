@@ -55,7 +55,7 @@ struct NpuOp {
   int64_t subTs; // the submission's time (realtime), -1 = none
 };
 
-struct NpuCallRec { int64_t b, e, tid, n, st; };
+struct NpuCallRec { int64_t b, e, tid, n, st, g; };  // g: compiled graph, 0 = unknown
 
 // the innermost hooked call containing t, or -1
 static int64_t npuCallAt(const std::vector<NpuCallRec>& calls, int64_t t) {
@@ -565,7 +565,7 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   std::vector<NpuCallRec> calls;
   forEachJsonLine(src + "npu_calls.jsonl", [&](const gj::Value& v) {
     calls.push_back({v["b"].asInt(), v["e"].asInt(), v["tid"].asInt(), v["n"].asInt(),
-                     v["st"].asInt()});
+                     v["st"].asInt(), v["g"].asInt(0)});
   });
   std::sort(calls.begin(), calls.end(), [](const NpuCallRec& x, const NpuCallRec& y) {
     return x.b != y.b ? x.b < y.b : x.e > y.e;  // outer before inner at the same start
@@ -617,6 +617,44 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
     std::sort(samples.begin(), samples.end());
     npuExpandSamples(samples, calls, ops, &traced, &projected);
   }
+
+  // Per compiled graph (sitecustomize's npu_graphs.jsonl, with the compiler
+  // summary's FLOPs and DRAM plan): runs = submissions tagged with the graph
+  // that got device work, busy = the union of that work's device time.
+  std::map<int64_t, std::pair<std::set<int64_t>, std::vector<std::pair<int64_t, int64_t>>>> use;
+  for (const NpuOp& o : ops)
+    if (o.call >= 0 && calls[(size_t)o.call].g > 0) {
+      auto& u = use[calls[(size_t)o.call].g];
+      u.first.insert(o.call);
+      u.second.push_back({o.b, o.e});
+    }
+  std::string graphs;
+  forEachJsonLine(src + "npu_graphs.jsonl", [&](const gj::Value& v) {
+    auto it = use.find(v["g"].asInt(0));
+    if (it == use.end()) return;  // compiled, never run
+    auto& spans = it->second.second;
+    std::sort(spans.begin(), spans.end());
+    int64_t busy = 0, b = -1, e = -1;
+    for (const auto& sp : spans) {
+      if (sp.first > e) {
+        busy += e - b;
+        b = sp.first;
+        e = sp.second;
+      } else {
+        e = std::max(e, sp.second);
+      }
+    }
+    busy += e - b;
+    graphs += fmt("%s{\"g\":%ld,\"at\":\"%s\",\"summary\":%s,\"flops\":%ld,\"flops_hw\":%ld,"
+                  "\"dram\":[%ld,%ld,%ld,%ld],\"est_cycles\":%ld,\"runs\":%zu,\"busy_ns\":%ld}",
+                  graphs.empty() ? "" : ",", (long)v["g"].asInt(0),
+                  jsonEscape(v["at"].asStr("?")).c_str(),
+                  v["cache"].type == gj::Value::STR ? "true" : "false",
+                  (long)v["flops"].asInt(0), (long)v["flops_hw"].asInt(0),
+                  (long)v["dram_io"].asInt(0), (long)v["dram_weight"].asInt(0),
+                  (long)v["dram_stack"].asInt(0), (long)v["dram_inter_chip"].asInt(0),
+                  (long)v["est_cycles"].asInt(0), it->second.first.size(), (long)busy);
+  });
 
   std::string text;
   std::vector<std::string> names;
@@ -714,6 +752,7 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
       fprintf(fm, ",\"clk\":[[%ld,%ld],[%ld,%ld]]", (long)clk[0].items()[0].asInt(),
               (long)clk[0].items()[1].asInt(), (long)clk[1].items()[0].asInt(),
               (long)clk[1].items()[1].asInt());
+    if (!graphs.empty()) fprintf(fm, ",\"graphs\":[%s]", graphs.c_str());
     fprintf(fm, "}\n");
     fclose(fm);
   }

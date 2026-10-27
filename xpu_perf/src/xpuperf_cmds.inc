@@ -88,6 +88,17 @@ static size_t processCount(const Profile& prof) {
   return n;
 }
 
+// 3.632e9 -> "3.632 GFLOP"
+static std::string siFlop(double x) {
+  static const char* units[] = {"", "K", "M", "G", "T", "P", "E"};
+  int u = 0;
+  while (x >= 1000 && u < 6) {
+    x /= 1000;
+    u++;
+  }
+  return fmt("%.4g %sFLOP", x, units[u]);
+}
+
 static void printHeader(const Profile& prof, int64_t period, int64_t totalNs,
                         double nsamples) {
   printf("# ========\n");
@@ -113,6 +124,28 @@ static void printHeader(const Profile& prof, int64_t period, int64_t totalNs,
       printf("# NPU op split: %ld tasks traced by the SDK profiler, %ld more projected "
              "from them (traced op mix, each task's own measured length)\n",
              (long)m["traced_tasks"].asInt(0), (long)m["projected_tasks"].asInt(0));
+  for (const gj::Value& m : prof.metas)
+    for (const gj::Value& g : m["graphs"].items()) {
+      const double busy = g["busy_ns"].asInt(0), runs = g["runs"].asInt(0);
+      if (g["summary"].type != gj::Value::BOOL || !g["summary"].b) {
+        printf("# NPU graph %ld (%s): %.0f runs, %.2f ms busy — no compiler summary, "
+               "so no FLOPs\n", (long)g["g"].asInt(0), g["at"].asStr("?").c_str(), runs,
+               busy / 1e6);
+        continue;
+      }
+      const double flops = g["flops"].asInt(0);
+      const gj::Array& d = g["dram"].items();
+      double dram[4] = {0, 0, 0, 0};
+      for (size_t i = 0; i < 4 && i < d.size(); i++) dram[i] = d[i].asInt(0) / 1e6;
+      printf("# NPU graph %ld (%s): %s/run x %.0f runs = %s in %.2f ms busy -> %s/s\n",
+             (long)g["g"].asInt(0), g["at"].asStr("?").c_str(), siFlop(flops).c_str(), runs,
+             siFlop(flops * runs).c_str(), busy / 1e6,
+             siFlop(busy > 0 ? flops * runs / (busy / 1e9) : 0).c_str());
+      printf("#   compiler plan: %s/run with tile padding, DRAM %.2f MB (io %.2f, weight "
+             "%.2f, stack %.2f, inter-chip %.2f)\n",
+             siFlop((double)g["flops_hw"].asInt(0)).c_str(),
+             dram[0] + dram[1] + dram[2] + dram[3], dram[0], dram[1], dram[2], dram[3]);
+    }
   int64_t maxN = 1;
   double maxOv = 0;
   int64_t launched = 0, got = 0;
@@ -341,7 +374,9 @@ static void usage() {
     "  --call-graph MODE   perf callchain mode: fp|dwarf|lbr (default fp)\n"
     "  --npu               (always on) FuriosaAI RNGD NPU: per-task device time\n"
     "                      from the PE hardware counters, launch sites from the host\n"
-    "                      calls; imported as NPU records after the run\n"
+    "                      calls; imported as NPU records after the run. Graphs\n"
+    "                      compiled by furiosa-torch also get their FLOPs and DRAM\n"
+    "                      plan from the compiler summary (XPUPERF_NPU_SUMMARY=0: off)\n"
     "  --npu-period US     PE counter poll period (default 20)\n"
     "  --npu-detail N      op detail: trace N tasks of each program with the SDK\n"
     "                      profiler and project the op mix onto the rest (default 5,\n"

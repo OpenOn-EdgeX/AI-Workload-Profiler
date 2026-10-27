@@ -98,6 +98,7 @@ struct LaunchSite {
 struct NpuCall {
   uint64_t b, e;
   uint32_t tid, nameId, stackId;
+  uint32_t graph;  // compiled graph the submission ran (sitecustomize's number), 0 = unknown
 };
 
 // One change of a PE group's hardware counters (see the NPU counter poller).
@@ -347,7 +348,7 @@ struct CFunc {
 struct Pending {
   const void* fn;
   uint64_t b;
-  uint32_t nameId, stackId;
+  uint32_t nameId, stackId, graph;
 };
 thread_local std::vector<Pending> t_pending;
 
@@ -444,7 +445,7 @@ uint32_t internStack(void** frames, int n, std::vector<PythonFrame>&& py) {
 
 // Opens a call: its start and the callchain at it. `skipPy` innermost Python
 // frames are dropped (a wrapper's own frame). Needs the GIL.
-void callBegin(const void* key, uint32_t nameId, int skipPy) {
+void callBegin(const void* key, uint32_t nameId, int skipPy, uint32_t graph = 0) {
   const uint64_t b = realtimeNs();
   void* frames[kMaxFrames];
   int n = backtrace(frames, kMaxFrames);
@@ -467,7 +468,7 @@ void callBegin(const void* key, uint32_t nameId, int skipPy) {
     std::lock_guard<std::mutex> lk(g_state->mu);
     stackId = internStack(frames + start, n > start ? n - start : 0, std::move(py));
   }
-  t_pending.push_back({key, b, nameId, stackId});
+  t_pending.push_back({key, b, nameId, stackId, graph});
 }
 
 // Closes the innermost open call if it is `key`'s.
@@ -478,7 +479,7 @@ void callEnd(const void* key) {
   const uint64_t e = realtimeNs();
   const uint32_t tid = static_cast<uint32_t>(syscall(SYS_gettid));
   std::lock_guard<std::mutex> lk(g_state->mu);
-  g_state->npuCalls.push_back({p.b, e, tid, p.nameId, p.stackId});
+  g_state->npuCalls.push_back({p.b, e, tid, p.nameId, p.stackId, p.graph});
 }
 
 int profileHook(PyObject*, PyFrameObject*, int what, PyObject* arg) {
@@ -1259,8 +1260,10 @@ void dump(bool quiet = false) {
     if (f) {
       for (size_t i = s.dNpuCalls; i < s.npuCalls.size(); i++) {
         const auto& c = s.npuCalls[i];
-        fprintf(f, "{\"b\":%" PRIu64 ",\"e\":%" PRIu64 ",\"tid\":%u,\"n\":%u,\"st\":%u}\n",
+        fprintf(f, "{\"b\":%" PRIu64 ",\"e\":%" PRIu64 ",\"tid\":%u,\"n\":%u,\"st\":%u",
                 c.b, c.e, c.tid, c.nameId, c.stackId);
+        if (c.graph) fprintf(f, ",\"g\":%u", c.graph);
+        fprintf(f, "}\n");
       }
       s.dNpuCalls = s.npuCalls.size();
       fclose(f);
@@ -1881,15 +1884,20 @@ extern "C" int xpuperf_npu_install() {
 // python/npu_site/sitecustomize.py does for furiosa-torch by default): far
 // cheaper than the profile hook, which makes CPython take its slow path on
 // every call in the process. Calls nest per thread; call with the GIL held
-// (ctypes.PyDLL). skip_py drops the caller's own innermost Python frames.
-extern "C" void xpuperf_npu_begin(const char* name, int skip_py) {
+// (ctypes.PyDLL). skip_py drops the caller's own innermost Python frames;
+// graph tags the call with the compiled graph it submits (npu_graphs.jsonl).
+extern "C" void xpuperf_npu_begin_graph(const char* name, int skip_py, uint32_t graph) {
   if (g_state == nullptr || name == nullptr) return;
   uint32_t id;
   {
     std::lock_guard<std::mutex> lk(g_state->mu);
     id = internName(name);
   }
-  npu::callBegin(reinterpret_cast<const void*>(&npu::t_pending), id, skip_py);
+  npu::callBegin(reinterpret_cast<const void*>(&npu::t_pending), id, skip_py, graph);
+}
+
+extern "C" void xpuperf_npu_begin(const char* name, int skip_py) {
+  xpuperf_npu_begin_graph(name, skip_py, 0);
 }
 
 extern "C" void xpuperf_npu_end() {
