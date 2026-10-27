@@ -16,7 +16,7 @@
       runtime_data = max(backward 피크 activation, 작은 배치의 optimizer step 임시 버퍼)
       flops        = forward + backward(2 x forward - 첫 conv 의 입력 gradient) + optimizer
 
-memory_breakdown_gib.other 는 런타임 기본 사용량 실측값(RUNTIME_BASE_MIB)이다.
+메모리 출력은 MB (= MiB, 1024^2 bytes). memory_breakdown_mb.other 는 런타임 기본 사용량 실측값(RUNTIME_BASE_MIB)이다.
 실측이 없는 런타임이거나 runtime 이 None 이면 None (명세: 미제공은 null).
 실측 GPU 는 L40S: onnx_analyzer 의 GPU 실행 모델이 L40S 로 보정돼 있어 기준을 맞춘다.
 """
@@ -259,12 +259,12 @@ def resource_profile(*, model_id: str, model_type: str, model_uri: str | None, k
     other_mib = RUNTIME_BASE_MIB.get(runtime) if runtime is not None else None
     required_memory_mib = model_mib + runtime_data_mib + train_state_mib + (other_mib or 0.0)
     return {
-        "required_memory_gib": round(required_memory_mib / MIB_PER_GIB, 4),
-        "memory_breakdown_gib": {
-            "model": round(model_mib / MIB_PER_GIB, 4),
-            "runtime_data": round(runtime_data_mib / MIB_PER_GIB, 4),
-            "train_state": round(train_state_mib / MIB_PER_GIB, 4),
-            "other": None if other_mib is None else round(other_mib / MIB_PER_GIB, 4),
+        "required_memory_mb": round(required_memory_mib, 2),
+        "memory_breakdown_mb": {
+            "model": round(model_mib, 2),
+            "runtime_data": round(runtime_data_mib, 2),
+            "train_state": round(train_state_mib, 2),
+            "other": None if other_mib is None else round(other_mib, 2),
         },
         "flops_per_request": float(round(flops_per_request)),
         "device_type": "gpu",

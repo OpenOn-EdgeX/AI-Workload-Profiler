@@ -32,9 +32,13 @@ def main() -> int:
     # optional 필드가 비어 있으면 명세대로 null 로 보인다
     for key in ("profile_id", "profile_version", "error", "profile"):
         out.setdefault(key, None)
-    other = ((out["profile"] or {}).get("resource_profile") or {}).get("memory_breakdown_gib")
+    profile = out["profile"] or {}
+    other = (profile.get("resource_profile") or {}).get("memory_breakdown_mb")
     if other is not None:
         other.setdefault("other", None)
+    for row in profile.get("partition_predictions", []):
+        for key in ("latency_p95", "ttft_p95", "tpot_p95"):
+            row.setdefault(key, None)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 

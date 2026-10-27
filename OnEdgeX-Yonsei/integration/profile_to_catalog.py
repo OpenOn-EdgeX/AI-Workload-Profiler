@@ -1,126 +1,92 @@
 #!/usr/bin/env python3
+"""성균관대 1-1 계획안 요청 (명세 v5) -> SliceWise 프로파일 카탈로그 YAML.
+
+partition_predictions 한 행 = 카탈로그 options[] 한 개. 필드 대응은 schema/FIELDS.md.
+요청은 src/profile_service/skku_request.py 가 만든다.
+"""
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 
-from common import (
-    CONDITION_KEYS,
-    SLICEWISE_REQUESTS,
-    dump_yaml,
-    find_mapping,
-    load_device,
-    load_json,
-    load_yaml,
-)
+from common import dump_yaml, find_mapping, load_device, load_json
 
-SLO_METRICS = {
-    "latencyMs": "latencyMsP95",
-    "e2eMs": "latencyMsP95",
-    "ttftMs": "ttftMsP95",
-    "tpotMs": "tpotMsP95",
-}
-
-
-def fits_slo(pred: dict, slo: dict) -> bool:
-    for slo_key, metric in SLO_METRICS.items():
-        if slo_key in slo and pred.get(metric) is not None and float(pred[metric]) > float(slo[slo_key]):
-            return False
-    return True
+def request_conditions(model_type: str, input_shape: list[int]) -> dict[str, int]:
+    """model_map.yaml conditions 키로 바꾼 입력 형태."""
+    if model_type == "cv":
+        return {"imgHeight": input_shape[2], "imgWidth": input_shape[3]}
+    if model_type == "llm":
+        return {"promptLen": input_shape[1], "outputTokens": input_shape[2]}
+    return {}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("profiles", nargs="+", help="profile/v1 JSON files of the same workload")
+    ap.add_argument("request", help="성균관대 1-1 요청 JSON (skku_request.py 출력)")
     ap.add_argument("--device", required=True, help="integration/devices/<gpu>.yaml")
-    ap.add_argument("--workload-request", help="SliceWise WorkloadRequest YAML (default: SliceWise examples)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
+    request = load_json(args.request)
+    workload = request["workload"]
     device = load_device(args.device)
-    profiles = [load_json(p) for p in args.profiles]
-
-    entries = {
-        find_mapping(
-            onedge_name=p["model"]["name"],
-            conditions={k: p["conditions"][k] for k in CONDITION_KEYS if k in p["conditions"]},
-        )["slicewise"]["workload"]
-        for p in profiles
-    }
-    if len(entries) != 1:
-        raise SystemExit(f"profiles map to {len(entries)} SliceWise workloads: {sorted(entries)}")
-    workload = entries.pop()
-    entry = find_mapping(workload=workload)
-    sw = entry["slicewise"]
-
-    request_path = Path(args.workload_request or SLICEWISE_REQUESTS / f"{workload}.yaml")
-    request_spec = load_yaml(request_path)["spec"]
-    slo = dict(request_spec.get("slo") or {})
+    conditions = request_conditions(request["model_type"], workload["input_shape"])
+    try:
+        sw = find_mapping(onedge_name=request["model_id"], conditions=conditions)["slicewise"]
+        name, model_match, runtime_model = sw["workload"], sw["modelMatch"], sw["runtimeModel"]
+    except ValueError:  # SliceWise 에 짝이 없는 모델: 워크로드 번호를 이름으로
+        name = model_match = runtime_model = workload["workload_id"]
+    latency_slo_ms = float(workload["slo"]["latency_p95"])
 
     options = []
-    for profile in profiles:
-        if profile["workloadKind"] != "INFER":
+    for row in request["partition_predictions"]:
+        if row["device_model"] != device["gpuModel"]:
             continue
-        for pred in profile["partitionPredictions"]:
-            if pred["device"] != "gpu" or pred.get("timeShare", 1.0) != 1.0:
-                continue
-            if pred["deviceModel"] != device["gpuModel"] or pred.get("throughputPerSec") is None:
-                continue
-            fit_slo = fits_slo(pred, slo)
-            option = {
-                "workload": workload,
-                "modelMatch": sw["modelMatch"],
-                "placementGroup": sw["modelMatch"],
-                "family": profile["model"]["family"],
-                "batch": profile["conditions"]["batch"],
-                "profile": pred["partition"],
-                "mu": pred["throughputPerSec"],
-                "fit": bool(pred["fitMem"] and fit_slo),
-                "fitMem": bool(pred["fitMem"]),
-                "fitSlo": fit_slo,
-                "peakMemMb": profile["memory"]["totalMiB"],
-            }
-            if pred.get("latencyMsMean") is not None:
-                option["latencyMs"] = pred["latencyMsMean"]
-            for key in ("latencyMsP95", "ttftMsP95", "tpotMsP95"):
-                if pred.get(key) is not None:
-                    option[key] = pred[key]
-            option.update({
-                "analysisWorkloadId": profile["workloadId"],
-                "analysisVersion": profile["profileVersion"],
-                "analysisSource": profile["source"],
-                "analysisObservedAt": profile["observedAt"],
-                "analysisMethod": pred["method"],
-                "analysisConfidence": profile["confidence"]["score"],
-            })
-            options.append(option)
-
+        fit_slo = row["latency_p95"] is None or row["latency_p95"] <= latency_slo_ms
+        option = {
+            "workload": name,
+            "modelMatch": model_match,
+            "placementGroup": model_match,
+            "family": request["model_type"],
+            "batch": row["batchsize"],
+            "profile": row["partition"],
+            "mu": row["throughput_per_sec"],
+            "fit": bool(row["fit_mem"] and fit_slo),
+            "fitMem": bool(row["fit_mem"]),
+            "fitSlo": fit_slo,
+            # SliceWise peakMemMb 도 MiB 기준 = 명세 MB
+            "peakMemMb": row["required_memory_mb"],
+            "analysisWorkloadId": workload["workload_id"],
+            "analysisVersion": request["profile_version"],
+            "analysisMethod": row["method"],
+        }
+        for ours, theirs in (("latency_p95", "latencyMsP95"), ("ttft_p95", "ttftMsP95"),
+                             ("tpot_p95", "tpotMsP95")):
+            if row.get(ours) is not None:
+                option[theirs] = row[ours]
+        options.append(option)
     if not options:
-        raise SystemExit("no exportable GPU predictions (missing throughputPerSec?)")
-    options.sort(key=lambda o: (-next(p["slices"] for p in device["profiles"] if p["name"] == o["profile"]),
-                                o["batch"]))
+        raise SystemExit(f"{device['gpuModel']} 행이 없음")
+    slices = {p["name"]: p["slices"] for p in device["profiles"]}
+    options.sort(key=lambda o: (-slices[o["profile"]], o["batch"]))
 
-    first = profiles[0]
     catalog = {
         "metadata": {
-            "source": "OnEdge profile/v1 via integration/profile_to_catalog.py",
+            "source": "연세대 성균관대 1-1 요청 (명세 v5)",
             "generatedBy": "integration/profile_to_catalog.py",
             "gpuModel": device["gpuModel"],
-            "workload": workload,
-            "modelMatch": sw["modelMatch"],
-            "runtimeModel": sw["runtimeModel"],
-            "requestClass": request_spec.get("requestClass"),
-            "requestShape": {k: v for k, v in (entry.get("conditions") or {}).items()
-                             if k in ("promptLen", "outputTokens")},
-            "slo": slo,
+            "workload": name,
+            "modelMatch": model_match,
+            "runtimeModel": runtime_model,
+            "requestShape": conditions,
+            "slo": {"latencyMs": latency_slo_ms},
             "profileOrder": [p["name"] for p in sorted(device["profiles"], key=lambda p: -p["slices"])],
-            "analysisWorkloadId": first["workloadId"],
+            "analysisWorkloadId": workload["workload_id"],
+            "analysisVersion": request["profile_version"],
         },
         "options": options,
     }
     dump_yaml(catalog, args.out)
-    print(f"wrote {args.out}: {workload}, {len(options)} options, "
-          f"{sum(o['fit'] for o in options)} fit")
+    print(f"wrote {args.out}: {name}, {len(options)} options, {sum(o['fit'] for o in options)} fit")
     return 0
 
 

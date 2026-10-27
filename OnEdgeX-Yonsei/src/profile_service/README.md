@@ -9,6 +9,8 @@ Kueue 대기열이나 실행 중인 워크로드의 Pod 가 요청하면, 그래
 |---|---|
 | `proto/onedgex_profile.proto` | `onedgex.profile.v1.ProfileService/Profile`. 필드 이름 = 명세 JSON 필드 이름 |
 | `graph_profile.py` | 요청 → `resource_profile` (`src/onnx/onnx_analyzer.py` GPU 실행 모델) |
+| `partition_predictions.py` | 파티션별 예측 (성균관대 SliceWise A100 MIG 실측 카탈로그) |
+| `skku_request.py` | 성균관대 1-1 계획안 요청 생성 (배치마다 그래프 분석 → `required_memory_mb`, `fit_mem`) |
 | `profile_store.py` | `profile_id` · `profile_version` · `created_at` 부여, `outputs/profile_store/profiles.jsonl` |
 | `server.py` / `client.py` | 서버 / 요청 JSON 을 보내는 클라이언트 |
 | `examples/` | 1-1 요청 예시 (cv 추론, cv 학습, llm) |
@@ -24,22 +26,44 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_infer
 
 ## 값을 구하는 방법
 
+메모리는 전부 MB (1 MB = 1024^2 bytes, 위즈온텍 기준으로 통일).
+
 | 필드 | cv `[배치, 채널, 높이, 너비]` | llm `[배치, 입력 토큰 수, 생성 토큰 수]` |
 |---|---|---|
-| `memory_breakdown_gib.model` | 가중치 | 가중치 |
-| `memory_breakdown_gib.runtime_data` | (입력 + 출력 + activation) × 배치 + 작업 공간 7 MiB | prefill 피크(입력 토큰) + 생성 토큰만큼 늘어나는 KV 캐시 |
-| `memory_breakdown_gib.other` | `runtime` 의 기본 사용량 실측값, 실측 없으면 null | 같음 |
+| `memory_breakdown_mb.model` | 가중치 | 가중치 |
+| `memory_breakdown_mb.runtime_data` | (입력 + 출력 + activation) × 배치 + 작업 공간 7 MB | prefill 피크(입력 토큰) + 생성 토큰만큼 늘어나는 KV 캐시 |
+| `memory_breakdown_mb.other` | `runtime` 의 기본 사용량 실측값, 실측 없으면 null | 같음 |
 | `flops_per_request` | 배치 1 그래프 × 배치 | 입력 + 생성 토큰 전체 그래프 |
 
 - cv ONNX 는 배치 1 고정으로 export 돼 있어서 배치 1 로 분석하고 곱한다.
 - llm 연산량: 선형 연산은 prefill + KV 캐시 decode 의 합과 같고, attention 은 그래프의
   s × s 행렬곱을 그대로 센다 (decode 보다 조금 크게 나옴, qwen3-0.6b [1,128,64] 에서 4% 미만).
-- `other`: `torch` = 512 MiB (L40S, torch 2.10.0+cu128, CUDA context + cuBLAS · cuDNN 핸들).
+- `other`: `torch` = 512 MB (L40S, torch 2.10.0+cu128, CUDA context + cuBLAS · cuDNN 핸들).
   실측 GPU 는 L40S — `onnx_analyzer` 의 GPU 실행 모델이 L40S 로 보정돼 있어 기준을 맞춤
-  (같은 측정이 PRO 6000 에선 692 MiB 로 26% 다름).
-  `vllm` · `furiosa-llm` · `onnxruntime` 은 아직 실측 없음 → null. `required_memory_gib` 은 null 을 빼고 더한다.
+  (같은 측정이 PRO 6000 에선 692 MB 로 26% 다름).
+  `vllm` · `furiosa-llm` · `onnxruntime` 은 아직 실측 없음 → null. `required_memory_mb` 은 null 을 빼고 더한다.
 - 모델 위치: `model_uri` 가 null 이면 cv 는 torchvision 이름, llm 은 Hugging Face repo id 로 찾는다.
   llm ONNX 가 없으면 `.venv-onnx` (setup.sh) 에서 export 한다 (qwen2.5-0.5b 32 초).
+
+## partition_predictions (성균관대 통합)
+
+`integration/model_map.yaml` 에서 SliceWise 워크로드와 짝이 있는 모델 · 입력 형태만 나온다
+(resnet50 · vgg16 · vit_b_16 224×224, Llama-3.2-3B 1024/128 · 2048/64, gpt2-medium 64/64 · 512/512).
+값은 SliceWise 가 A100 40GB MIG 에서 잰 카탈로그 그대로, 반올림 없이 (`method = "measured"`):
+`latency_p95` = `timeMsP95` (요청 1건 전체, llm 은 생성 끝까지), `throughput_per_sec` = `mu`,
+llm 은 `ttft_p95` / `tpot_p95` = `ttftMsP95` / `tpotMsP95` (cv 는 null).
+
+- KETI 1-2: 요청 배치의 행만. 카탈로그가 없거나 TRAIN 이면 빈 배열.
+- 성균관대 1-1 (`skku_request.py`): 카탈로그의 모든 배치. 배치마다 그래프 분석을 다시 해서
+  `required_memory_mb` 과 `fit_mem` (≤ `partition_size_mb`) 을 채운다. SliceWise 카탈로그의
+  `peakMemMb` 는 CV 에서 0 이라 메모리 적합 판정은 이 값이 처음이다.
+
+```bash
+python src/profile_service/skku_request.py src/profile_service/examples/resnet50_infer1.json -o plan_request.json
+```
+
+카탈로그 변환 · 원본 대조는 `integration/` (`profile_to_catalog.py`, `check_catalog.py`).
+계획안(성균관대 1-2)은 성균관대 planner 가 만든다. 이름 통일 기록은 `integration/NAMING.md`.
 
 ## TRAIN (resnet50 만)
 
@@ -64,5 +88,5 @@ edge env 에서 CUDA backward 를 돌릴 땐 `TORCH_DEVICE_BACKEND_AUTOLOAD=0` �
 - `kind = TRAIN` 의 resnet50 외 모델, `precision = int8`
 - `model_type` 이 diffusion · text-to-audio
 - `model_uri` 가 `hf://` · `file://` 외 (s3 등), `hf://<repo>@<revision>`
-- `partition_predictions` 는 빈 배열 (성균관대 연동 단계에서 채움)
+- `partition_predictions`: SliceWise 카탈로그 밖의 모델 · 입력 형태 (연세대 자체 예측 없음)
 - `device_type` 은 `gpu` 만 (NPU 는 컴파일 아티팩트 기반 분석을 붙일 예정)

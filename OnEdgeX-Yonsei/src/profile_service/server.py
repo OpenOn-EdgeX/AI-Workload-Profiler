@@ -6,7 +6,8 @@
 
 Profile: 1-1 요청 -> 그래프 분석 -> 1-2 응답. 분석할 수 없는 요청도 gRPC OK 로
 돌려주고 status="failed", error=<사유> 로 알린다.
-partition_predictions 는 아직 비어 있다 (성균관대 연동 단계에서 채움).
+partition_predictions 는 SliceWise(성균관대) A100 MIG 실측 카탈로그에서 요청 배치의 행만
+가져온다 (partition_predictions.py). 카탈로그에 없는 모델 · 입력 형태 · TRAIN 이면 빈 배열.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import grpc
 import onedgex_profile_pb2 as pb
 import onedgex_profile_pb2_grpc as pb_grpc
 from graph_profile import ProfileError, resource_profile
+from partition_predictions import partition_predictions
 from profile_store import ProfileStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,18 +82,32 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
             response.created_at = datetime.now().astimezone().isoformat(timespec="seconds")
             return response
 
-        entry = self.store.record(workload.workload_id, conditions, profile)
-        memory = profile["memory_breakdown_gib"]
-        breakdown = pb.MemoryBreakdownGib(model=memory["model"], runtime_data=memory["runtime_data"],
+        predictions = []
+        if workload.kind == "INFER":
+            predictions = partition_predictions(request.model_id, request.model_type,
+                                                list(workload.input_shape),
+                                                batches=[workload.input_shape[0]])
+        entry = self.store.record(workload.workload_id, conditions,
+                                  {"resource_profile": profile, "partition_predictions": predictions})
+        memory = profile["memory_breakdown_mb"]
+        breakdown = pb.MemoryBreakdownMb(model=memory["model"], runtime_data=memory["runtime_data"],
                                           train_state=memory["train_state"])
         if memory["other"] is not None:
             breakdown.other = memory["other"]
         response.profile.resource_profile.CopyFrom(pb.ResourceProfile(
-            required_memory_gib=profile["required_memory_gib"],
-            memory_breakdown_gib=breakdown,
+            required_memory_mb=profile["required_memory_mb"],
+            memory_breakdown_mb=breakdown,
             flops_per_request=profile["flops_per_request"],
             device_type=profile["device_type"],
         ))
+        for row in predictions:
+            prediction = response.profile.partition_predictions.add(
+                device_model=row["device_model"], partition=row["partition"],
+                partition_size_mb=row["partition_size_mb"], batchsize=row["batchsize"],
+                throughput_per_sec=row["throughput_per_sec"], method=row["method"])
+            for field in ("latency_p95", "ttft_p95", "tpot_p95"):
+                if row[field] is not None:
+                    setattr(prediction, field, row[field])
         response.profile_id = entry["profile_id"]
         response.profile_version = entry["profile_version"]
         response.created_at = entry["created_at"]
