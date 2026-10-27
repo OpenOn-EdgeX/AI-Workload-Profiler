@@ -177,6 +177,7 @@ struct CpuSeries {
   std::vector<int64_t> tidOrder;
   std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>> byTid;  // tid -> (t, sid)
   std::vector<CpuStackKey> tab;
+  std::map<int64_t, int64_t> pidOf;  // tid -> pid
   int64_t period = 1000000;
 };
 
@@ -212,7 +213,7 @@ static CpuSeries cpuSeries(const Profile& prof, const std::string& indir,
       sid = it->second;
     }
     auto& vec = out.byTid[tid];
-    if (vec.empty()) out.tidOrder.push_back(tid);
+    if (vec.empty()) { out.tidOrder.push_back(tid); out.pidOf[tid] = pid; }
     vec.push_back({cm(v["t"].asInt()), sid});
   });
   for (auto& kv : out.byTid) std::sort(kv.second.begin(), kv.second.end());
