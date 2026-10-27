@@ -574,16 +574,27 @@ static int npuImportOne(const std::string& indir, const std::string& pid) {
   std::vector<NpuOp> ops;
   size_t tasks = 0, subs = 0, late = 0, groups = 0, edfNamed = 0;
   bool fromLaunch = false;
-  const bool trace = exists(src + "npu_trace.json");
+  bool trace = exists(src + "npu_trace.json");
   if (trace) {
     if (!npuOpsFromTrace(src + "npu_trace.json", calls, ops, &tasks, &subs, &late,
                          &fromLaunch)) {
       fprintf(stderr, "gpuperf npu-import: %snpu_trace.json unreadable\n", src.c_str());
       return 1;
     }
-  } else if (!npuOpsFromCounters(src + "npu_counters.jsonl", calls,
-                                 npuReadEdf(src + "npu_edf.csv"), ops, &groups, &subs, &late,
-                                 &edfNamed)) {
+    // The SDK profiler sees only work that runs through furiosa-torch's
+    // runtime; furiosa-llm's native engine leaves it an empty trace, while the
+    // PE counters, recorded in every mode, still hold every task.
+    if (ops.empty() && exists(src + "npu_counters.jsonl")) {
+      fprintf(stderr, "gpuperf npu-import: no device ops in %snpu_trace.json; "
+                      "using the PE counters\n", src.c_str());
+      trace = false;
+      tasks = subs = late = 0;
+      fromLaunch = false;
+    }
+  }
+  if (!trace && !npuOpsFromCounters(src + "npu_counters.jsonl", calls,
+                                    npuReadEdf(src + "npu_edf.csv"), ops, &groups, &subs,
+                                    &late, &edfNamed)) {
     fprintf(stderr, "gpuperf npu-import: no NPU device data for pid %s\n", pid.c_str());
     return 1;
   }

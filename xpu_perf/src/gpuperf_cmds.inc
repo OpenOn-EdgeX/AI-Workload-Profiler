@@ -51,6 +51,8 @@ struct Args {
   long top = 50, kernels = 0;
   bool sortGpu = false;
   bool withPerf = false, withPy = false, npu = false, npuTrace = false;
+  std::string mode;  // record --mode sample|trace ("" = the individual flags)
+  std::string gpuDuty;  // record --gpu-duty ON:PERIOD (ms)
   long npuPeriodUs = 20, npuDetail = 5;
   int64_t perfPeriod = 1000000, pyRate = 1000;
   std::string callGraph = "fp";
@@ -126,6 +128,21 @@ static void printHeader(const Profile& prof, int64_t period, int64_t totalNs,
            "(%ld/%ld launch sites captured, tracer ~%.1f%%) — GPU times are "
            "exact, callchains are a sample\n",
            (long)maxN, (long)got, (long)launched, maxOv);
+  double dutyOn = 0, dutyPeriod = 0;
+  for (const gj::Value& m : prof.metas)
+    if (m["duty_on_ms"].asReal(0) > 0) {
+      dutyOn = m["duty_on_ms"].asReal(0);
+      dutyPeriod = m["duty_period_ms"].asReal(0);
+    }
+  if (dutyOn > 0)
+    printf("# GPU activity recorded %.0f ms of every %.0f ms — GPU times cover that "
+           "share of the run, and their split is a sample\n", dutyOn, dutyPeriod);
+  int64_t tick = 0;
+  for (const gj::Value& m : prof.metas) tick = std::max(tick, m["cb_tick_us"].asInt(0));
+  if (tick)
+    printf("# callchains: launch callbacks on once per %ld us; a kernel launched "
+           "between ticks is charged to the launch of the same kernel sampled "
+           "nearest it — callchains are a sample\n", (long)tick);
   int64_t dropped = 0;
   for (const gj::Value& m : prof.metas) dropped += m["dropped"].asInt(0);
   if (dropped)
@@ -308,6 +325,15 @@ static void usage() {
     "  npu-import  turn record --npu's NPU data into NPU records\n\n"
     "record:\n"
     "  -o DIR              output trace directory (default outputs/gperf.data)\n"
+    "  --mode sample|trace one switch for CPU, GPU and (with --npu) NPU at one\n"
+    "                      period -c NS (default 1000000); both sample the CPU\n"
+    "                      with perf and keep every GPU kernel and NPU task.\n"
+    "                      sample: one callchain per thread per period, NPU op\n"
+    "                      mix from --npu-detail tasks. trace: a callchain for\n"
+    "                      every launch, every NPU op from the SDK profiler\n"
+    "  --gpu-duty ON:PERIOD record GPU kernel activity ON ms of every PERIOD ms\n"
+    "                      (e.g. 20:200): HF generate +17%% -> +8%%; GPU times then\n"
+    "                      cover that share and deep callchains are coarse\n"
     "  --with-perf         also sample CPU time with `perf record`\n"
     "  --perf-period NS    ns of CPU time per perf sample (default 1000000)\n"
     "  --with-py           also sample Python stacks with py-spy\n"
@@ -367,6 +393,8 @@ static int dispatch(int argc, char** argv) {
     else if (o == "--top") a.top = strtol(next().c_str(), nullptr, 10);
     else if (o == "--kernels") a.kernels = strtol(next().c_str(), nullptr, 10);
     else if (o == "--sort") { a.sort = next(); a.sortGpu = (a.sort == "gpu"); }
+    else if (o == "--mode") a.mode = next();
+    else if (o == "--gpu-duty") a.gpuDuty = next();
     else if (o == "--with-perf") a.withPerf = true;
     else if (o == "--with-py") a.withPy = true;
     else if (o == "--npu") a.npu = true;

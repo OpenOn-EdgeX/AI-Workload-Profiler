@@ -207,6 +207,7 @@ static Profile load(const std::string& indirRaw) {
       }
     }
 
+    const size_t recStart = prof.records.size();
     forEachJsonLine(prefix + "records.jsonl", [&](const gj::Value& v) {
       Record r;
       r.c = v["c"].asInt(); r.k = v["k"].asInt();
@@ -221,6 +222,53 @@ static Profile load(const std::string& indirRaw) {
       forEachJsonLine(prefix + "marks.jsonl", [&](const gj::Value& v) {
         prof.marks.emplace_back(v["t"].asInt(), v["m"].asStr(""), pid);
       });
+
+    // A sample-mode trace (cb_tick_us) had its launch callbacks on once per
+    // tick, so a kernel launched between ticks has no corr2stack entry. It is
+    // charged to the launch of the same kernel sampled last before it (else
+    // first after it, else to any launch sampled before it), as perf charges
+    // a tick's time to the stack it caught. A kernel's launch sites are few --
+    // the launch-site cache keys on the kernel too -- while the launch sampled
+    // just before it is, at ~100 launches a tick, as often a different op.
+    // Its launch time is unknown.
+    if (meta["cb_tick_us"].asInt(0) > 0) {
+      using Hit = std::pair<int64_t, CorrEntry>;  // (corr, entry), ascending corr
+      std::vector<Hit> any;
+      std::map<int64_t, std::vector<Hit>> byName;
+      for (size_t i = recStart; i < prof.records.size(); i++) {
+        const Record& r = prof.records[i];
+        auto it = prof.corr.find({pid, r.c});
+        if (it != prof.corr.end()) byName[r.n].push_back({r.c, it->second});
+      }
+      for (auto it = prof.corr.lower_bound({pid, INT64_MIN});
+           it != prof.corr.end() && it->first.first == pid; ++it)
+        any.push_back({it->first.second, it->second});
+      for (auto& kv : byName) std::sort(kv.second.begin(), kv.second.end(),
+                                        [](const Hit& x, const Hit& y) { return x.first < y.first; });
+      auto after = [](const std::vector<Hit>& v, int64_t c) {
+        return std::upper_bound(v.begin(), v.end(), c,
+                                [](int64_t x, const Hit& e) { return x < e.first; });
+      };
+      std::vector<std::pair<int64_t, CorrEntry>> carried;
+      for (size_t i = recStart; i < prof.records.size(); i++) {
+        const Record& r = prof.records[i];
+        if (prof.corr.count({pid, r.c})) continue;
+        const CorrEntry* e = nullptr;
+        auto bn = byName.find(r.n);
+        if (bn != byName.end()) {
+          auto ub = after(bn->second, r.c);
+          e = ub != bn->second.begin() ? &std::prev(ub)->second : &ub->second;
+        } else {
+          auto ub = after(any, r.c);
+          if (ub != any.begin()) e = &std::prev(ub)->second;
+        }
+        if (!e) continue;
+        CorrEntry c = *e;
+        c.ts = -1;
+        carried.push_back({r.c, c});
+      }
+      for (const auto& kv : carried) prof.corr[{pid, kv.first}] = kv.second;
+    }
   }
   std::stable_sort(prof.records.begin(), prof.records.end(),
                    [](const Record& a, const Record& b) { return a.b < b.b; });

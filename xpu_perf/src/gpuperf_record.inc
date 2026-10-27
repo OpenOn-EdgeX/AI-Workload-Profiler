@@ -144,6 +144,37 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
                     "(gpuperf record -- <cmd> [args...])\n");
     return 2;
   }
+  // --mode: one switch for every device at one period (-c). Both modes keep
+  // every device-side record -- GPU kernels from CUPTI, NPU tasks from the PE
+  // counters -- because the hardware stamps those almost for free; the mode
+  // decides how often the expensive host side runs: the callchain unwind and
+  // the SDK's per-op trace. The CPU is sampled by perf in both, there being no
+  // cheap way to trace every function it runs.
+  if (!a.mode.empty()) {
+    if (a.mode != "sample" && a.mode != "trace") {
+      fprintf(stderr, "gpuperf record: --mode is sample or trace, not %s\n",
+              a.mode.c_str());
+      return 2;
+    }
+    if (a.period <= 0) {
+      fprintf(stderr, "gpuperf record: -c must be a positive number of ns\n");
+      return 2;
+    }
+    a.withPerf = true;
+    a.perfPeriod = a.period;
+    if (a.mode == "trace" && a.npu) a.npuTrace = true;
+  }
+  // --gpu-duty ON:PERIOD: kernel activity on ON ms of every PERIOD ms, toggled
+  // on the CUDA thread (GPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
+  // every enable/disable costs, so 1:10 saved little on HF generate and 20:200
+  // halved sample mode's overhead.
+  if (!a.gpuDuty.empty()) {
+    double on = 0, per = 0;
+    if (sscanf(a.gpuDuty.c_str(), "%lf:%lf", &on, &per) != 2 || on <= 0 || per <= on) {
+      fprintf(stderr, "gpuperf record: --gpu-duty wants ON:PERIOD in ms with ON < PERIOD\n");
+      return 2;
+    }
+  }
   char abs[4096];
   std::string outdir = realpath(a.output.c_str(), abs)
                            ? std::string(abs)
@@ -173,6 +204,17 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
     inner.push_back(std::string("GPUPERF_NPU_SCOPE=") + (a.npuTrace ? "full" : "off"));
     inner.push_back("GPUPERF_NPU_PERIOD_US=" + std::to_string(a.npuPeriodUs));
     inner.push_back("GPUPERF_NPU_DETAIL=" + std::to_string(a.npuDetail));
+  }
+  if (!a.gpuDuty.empty()) inner.push_back("GPUPERF_SAMPLE=cb:" + a.gpuDuty);
+  if (a.mode == "sample") {
+    // launch callbacks are on once per period, and a thread's callchain is
+    // unwound at most once per period, as perf takes one stack per tick
+    const std::string us = std::to_string(std::max<int64_t>(1, a.period / 1000));
+    inner.push_back("GPUPERF_CB_TICK_US=" + us);
+    inner.push_back("GPUPERF_STACK_PERIOD_US=" + us);
+  } else if (a.mode == "trace") {
+    inner.push_back("GPUPERF_MAX_OVERHEAD=0");  // no 1-in-N governor
+    inner.push_back("GPUPERF_SITE_CACHE=0");    // unwind every launch afresh
   }
   inner.insert(inner.end(), cmdline.begin(), cmdline.end());
 
@@ -248,6 +290,13 @@ static int cmdRecord(Args& a, const std::vector<std::string>& cmdline) {
                   src.c_str());
         }
       }
+    }
+  }
+  if (!a.mode.empty() && exists(outdir)) {
+    FILE* f = fopen((outdir + "/record.json").c_str(), "w");
+    if (f) {
+      fprintf(f, "{\"mode\": \"%s\", \"period\": %ld}", a.mode.c_str(), (long)a.period);
+      fclose(f);
     }
   }
   if ((a.npu || a.npuTrace) && exists(outdir)) {

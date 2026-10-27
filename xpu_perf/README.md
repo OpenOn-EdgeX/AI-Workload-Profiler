@@ -380,6 +380,110 @@ gpuperf grid -i DATA -c 250000 --check-nesting
 "CPU와 GPU가 동시에 바쁜 비율"이 "GPU가 바쁜 비율"과 소수점까지 같음(= GPU가 도는
 동안 CPU가 논 시점이 없음).
 
+NPU 레코드가 있으면 GPU 와 NPU 를 따로 읽는다 (`NPU busy` 열이 생긴다). 예전엔 둘을 한 열로
+합쳐 llm_mix 가 `GPU busy 17.5%` 로 나왔는데, 같은 시점에서 GPU 8.5% · NPU 9.0% 다.
+NPU 가 없는 트레이스의 출력은 그대로다.
+
+## trace / sample 모드 (`record --mode`)
+
+CPU·GPU·NPU 를 한 주기 `-c`(ns, 기본 1 ms)로 같이 켜는 스위치. 두 모드 모두 장치 쪽
+기록은 빠짐없이 남긴다 — GPU 커널은 CUPTI activity, NPU task 는 PE 카운터로, 하드웨어가
+타임스탬프를 거의 공짜로 주기 때문이다. 모드가 정하는 건 비싼 **호스트 쪽 작업을 얼마나
+자주 하느냐**다.
+
+| | `--mode trace` | `--mode sample` |
+|---|---|---|
+| CPU | perf `task-clock -c P` | 같음 |
+| GPU 커널 | 전부 | 전부 |
+| GPU 콜체인 | launch 마다 전부 unwind (캐시·governor 끔) | launch 콜백을 주기 P 마다 한 번만 켠다 (`GPUPERF_CB_TICK_US`); 사이 커널은 같은 커널의 가장 가까운 샘플 스택 |
+| NPU | SDK 프로파일러 Full: op 전부 | PE 카운터 → task 전부, op 구성은 프로그램당 `--npu-detail` 개만 SDK 로 받아 투영 |
+
+```bash
+gpuperf record --mode sample --npu -o outputs/mix -- python test/npu_mix.py --gpu
+gpuperf record --mode trace  --npu -o outputs/mix_trace -- python test/npu_mix.py --gpu
+```
+
+CPU 는 두 모드 모두 perf 샘플링이다 — 실행하는 함수를 전부 싸게 trace 할 방법이 없다.
+`record.json` 에 모드와 주기가 남는다. furiosa-llm 은 네이티브 엔진이라 SDK 프로파일러에
+빈 트레이스만 남기므로, trace 모드에서도 npu-import 가 PE 카운터(+EDF 이름)로 돌아간다.
+
+오버헤드 (PRO 6000, npu0, 프로파일러 없음 대비, 3~5 회 중앙값):
+
+| 워크로드 | sample | trace |
+|---|---|---|
+| resnet18 NPU 만 (1000 회, CPU perf 포함) | +2.0% | +17.1% |
+| resnet18 GPU+NPU 번갈아 (`npu_mix --gpu`) | +2.2% | +84.3% |
+| Qwen2.5-0.5B HF generate, GPU (`llm_mix --gpu`) | +18.4% (아래 표) | +271.7% |
+| 〃 furiosa-llm, NPU | ±3% (노이즈) | ±3% |
+
+resnet18 과 furiosa-llm 행은 아래 "GPU launch 고정비 줄이기" 전에 잰 값이다.
+
+sample 의 NPU 결과는 trace 와 같다: resnet18 의 op 별 비중 96 개 항목이 최대 0.32%p, 합 0.91%p
+차이 (sample 은 op 구성을 5 task 에서 투영, trace 는 SDK 가 op 전부를 기록).
+
+### GPU launch 고정비 줄이기
+
+launch 가 많은 워크로드(HF generate: generate 1 회에 launch ~3.2 만 번)에선 콜백 비용이
+launch 수에 비례한다. 네 단계로 줄였다:
+
+1. **구독 범위.** 콜백이 처리하는 API(이름에 Launch/Memcpy/Memset)만 구독한다. 예전엔
+   runtime·driver 도메인 전체를 구독해 PyTorch 가 launch 주변에서 부르는 `cudaGetDevice`·스트림
+   조회까지 콜백을 탔다 (`GPUPERF_CB_ALL=1` 이면 예전 방식).
+2. **launch 당 콜백 하나.** runtime launch(`cudaLaunchKernel`)는 같은 상관 ID 로 driver
+   launch(`cuLaunchKernel`)를 부르므로 driver 쪽만 구독한다. 분석기가 쓰던 것도 늦게 오는
+   driver 항목이었다. 스택은 안쪽의 tracer·CUPTI·libcuda·libcudart 프레임을 주소 범위로 떼고
+   64 프레임을 채운다 — 그렇지 않으면 driver 지점의 더 깊은 안쪽 프레임이 루트 프레임을 밀어낸다.
+   trace 결과가 runtime+driver 구독과 99.98% 같다 (`<module>`~커널 기준; cuBLASLt 가 cudart 를
+   정적으로 넣어 그 커널에만 내부 프레임이 하나 더 붙는다).
+3. **락 없는 스레드별 로그.** launch 마다의 기록(상관 ID·스택·API·시각)을 스레드별 append-only
+   로그에 쓰고 dump 가 모은다. API 이름 ID 와 launch 지점 캐시도 스레드별로 둔다.
+4. **주기 사이엔 콜백을 끈다** (`--mode sample` = `GPUPERF_CB_TICK_US=P`). 틱 스레드가 P 마다
+   launch 콜백을 켜고 launch 하나를 잡으면 끈다. 커널 activity 는 계속 남으므로 GPU 시간은
+   그대로 정확하고, 콜백 없이 지나간 커널은 분석기가 **같은 커널의 가장 가까운 샘플 launch**
+   (앞, 없으면 뒤, 같은 커널이 없으면 바로 앞 launch)의 스택에 귀속한다. meta.json 의
+   `cb_tick_us` 가 있을 때만 그렇게 하므로 다른 트레이스의 결과는 그대로다.
+
+HF generate (PRO 6000, 프로파일러 없음 285.9 ms, 2~3 회씩 두 번 잰 것의 중앙값):
+
+| 구성 | generate 1 회 | 오버헤드 | trace 와 같은 정도 |
+|---|---|---|---|
+| 이전 (도메인 전체 구독, 락, 스레드당 스택 주기) | 441.7 ms | +54.5% | 22.0% |
+| 1+2+3 (콜백 항상 켬, `GPUPERF_CB_TICK_US=`) | 353.9 ms | +23.8% | 23.2% |
+| **1+2+3+4 (`--mode sample`)** | **338.6 ms** | **+18.4%** | **93.0%** |
+| 바닥: 첫 launch 뒤로 콜백 끔 (커널 activity 만) | 338.6 ms | +18.4% | — |
+| `--mode trace` | 1062.8 ms | +271.7% | 100% (기준) |
+
+"trace 와 같은 정도" 는 같은 워크로드의 trace 결과와 GPU 시간 분포가 겹치는 비율 (스택을
+`<module>` 부터 커널까지, cuBLAS 내부 프레임은 빼고 비교). 예전 sample 방식 — 스레드당 주기
+안의 launch 를 직전 스택에 붙이기 — 은 오버헤드는 줄였지만 이 워크로드에선 귀속이 틀렸다:
+1 ms 에 launch 가 ~100 개라 직전 스택이 다른 op 인 경우가 대부분이다 (gemv 커널에 memcpy 스택).
+
+이제 sample 의 비용은 바닥과 같다 — 콜백 비용은 사실상 0 이고, 남은 +18% 는 CUPTI 가 커널을
+전부 기록하는 비용(CONCURRENT_KERNEL activity)이다 (CUPTI 만 붙이고 activity 를 안 켜면 ~0).
+
+### 남은 activity 비용: `--gpu-duty ON:PERIOD`
+
+커널 activity 를 PERIOD ms 중 ON ms 만 켠다 (전환은 CUDA 스레드에서 — `GPUPERF_SAMPLE="cb:ON:PERIOD"`).
+켜고 끌 때마다 비용이 있어서 **창이 길어야** 이득이다. HF generate (edge env, sample 대비):
+
+| `--gpu-duty` | 기록된 커널 | sample 대비 | 함수+커널 일치 | 깊은 호출 경로 일치 |
+|---|---|---|---|---|
+| 없음 (sample) | 전부 | — (약 +17%) | 99.1% | 92.5% |
+| 1:10 | 9% | −6 ms | — | 81% |
+| 10:100 | 9% | −26 ms (약 +8%) | 90.8% | 13.0% |
+| 20:200 | 9.5% | −26 ms (약 +8%) | 95.5% | 11.4% |
+
+그래서 기본값이 아니라 옵션이다: GPU 시간 합계는 켠 창만큼만 남고(report 머리말이 밝힌다), 어느
+함수의 어느 커널이 시간을 쓰는지는 맞지만 깊은 호출 경로는 거칠다.
+
+시도했다 접은 것: `GPUPERF_HW_TRACE=1` — Blackwell 의 Hardware Event System 타임스탬프
+(`cuptiActivityEnableHWTrace`, triton 이 가진 CUPTI 2025.1 을 `LD_LIBRARY_PATH` 로). 켜지고 커널도
+전부 남지만 더 느리다: CUPTI 2025.1 자체가 +27%, HW trace 를 켜면 +30% (지금 쓰는 12.8 은 +18%).
+진단용: `GPUPERF_NO_CUPTI=1` (CUPTI 안 붙임), `GPUPERF_NO_ACTIVITY=1` (붙이되 activity 없음).
+
+trace 는 launch 마다 unwind 하므로 2 의 더 깊은 unwind(안쪽 프레임 + 32)만큼 느려졌다
+(+239% → +272%).
+
 ## Python 콜체인 (`record --with-py`)
 
 perf는 네이티브 프레임만 되감으므로 파이썬 함수는 CUDA 호출 여부와 무관하게 전부

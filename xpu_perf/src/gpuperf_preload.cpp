@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <sys/prctl.h>
 #include <dlfcn.h>
+#include <link.h>
 #include <fcntl.h>
 #include <execinfo.h>
 #include <time.h>
@@ -157,6 +158,8 @@ std::atomic<uint64_t> g_launchSeq{0};   // launch-ish callbacks seen
 std::atomic<uint64_t> g_sampled{0};     // of those, ones we captured
 std::atomic<uint32_t> g_sampleN{1};     // capture 1 in N
 double g_overheadPct = 0.0;             // last measured, for meta.json
+uint64_t g_cbTickUs = 0;                // GPUPERF_CB_TICK_US, see startCallbackTicker
+std::atomic<bool> g_tickCaught{false};  // a launch was caught since the tick opened
 
 // duty-cycle GPU sampling (see startDutyCycler): gate is false outside the
 // collecting window, and the two figures go into meta.json so the analyser can
@@ -730,9 +733,138 @@ uintptr_t launchedKernel(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
   }
 }
 
+// The innermost frames of a launch callback's backtrace are ours: this
+// library, CUPTI, and the CUDA driver/runtime entry the app called. The
+// analyzer drops those modules, but they still use up the backtrace's
+// kMaxFrames, and how many there are depends on where the callback fires --
+// a driver-level callback sits a few libcuda frames deeper than a runtime one,
+// which cost the root of the stack its outermost frames. A launch callback
+// therefore unwinds kInnerFrames further and strips them first.
+constexpr int kInnerFrames = 32;
+struct CodeRange { uintptr_t lo, hi; };
+
+const std::vector<CodeRange>& innerRanges() {
+  // first use is inside a CUDA API callback, when libcuda and libcudart are loaded
+  static const std::vector<CodeRange>* ranges = [] {
+    auto* v = new std::vector<CodeRange>;
+    dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* out) -> int {
+      const char* name = info->dlpi_name ? info->dlpi_name : "";
+      const char* base = strrchr(name, '/');
+      base = base ? base + 1 : name;
+      if (!strstr(base, "libgpuperf") && !strstr(base, "libcupti") &&
+          !strstr(base, "libcuda.so") && !strstr(base, "libcudart"))
+        return 0;
+      for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+        if (ph.p_type == PT_LOAD && (ph.p_flags & PF_X))
+          static_cast<std::vector<CodeRange>*>(out)->push_back(
+              {info->dlpi_addr + ph.p_vaddr, info->dlpi_addr + ph.p_vaddr + ph.p_memsz});
+      }
+      return 0;
+    }, v);
+    return v;
+  }();
+  return *ranges;
+}
+
+bool innerFrame(void* pc) {
+  const uintptr_t a = reinterpret_cast<uintptr_t>(pc);
+  for (const CodeRange& r : innerRanges())
+    if (a >= r.lo && a < r.hi) return true;
+  return false;
+}
+
+// ---- per-thread launch log --------------------------------------------------
+// Every launch callback leaves one entry: its correlation id, the stack it is
+// charged to (kNoStack when the governor let it through unsampled), its API
+// and its CUPTI timestamp. Each launching thread appends to a log of its own,
+// so the hot path takes no lock; dump() drains the logs into corr2stack and
+// launches under the state lock. One writer per log and one reader (dump(),
+// serialised by that lock): an entry is published by the release store of its
+// chunk's count, and a new chunk by the release store of the full one's next.
+constexpr uint32_t kNoStack = UINT32_MAX;
+struct LaunchEntry { uint32_t corr, stackId, apiNameId; uint64_t ts; };
+struct LaunchChunk {
+  static constexpr uint32_t kCap = 4096;
+  LaunchEntry e[kCap];
+  std::atomic<uint32_t> n{0};
+  std::atomic<LaunchChunk*> next{nullptr};
+};
+struct LaunchLog {
+  LaunchChunk* tail;        // the writer's chunk
+  LaunchChunk* read;        // dump()'s chunk and position in it
+  uint32_t readPos = 0;
+};
+// every thread's log. On the heap and leaked, like State: dump() runs from an
+// exit handler, after static destructors may already have run. Made on first
+// use: gpuperfInit, a constructor function, can run before this file's
+// dynamic initializers.
+std::mutex& logsMu() { static std::mutex* m = new std::mutex; return *m; }
+std::vector<LaunchLog*>& allLogs() { static auto* v = new std::vector<LaunchLog*>; return *v; }
+thread_local LaunchLog* t_log = nullptr;
+
+void logLaunch(uint32_t corr, uint32_t stackId, uint32_t apiNameId, uint64_t ts) {
+  LaunchLog* log = t_log;
+  if (log == nullptr) {
+    log = new LaunchLog;
+    log->tail = log->read = new LaunchChunk;
+    std::lock_guard<std::mutex> lk(logsMu());
+    allLogs().push_back(log);
+    t_log = log;
+  }
+  LaunchChunk* c = log->tail;
+  uint32_t n = c->n.load(std::memory_order_relaxed);
+  if (n == LaunchChunk::kCap) {
+    LaunchChunk* fresh = new LaunchChunk;
+    c->next.store(fresh, std::memory_order_release);
+    log->tail = c = fresh;
+    n = 0;
+  }
+  c->e[n] = {corr, stackId, apiNameId, ts};
+  c->n.store(n + 1, std::memory_order_release);
+}
+
+// Moves what the threads logged since the last call into s.corr2stack and
+// s.launches, a thread's entries in the order it made them. Caller holds s.mu.
+void drainLaunchLogs(State& s) {
+  std::lock_guard<std::mutex> lk(logsMu());
+  for (LaunchLog* log : allLogs()) {
+    for (;;) {
+      LaunchChunk* c = log->read;
+      const uint32_t n = c->n.load(std::memory_order_acquire);
+      for (; log->readPos < n; log->readPos++) {
+        const LaunchEntry& e = c->e[log->readPos];
+        s.launches.emplace_back(e.corr, e.ts);
+        if (e.stackId != kNoStack) s.corr2stack.push_back({e.corr, e.stackId, e.apiNameId, e.ts});
+      }
+      LaunchChunk* next = c->next.load(std::memory_order_acquire);
+      if (next == nullptr || log->readPos < LaunchChunk::kCap) break;
+      log->read = next;
+      log->readPos = 0;
+    }
+  }
+}
+
+// An API's interned name, cached per thread by (domain, cbid) so a launch does
+// not take the state lock to look it up.
+thread_local uint32_t t_apiIds[2][1024];  // name id + 1; 0 = not looked up yet
+uint32_t apiNameId(CUpti_CallbackDomain domain, CUpti_CallbackId cbid, const char* fn) {
+  const int d = domain == CUPTI_CB_DOMAIN_DRIVER_API;
+  if (cbid < 1024 && t_apiIds[d][cbid]) return t_apiIds[d][cbid] - 1;
+  std::lock_guard<std::mutex> lk(g_state->mu);
+  const uint32_t id = internName(fn);
+  if (cbid < 1024) t_apiIds[d][cbid] = id + 1;
+  return id;
+}
+
 // the stack this thread captured last, and for which correlation id
 thread_local uint32_t t_lastCorr = 0, t_lastStack = 0;
 thread_local bool t_haveLast = false;
+thread_local uint64_t t_lastCaptureNs = 0;  // when this thread last resolved a stack
+// launch-site key -> stack id, this thread's copy of State::siteIds. A pointer,
+// leaked: a thread_local object would be destroyed at thread exit, and CUDA
+// can still call back on the main thread while the process tears down.
+thread_local std::unordered_map<uint64_t, uint32_t>* t_siteIds = nullptr;
 
 void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
                           const CUpti_CallbackData* cb) {
@@ -747,6 +879,8 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
       g_dutyApplied.store(want, std::memory_order_relaxed);
     }
   }
+  // any launch closes a tick window, also one outside a duty-cycle window
+  g_tickCaught.store(true, std::memory_order_relaxed);
   if (!g_sampleGate.load(std::memory_order_relaxed)) return;  // duty-cycle 창 밖
   if (g_appCtx.load(std::memory_order_relaxed) == nullptr) {
     CUcontext c = nullptr;
@@ -763,65 +897,91 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
       strstr(fn, "Memset") == nullptr)
     return;
 
-  // the launch time is kept for every launch (one timestamp read and an
-  // append); only the callchain below is sampled
-  {
-    uint64_t lts = 0;
-    cuptiGetTimestamp(&lts);
-    std::lock_guard<std::mutex> lk(g_state->mu);
-    g_state->launches.emplace_back(cb->correlationId, lts);
-  }
-
+  // every launch is logged with its time; only the callchain below is sampled
+  uint64_t ts = 0;
+  cuptiGetTimestamp(&ts);
+  const uint32_t corr = cb->correlationId;
+  const uint32_t api = apiNameId(domain, cbid, fn);
   const uint64_t seq = g_launchSeq.fetch_add(1, std::memory_order_relaxed);
   const uint64_t cb_t0 = monoNs();
+  auto charge = [&](uint32_t stackId) {
+    logLaunch(corr, stackId, api, ts);
+    t_lastCorr = corr;
+    t_lastStack = stackId;
+    t_haveLast = true;
+    g_sampled.fetch_add(1, std::memory_order_relaxed);
+    g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
+  };
 
   // A runtime launch calls into the driver, and CUPTI reports that nested
   // driver call with the same correlation id: same launch, same callchain.
-  if (t_haveLast && t_lastCorr == cb->correlationId) {
-    uint64_t ts = 0;
-    cuptiGetTimestamp(&ts);
-    std::lock_guard<std::mutex> lk(g_state->mu);
-    g_state->corr2stack.push_back({cb->correlationId, t_lastStack, internName(fn), ts});
-    g_sampled.fetch_add(1, std::memory_order_relaxed);
-    g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
+  // (Only with GPUPERF_CB_ALL=1; by default just the driver call is
+  // subscribed, see enableLaunchCallbacks.)
+  if (t_haveLast && t_lastCorr == corr) { charge(t_lastStack); return; }
+
+  // GPUPERF_STACK_PERIOD_US: resolve a thread's callchain at most once per
+  // period, the way perf takes one stack per tick; launches in between are
+  // charged to the stack it resolved last. Every kernel record is still kept,
+  // so GPU time stays exact -- only which callchain a kernel lands on becomes
+  // a sample. HF generate issues ~32k launches per call through ~60 Python
+  // frames, and walking them per launch below is its +66% GPU time.
+  static const uint64_t stackPeriodNs = [] {
+    const char* v = getenv("GPUPERF_STACK_PERIOD_US");
+    return v && *v ? uint64_t(atoll(v)) * 1000ULL : 0ULL;
+  }();
+  // With the ticker the callbacks are already off between ticks, and the few
+  // launches a window catches each get their own stack.
+  if (stackPeriodNs && !g_cbTickUs && t_haveLast && cb_t0 - t_lastCaptureNs < stackPeriodNs) {
+    charge(t_lastStack);
     return;
   }
+  t_lastCaptureNs = cb_t0;
 
   // A launch site seen before -- same Python chain (code object + line), same
   // API, same kernel -- reuses its stack: the native unwind, ~4.5 us of the
   // ~5 us a capture costs, is skipped. Only Python threads are keyed: a native
   // caller has nothing cheap that tells its call sites apart.
-  uint64_t key = pythonChainKey();
+  // GPUPERF_SITE_CACHE=0 (record --mode trace) unwinds every launch instead.
+  static const bool siteCache = [] {
+    const char* v = getenv("GPUPERF_SITE_CACHE");
+    return !(v && *v == '0');
+  }();
+  uint64_t key = siteCache ? pythonChainKey() : 0;
   if (key) {
     const uint32_t c = cbid;
     const uintptr_t kern = launchedKernel(domain, cbid, cb);
     key = hashBytes(key, &domain, sizeof domain);
     key = hashBytes(key, &c, sizeof c);
     key = hashBytes(key, &kern, sizeof kern);
-    std::lock_guard<std::mutex> lk(g_state->mu);
-    auto it = g_state->siteIds.find(key);
-    if (it != g_state->siteIds.end()) {
-      uint64_t ts = 0;
-      cuptiGetTimestamp(&ts);
-      g_state->corr2stack.push_back({cb->correlationId, it->second, internName(fn), ts});
-      t_lastCorr = cb->correlationId;
-      t_lastStack = it->second;
-      t_haveLast = true;
-      g_sampled.fetch_add(1, std::memory_order_relaxed);
-      g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
+    if (t_siteIds == nullptr) t_siteIds = new std::unordered_map<uint64_t, uint32_t>;
+    auto mine = t_siteIds->find(key);
+    if (mine != t_siteIds->end()) { charge(mine->second); return; }
+    uint32_t shared = kNoStack;
+    {
+      std::lock_guard<std::mutex> lk(g_state->mu);
+      auto it = g_state->siteIds.find(key);
+      if (it != g_state->siteIds.end()) shared = it->second;
+    }
+    if (shared != kNoStack) {
+      t_siteIds->emplace(key, shared);
+      charge(shared);
       return;
     }
   }
 
   // a new site: capture it, 1-in-N; N is steered by the overhead governor
   const uint32_t nth = g_sampleN.load(std::memory_order_relaxed);
-  if (nth > 1 && seq % nth != 0) return;
-  g_sampled.fetch_add(1, std::memory_order_relaxed);
+  if (nth > 1 && seq % nth != 0) {
+    logLaunch(corr, kNoStack, api, ts);
+    return;
+  }
 
-  uint64_t ts = 0;
-  cuptiGetTimestamp(&ts);
-  void* frames[kMaxFrames];
-  int n = backtrace(frames, kMaxFrames);
+  void* raw[kInnerFrames + kMaxFrames];
+  const int got = backtrace(raw, kInnerFrames + kMaxFrames);
+  int skip = 0;
+  while (skip < got && innerFrame(raw[skip])) skip++;
+  void** frames = raw + skip;
+  const int n = std::min(got - skip, kMaxFrames);
   if (n <= 0) return;
   std::vector<PythonFrame> pythonFrames = capturePythonFrames();
   uint64_t h = hashFrames(frames, n);
@@ -831,24 +991,23 @@ void CUPTIAPI apiCallback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId c
     h = hashBytes(h, &fr.line, sizeof(fr.line));
   }
 
-  State& s = *g_state;
-  std::lock_guard<std::mutex> lk(s.mu);
-  s.cbSeen++;
   uint32_t id;
-  auto it = s.stackIds.find(h);
-  if (it != s.stackIds.end()) {
-    id = it->second;
-  } else {
-    id = static_cast<uint32_t>(s.stacks.size());
-    s.stacks.push_back({std::vector<void*>(frames, frames + n), std::move(pythonFrames)});
-    s.stackIds.emplace(h, id);
+  {
+    State& s = *g_state;
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.cbSeen++;
+    auto it = s.stackIds.find(h);
+    if (it != s.stackIds.end()) {
+      id = it->second;
+    } else {
+      id = static_cast<uint32_t>(s.stacks.size());
+      s.stacks.push_back({std::vector<void*>(frames, frames + n), std::move(pythonFrames)});
+      s.stackIds.emplace(h, id);
+    }
+    if (key) s.siteIds.emplace(key, id);
   }
-  if (key) s.siteIds.emplace(key, id);
-  s.corr2stack.push_back({cb->correlationId, id, internName(fn), ts});
-  t_lastCorr = cb->correlationId;
-  t_lastStack = id;
-  t_haveLast = true;
-  g_cbNs.fetch_add(monoNs() - cb_t0, std::memory_order_relaxed);
+  if (key) t_siteIds->emplace(key, id);
+  charge(id);
 }
 
 void handleActivity(CUpti_Activity* rec) {
@@ -993,11 +1152,12 @@ void dump(bool quiet = false) {
               ",\"pc_period\":%u,\"pc_samples\":%" PRIu64 ",\"pc_dropped\":%" PRIu64
               ",\"pc_buffer_full\":%d"
               ",\"clk\":[[%" PRIu64 ",%" PRIu64 "],[%" PRIu64 ",%" PRIu64 "]]"
-              ",\"clk_rt\":[%" PRIu64 ",%" PRIu64 "],\"npu_calls\":%zu}\n",
+              ",\"clk_rt\":[%" PRIu64 ",%" PRIu64 "],\"npu_calls\":%zu%s}\n",
               getpid(), jsonEscape(exe).c_str(), s.records.size(), s.stacks.size(), s.dropped,
               g_sampleN.load(), g_launchSeq.load(), g_sampled.load(), g_overheadPct,
               g_dutyOn, g_dutyPeriod, g_pcPeriod, g_pcTotal, g_pcDropped, g_pcFull,
-              g_clk0_cupti, g_clk0_raw, c1, r1, crt, rt, s.npuCalls.size());
+              g_clk0_cupti, g_clk0_raw, c1, r1, crt, rt, s.npuCalls.size(),
+              g_cbTickUs ? (",\"cb_tick_us\":" + std::to_string(g_cbTickUs)).c_str() : "");
       dumpCommit(f, path);
     }
   }
@@ -1075,6 +1235,8 @@ void dump(bool quiet = false) {
       fclose(f);
     }
   }
+
+  drainLaunchLogs(s);
 
   // corr2stack.txt — "corr stackId apiNameId launchTs" per line
   {
@@ -1197,9 +1359,23 @@ void atExitHandler() {
 // into source lines. What continuous mode cannot give is per-launch or
 // per-request attribution of the inside of a kernel.
 //
-// The buffer needs care: when the hardware buffer fills, CUPTI returns pc data
-// as zero rather than an error, so this drains on a timer and again at exit,
-// and reports droppedSamples so a silent truncation is visible.
+// Drained once, at exit, and only from the thread that owns the context.
+//
+// Two other places were tried and both corrupt the heap with
+// "malloc_consolidate(): unaligned fastbin chunk detected": a periodic drain
+// from the flusher thread, and a drain from inside the CUDA API callback every
+// N launches. The callback runs inside the driver's own call frame, so calling
+// cuptiPCSamplingGetData there re-enters CUPTI while it is mid-operation; the
+// flusher thread races the context's CUDA activity for the same reason. Until
+// there is a point on the app thread that is outside every CUDA call, this
+// drains at exit only.
+//
+// The cost of that is real and measured: sampling is per-SM, so production
+// scales with occupancy, and past roughly 4e7 samples/s the collected count
+// starts falling instead of rising -- 24% of the linear expectation at 188
+// blocks, 10% at 376 -- with droppedSamples and hardwareBufferFull both left
+// at zero. Raise GPUPERF_PC (a longer period, fewer samples) on a workload
+// that fills the GPU.
 CUpti_PCSamplingData g_pcData{};
 
 void pcDrain() {
@@ -1481,6 +1657,110 @@ void check(CUptiResult r, const char* what) {
   }
 }
 
+// Calls back only on the APIs apiCallback acts on -- launches, memcpys and
+// memsets, by the same name test it applies -- and only at the driver level.
+// Enabling the whole runtime and driver domains also called back on every
+// cudaGetDevice, cuCtxGetCurrent and stream query PyTorch makes around a
+// launch, and CUPTI charges for each of those before the callback's name test
+// turns it away. A runtime launch (cudaLaunchKernel) reaches the driver
+// (cuLaunchKernel) under the same correlation id, so the driver call alone
+// sees every launch once instead of twice; it is also the entry the analyzer
+// kept, being the later of the two. Runtime-only frames below it sit in
+// libcudart, which the analyzer drops anyway. GPUPERF_CB_ALL=1 subscribes the
+// whole domains again.
+// driver launch/memcpy/memset ids; on the heap, the ticker uses them until exit,
+// and made on first use for the same reason as allLogs()
+std::vector<CUpti_CallbackId>& launchCbids() {
+  static auto* v = new std::vector<CUpti_CallbackId>;
+  return *v;
+}
+
+void enableLaunchCallbacks() {
+  const char* all = getenv("GPUPERF_CB_ALL");
+  if (all && *all == '1') {
+    check(cuptiEnableDomain(1, g_subscriber, CUPTI_CB_DOMAIN_RUNTIME_API), "enable runtime domain");
+    check(cuptiEnableDomain(1, g_subscriber, CUPTI_CB_DOMAIN_DRIVER_API), "enable driver domain");
+    return;
+  }
+  for (uint32_t id = 1; id < CUPTI_DRIVER_TRACE_CBID_SIZE; id++) {
+    const char* name = nullptr;
+    if (cuptiGetCallbackName(CUPTI_CB_DOMAIN_DRIVER_API, id, &name) != CUPTI_SUCCESS ||
+        name == nullptr)
+      continue;  // an id this CUPTI does not know
+    if (strstr(name, "Launch") || strstr(name, "Memcpy") || strstr(name, "Memset"))
+      launchCbids().push_back(id);
+  }
+  for (CUpti_CallbackId id : launchCbids())
+    cuptiEnableCallback(1, g_subscriber, CUPTI_CB_DOMAIN_DRIVER_API, id);
+}
+
+// GPUPERF_CB_TICK_US=<P> (record --mode sample): the launch callbacks are off
+// except once per P, the way perf only looks at a thread when its timer fires.
+// A ticker thread switches them on, waits for one launch to be caught (or one
+// period to pass), and switches them off again. Kernels launched in between
+// still get their activity records -- GPU time stays exact -- but no
+// corr2stack entry; meta.json's cb_tick_us tells the analyzer to charge each
+// one to the launch sampled last before it. What this saves is CUPTI's own
+// dispatch into the callback, paid on every launch while it is enabled.
+void setLaunchCallbacks(uint32_t on) {
+  for (CUpti_CallbackId id : launchCbids())
+    cuptiEnableCallback(on, g_subscriber, CUPTI_CB_DOMAIN_DRIVER_API, id);
+}
+
+void startCallbackTicker() {
+  const char* v = getenv("GPUPERF_CB_TICK_US");
+  const char* all = getenv("GPUPERF_CB_ALL");
+  if (!v || !*v || (all && *all == '1') || launchCbids().empty()) return;
+  g_cbTickUs = std::max<uint64_t>(1, strtoull(v, nullptr, 10));
+  // the callbacks start on: the first window is open until a launch is caught
+  std::thread([] {
+    prctl(PR_SET_TIMERSLACK, 1000UL);  // 1 us, or a 20 us sleep takes ~70 us
+    const auto period = std::chrono::microseconds(g_cbTickUs);
+    const auto poll = std::chrono::microseconds(std::max<uint64_t>(1, std::min<uint64_t>(20, g_cbTickUs / 10)));
+    auto next = std::chrono::steady_clock::now();
+    for (bool first = true;; first = false) {
+      std::this_thread::sleep_until(next);
+      if (!first) {
+        g_tickCaught.store(false, std::memory_order_relaxed);
+        setLaunchCallbacks(1);
+      }
+      const auto open = std::chrono::steady_clock::now();
+      while (!g_tickCaught.load(std::memory_order_relaxed) &&
+             (first || std::chrono::steady_clock::now() - open < period))
+        std::this_thread::sleep_for(poll);
+      setLaunchCallbacks(0);
+      next += period;
+      const auto now = std::chrono::steady_clock::now();
+      if (next < now) next = now + period;  // a long window: skip missed ticks
+    }
+  }).detach();
+}
+
+// GPUPERF_HW_TRACE=1: kernel timestamps from the GPU's Hardware Event System
+// instead of CUPTI's software instrumentation around every kernel -- which is
+// what the kernel activity costs per launch. Blackwell only, and only in a
+// CUPTI that has cuptiActivityEnableHWTrace (CUDA 12.9's libcupti 2025.1 or
+// 13.x; this file builds against 12.8 headers, so it is looked up at run time).
+// The API wants an initialised driver, and this runs before the app's first
+// CUDA call, so cuInit is called here.
+void enableHwTrace() {
+  const char* e = getenv("GPUPERF_HW_TRACE");
+  if (!e || *e != '1') return;
+  using Fn = CUptiResult (*)(uint8_t);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "cuptiActivityEnableHWTrace"));
+  if (fn == nullptr) {
+    fprintf(stderr, "[gpuperf] GPUPERF_HW_TRACE: this libcupti has no "
+                    "cuptiActivityEnableHWTrace (needs CUDA 12.9+ CUPTI)\n");
+    return;
+  }
+  CUresult cr = cuInit(0);
+  CUptiResult r = fn(1);
+  const char* es = nullptr;
+  cuptiGetResultString(r, &es);
+  fprintf(stderr, "[gpuperf] hardware-event kernel timestamps: %s (cuInit %d)\n",
+          r == CUPTI_SUCCESS ? "on" : (es ? es : "?"), (int)cr);
+}
+
 // GPUPERF_CRASH_BT=1: on SIGSEGV/SIGABRT print the native backtrace to stderr,
 // then re-raise. A diagnostic only — an async-signal-unsafe backtrace is fine
 // when the process is dying anyway, and it does not perturb timing the way a
@@ -1511,6 +1791,16 @@ __attribute__((constructor)) void gpuperfInit() {
   backtrace(warm, 4);
   g_state = new State();  // leaked on purpose; see State comment
 
+  // Diagnostics for what attaching costs: GPUPERF_NO_CUPTI=1 never attaches
+  // CUPTI (the library is preloaded and does nothing on the GPU side),
+  // GPUPERF_NO_ACTIVITY=1 attaches it but records no kernel activity.
+  const char* noCupti = getenv("GPUPERF_NO_CUPTI");
+  if (noCupti && *noCupti == '1') {
+    fprintf(stderr, "[gpuperf] GPUPERF_NO_CUPTI=1: CUPTI not attached\n");
+    npu::startNpuPoller();
+    atexit(dump_atexit);
+    return;
+  }
   CUptiResult r = cuptiSubscribe(&g_subscriber, (CUpti_CallbackFunc)apiCallback, nullptr);
   if (r != CUPTI_SUCCESS) {
     const char* es = nullptr;
@@ -1554,12 +1844,18 @@ __attribute__((constructor)) void gpuperfInit() {
       check(cuptiEnableCallback(1, g_subscriber, CUPTI_CB_DOMAIN_RUNTIME_API, id),
             "enable runtime cbid");
   } else {
-    check(cuptiEnableDomain(1, g_subscriber, CUPTI_CB_DOMAIN_RUNTIME_API), "enable runtime domain");
-    check(cuptiEnableDomain(1, g_subscriber, CUPTI_CB_DOMAIN_DRIVER_API), "enable driver domain");
+    enableLaunchCallbacks();
+    startCallbackTicker();
   }
-  check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "enable kernel activity");
-  check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY), "enable memcpy activity");
-  check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET), "enable memset activity");
+  enableHwTrace();
+  const char* noAct = getenv("GPUPERF_NO_ACTIVITY");
+  if (noAct && *noAct == '1') {
+    fprintf(stderr, "[gpuperf] GPUPERF_NO_ACTIVITY=1: no kernel/memcpy/memset activity\n");
+  } else {
+    check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "enable kernel activity");
+    check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY), "enable memcpy activity");
+    check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET), "enable memset activity");
+  }
   check(cuptiActivityRegisterCallbacks(bufferRequested, bufferCompleted), "register buffers");
   atexit(atExitHandler);
   startDutyCycler();

@@ -224,6 +224,7 @@ static CpuSeries cpuSeries(const Profile& prof, const std::string& indir,
 struct GridRow {
   int64_t t = 0;
   const std::string* gpu = nullptr;
+  const std::string* npu = nullptr;  // NPU records (device >= kNpuDeviceBase)
   int64_t cpu = -1;
   const PyStack* py = nullptr;
   const std::string* phase = nullptr;
@@ -234,6 +235,7 @@ struct GridResult {
   CpuSeries cpu;
   double pyConf = 0;
   bool havePy = false;
+  bool haveGpu = false, haveNpu = false;
 };
 
 static GridResult gridSamples(const Profile& prof, const std::string& indir,
@@ -254,6 +256,7 @@ static GridResult gridSamples(const Profile& prof, const std::string& indir,
   for (const Record& r : recs) {
     starts.push_back(r.b);
     maxdur = std::max(maxdur, r.e - r.b);
+    (isNpu(r.d) ? g.haveNpu : g.haveGpu) = true;
   }
   std::vector<int64_t> pts;
   std::vector<const std::string*> pns;
@@ -286,9 +289,14 @@ static GridResult gridSamples(const Profile& prof, const std::string& indir,
     row.t = k * period;
     int64_t t = row.t;
     long i = (long)(std::upper_bound(starts.begin(), starts.end(), t) - starts.begin()) - 1;
+    // the latest-starting record covering t, on the GPUs and on the NPUs apart
     for (long j = i; j >= 0; j--) {
       const Record& r = recs[(size_t)j];
-      if (r.b <= t && t < r.e) { row.gpu = &prof.names[(size_t)r.n]; break; }
+      if (r.b <= t && t < r.e) {
+        const std::string*& slot = isNpu(r.d) ? row.npu : row.gpu;
+        if (!slot) slot = &prof.names[(size_t)r.n];
+        if ((row.gpu || !g.haveGpu) && (row.npu || !g.haveNpu)) break;
+      }
       if (t - r.b > maxdur) break;
     }
     for (int64_t tid : g.cpu.tidOrder) {
@@ -329,16 +337,24 @@ static int cmdGrid(const Args& a) {
          "timeline\n", (long)a.period);
   printf("# %zu instants over %.2f s   (both sides read at the same t_k, not "
          "merely at the same rate)\n", n, span);
-  size_t busy = 0, oncpu = 0, both = 0, neither = 0;
+  size_t busy = 0, nbusy = 0, oncpu = 0, both = 0, neither = 0;
   for (const GridRow& r : g.rows) {
+    const bool dev = r.gpu || r.npu;
     if (r.gpu) busy++;
+    if (r.npu) nbusy++;
     if (r.cpu >= 0) oncpu++;
-    if (r.gpu && r.cpu >= 0) both++;
-    if (!r.gpu && r.cpu < 0) neither++;
+    if (dev && r.cpu >= 0) both++;
+    if (!dev && r.cpu < 0) neither++;
   }
-  printf("#\n# GPU busy at %5.1f%%   CPU on-cpu at %5.1f%%   both at %5.1f%%   "
-         "neither at %5.1f%%\n",
-         100.0 * busy / n, 100.0 * oncpu / n, 100.0 * both / n, 100.0 * neither / n);
+  if (g.haveNpu)
+    printf("#\n# GPU busy at %5.1f%%   NPU busy at %5.1f%%   CPU on-cpu at %5.1f%%   "
+           "a device and CPU at %5.1f%%   none at %5.1f%%\n",
+           100.0 * busy / n, 100.0 * nbusy / n, 100.0 * oncpu / n, 100.0 * both / n,
+           100.0 * neither / n);
+  else
+    printf("#\n# GPU busy at %5.1f%%   CPU on-cpu at %5.1f%%   both at %5.1f%%   "
+           "neither at %5.1f%%\n",
+           100.0 * busy / n, 100.0 * oncpu / n, 100.0 * both / n, 100.0 * neither / n);
   bool havePy = false;
   for (const GridRow& r : g.rows) if (r.py) { havePy = true; break; }
   if (havePy)
@@ -346,12 +362,16 @@ static int cmdGrid(const Args& a) {
            "cross-correlation with GPU busy time (peak %.1fx mean%s)\n",
            g.pyConf, g.pyConf >= 2 ? "" : " — TOO FLAT, do not trust");
 
-  struct PhaseAgg { int64_t pts = 0, gpu = 0, oncpu = 0; OrderedAgg<int64_t> leaf, pyfn; };
+  struct PhaseAgg {
+    int64_t pts = 0, gpu = 0, npu = 0, oncpu = 0;
+    OrderedAgg<int64_t> leaf, pyfn;
+  };
   OrderedAgg<PhaseAgg> by;
   for (const GridRow& r : g.rows) {
     PhaseAgg& p = by[r.phase ? *r.phase : "(unmarked)"];
     p.pts++;
     if (r.gpu) p.gpu++;
+    if (r.npu) p.npu++;
     if (r.cpu >= 0) {
       p.oncpu++;
       p.leaf[g.cpu.tab[(size_t)r.cpu][0].first] += 1;
@@ -362,8 +382,10 @@ static int cmdGrid(const Args& a) {
                  (long)f.line)] += 1;
     }
   }
-  printf("\n%-18s%9s%8s%10s%9s   top cpu leaf at those instants\n",
-         "phase", "grid pts", "share", "gpu busy", "on-cpu");
+  // the npu busy column only appears when the trace has NPU records
+  const std::string npuHdr = g.haveNpu ? fmt("%10s", "npu busy") : "";
+  printf("\n%-18s%9s%8s%10s%s%9s   top cpu leaf at those instants\n",
+         "phase", "grid pts", "share", "gpu busy", npuHdr.c_str(), "on-cpu");
   auto rows = by.vals;
   std::stable_sort(rows.begin(), rows.end(),
                    [](const auto& x, const auto& y) { return x.second.pts > y.second.pts; });
@@ -374,15 +396,17 @@ static int cmdGrid(const Args& a) {
     int64_t topVal = 0;
     for (const auto& lv : p.leaf.vals)
       if (lv.second > topVal) { topVal = lv.second; topName = lv.first; }
-    printf("%-18s%9ld%7.1f%%%9.1f%%%8.1f%%   %.34s %.0f%%\n", kv.first.c_str(),
-           (long)p.pts, 100.0 * p.pts / n, 100.0 * p.gpu / p.pts,
+    const std::string npuCol = g.haveNpu ? fmt("%9.1f%%", 100.0 * p.npu / p.pts) : "";
+    printf("%-18s%9ld%7.1f%%%9.1f%%%s%8.1f%%   %.34s %.0f%%\n", kv.first.c_str(),
+           (long)p.pts, 100.0 * p.pts / n, 100.0 * p.gpu / p.pts, npuCol.c_str(),
            100.0 * p.oncpu / p.pts, topName.c_str(), 100.0 * topVal / p.pts);
     if (havePy && !p.pyfn.vals.empty()) {
       auto fns = p.pyfn.vals;
       std::stable_sort(fns.begin(), fns.end(),
                        [](const auto& x, const auto& y) { return x.second > y.second; });
       for (size_t i = 0; i < fns.size() && i < 3; i++)
-        printf("%-18s%9s%8s%10s%9s     py %4.0f%%  %s\n", "", "", "", "", "",
+        printf("%-18s%9s%8s%10s%s%9s     py %4.0f%%  %s\n", "", "", "", "",
+               g.haveNpu ? fmt("%10s", "").c_str() : "", "",
                100.0 * fns[i].second / p.pts, fns[i].first.c_str());
     }
   }

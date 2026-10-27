@@ -143,6 +143,7 @@ def load(indir):
                 ts = int(parts[3]) if len(parts) > 3 else None
                 prof.corr[(pid, int(c))] = (int(s) + stack_off, int(a) + name_off, ts)
 
+        rec_start = len(prof.records)
         with open(prefix + "records.jsonl") as f:
             for line in f:
                 try:  # the tracer appends live; the last line can be partial
@@ -158,6 +159,42 @@ def load(indir):
                 for line in f:
                     m = json.loads(line)
                     prof.marks.append((m["t"], m["m"], pid))
+
+        # A sample-mode trace (cb_tick_us) had its launch callbacks on once per
+        # tick, so a kernel launched between ticks has no corr2stack entry. It is
+        # charged to the launch of the same kernel sampled last before it (else
+        # first after it, else to any launch sampled before it), as perf charges
+        # a tick's time to the stack it caught. A kernel's launch sites are few --
+        # the launch-site cache keys on the kernel too -- while the launch sampled
+        # just before it is, at ~100 launches a tick, as often a different op.
+        # Its launch time is unknown.
+        if prof.metas[-1].get("cb_tick_us", 0) > 0:
+            by_name = defaultdict(list)
+            for r in prof.records[rec_start:]:
+                e = prof.corr.get((pid, r["c"]))
+                if e is not None:
+                    by_name[r["n"]].append((r["c"], e))
+            for v in by_name.values():
+                v.sort(key=lambda h: h[0])
+            keys = {n: [c for c, _ in v] for n, v in by_name.items()}
+            any_hits = sorted((c, e) for (p, c), e in prof.corr.items() if p == pid)
+            any_keys = [c for c, _ in any_hits]
+            carried = []
+            for r in prof.records[rec_start:]:
+                if (pid, r["c"]) in prof.corr:
+                    continue
+                if r["n"] in by_name:
+                    v = by_name[r["n"]]
+                    i = bisect.bisect_right(keys[r["n"]], r["c"])
+                    e = v[i - 1][1] if i > 0 else v[i][1]
+                else:
+                    i = bisect.bisect_right(any_keys, r["c"]) - 1
+                    if i < 0:
+                        continue
+                    e = any_hits[i][1]
+                carried.append((r["c"], (e[0], e[1], None)))
+            for c, e in carried:
+                prof.corr[(pid, c)] = e
     prof.records.sort(key=lambda r: r["b"])
     prof.marks.sort()
     return prof
@@ -740,6 +777,32 @@ def cmd_record(args):
     outdir = os.path.abspath(args.output)
     if not os.path.exists(PRELOAD_LIB):
         sys.exit(f"gpuperf: {PRELOAD_LIB} not found — run `make` in {REPO} first")
+    # --mode: one switch for every device at one period (-c). Both modes keep
+    # every device-side record -- GPU kernels from CUPTI, NPU tasks from the PE
+    # counters -- because the hardware stamps those almost for free; the mode
+    # decides how often the expensive host side runs: the callchain unwind and
+    # the SDK's per-op trace. The CPU is sampled by perf in both, there being no
+    # cheap way to trace every function it runs.
+    mode = getattr(args, "mode", None)
+    if mode:
+        if args.period <= 0:
+            sys.exit("gpuperf record: -c must be a positive number of ns")
+        args.with_perf = True
+        args.perf_period = args.period
+        if mode == "trace" and args.npu:
+            args.npu_trace = True
+    # --gpu-duty ON:PERIOD: kernel activity on ON ms of every PERIOD ms, toggled
+    # on the CUDA thread (GPUPERF_SAMPLE's "cb:" form). Long windows are what pay:
+    # every enable/disable costs, so 1:10 saved little on HF generate and 20:200
+    # halved sample mode's overhead.
+    duty = getattr(args, "gpu_duty", None)
+    if duty:
+        try:
+            on, per = (float(x) for x in duty.split(":"))
+        except ValueError:
+            on = per = 0
+        if not (0 < on < per):
+            sys.exit("gpuperf record: --gpu-duty wants ON:PERIOD in ms with ON < PERIOD")
     ensure_parent(outdir)
     if os.path.exists(outdir):
         old = outdir + ".old"
@@ -768,6 +831,16 @@ def cmd_record(args):
                   "GPUPERF_NPU_SCOPE=" + ("full" if args.npu_trace else "off"),
                   f"GPUPERF_NPU_PERIOD_US={args.npu_period}",
                   f"GPUPERF_NPU_DETAIL={args.npu_detail}"]
+    if duty:
+        inner.append(f"GPUPERF_SAMPLE=cb:{duty}")
+    if mode == "sample":
+        # launch callbacks are on once per period, and a thread's callchain is
+        # unwound at most once per period, as perf takes one stack per tick
+        us = max(1, args.period // 1000)
+        inner += [f"GPUPERF_CB_TICK_US={us}", f"GPUPERF_STACK_PERIOD_US={us}"]
+    elif mode == "trace":
+        inner += ["GPUPERF_MAX_OVERHEAD=0",   # no 1-in-N governor
+                  "GPUPERF_SITE_CACHE=0"]     # unwind every launch afresh
     inner += args.cmdline
     if getattr(args, "with_py", False):
         # py-spy is usually installed into the same env as the interpreter being
@@ -826,6 +899,9 @@ def cmd_record(args):
                       file=sys.stderr)
     except (OSError, ValueError, json.JSONDecodeError):
         pass
+    if mode and os.path.exists(outdir):
+        with open(os.path.join(outdir, "record.json"), "w") as f:
+            f.write(f'{{"mode": "{mode}", "period": {args.period}}}')
     if npu and os.path.exists(outdir):
         cmd_npu_import(argparse.Namespace(input=outdir))
     if getattr(args, "with_py", False) and os.path.exists(py_json):
@@ -1275,7 +1351,16 @@ def npu_import_one(indir, pid):
         except (OSError, ValueError):
             print(f"gpuperf npu-import: {src}npu_trace.json unreadable", file=sys.stderr)
             return 1
-    else:
+        # The SDK profiler sees only work that runs through furiosa-torch's
+        # runtime; furiosa-llm's native engine leaves it an empty trace, while the
+        # PE counters, recorded in every mode, still hold every task.
+        if not ops and os.path.exists(src + "npu_counters.jsonl"):
+            print(f"gpuperf npu-import: no device ops in {src}npu_trace.json; "
+                  "using the PE counters", file=sys.stderr)
+            trace = False
+            late = 0
+            from_launch = False
+    if not trace:
         got = _npu_ops_from_counters(src + "npu_counters.jsonl", calls,
                                      _npu_read_edf(src + "npu_edf.csv"))
         if got is None:
@@ -1424,6 +1509,16 @@ def print_header(prof, period, total_ns, nsamples):
               f"budget ({got}/{launched} launch sites captured, "
               f"tracer ~{max(m.get('overhead_pct', 0) for m in prof.metas):.1f}%) "
               f"— GPU times are exact, callchains are a sample")
+    duty = [m for m in prof.metas if m.get("duty_on_ms", 0) > 0]
+    if duty:
+        print(f"# GPU activity recorded {duty[-1]['duty_on_ms']:.0f} ms of every "
+              f"{duty[-1]['duty_period_ms']:.0f} ms — GPU times cover that share of "
+              f"the run, and their split is a sample")
+    tick = max((m.get("cb_tick_us", 0) for m in prof.metas), default=0)
+    if tick:
+        print(f"# callchains: launch callbacks on once per {tick} us; a kernel launched "
+              f"between ticks is charged to the launch of the same kernel sampled "
+              f"nearest it — callchains are a sample")
     dropped = sum(m.get("dropped", 0) for m in prof.metas)
     if dropped:
         print(f"# WARNING: {dropped} activity records dropped (buffer overflow)")
@@ -2172,6 +2267,8 @@ def grid_samples(prof, indir, period, main_only=True):
     recs = sorted(prof.records, key=lambda r: r["b"])
     starts = [r["b"] for r in recs]
     maxdur = max((r["e"] - r["b"] for r in recs), default=0)
+    have_gpu = any(not is_npu(r["d"]) for r in recs)
+    have_npu = any(is_npu(r["d"]) for r in recs)
     pts, pns = phase_series(prof)
 
     lo = min([r["b"] for r in recs] + [v[0][0] for v in series.values() if v])
@@ -2181,13 +2278,18 @@ def grid_samples(prof, indir, period, main_only=True):
     cur = {tid: 0 for tid in series}
     for k in range(k0, k1 + 1):
         t = k * period
-        gpu = None
+        # the latest-starting record covering t, on the GPUs and on the NPUs apart
+        gpu = npu = None
         i = bisect.bisect_right(starts, t) - 1
         for j in range(i, -1, -1):
             r = recs[j]
             if r["b"] <= t < r["e"]:
-                gpu = prof.names[r["n"]]
-                break
+                if is_npu(r["d"]):
+                    npu = npu or prof.names[r["n"]]
+                else:
+                    gpu = gpu or prof.names[r["n"]]
+                if (gpu or not have_gpu) and (npu or not have_npu):
+                    break
             if t - r["b"] > maxdur:
                 break
         cpu = None
@@ -2205,8 +2307,8 @@ def grid_samples(prof, indir, period, main_only=True):
             if i >= 0:
                 py = pysmp[i][1]
         pi = bisect.bisect_right(pts, t) - 1
-        yield {"t": t, "gpu": gpu, "cpu": cpu, "tab": tab, "py": py,
-               "pyscore": pyscore,
+        yield {"t": t, "gpu": gpu, "npu": npu, "have_npu": have_npu,
+               "cpu": cpu, "tab": tab, "py": py, "pyscore": pyscore,
                "phase": pns[pi] if pi >= 0 else None}
 
 
@@ -2224,12 +2326,19 @@ def cmd_grid(args):
     print(f"# {n} instants over {span:.2f} s   "
           f"(both sides read at the same t_k, not merely at the same rate)")
 
+    have_npu = rows[0]["have_npu"]
     busy = sum(1 for r in rows if r["gpu"])
+    nbusy = sum(1 for r in rows if r["npu"])
     oncpu = sum(1 for r in rows if r["cpu"] is not None)
-    both = sum(1 for r in rows if r["gpu"] and r["cpu"] is not None)
-    print(f"#\n# GPU busy at {100*busy/n:5.1f}%   CPU on-cpu at {100*oncpu/n:5.1f}%"
-          f"   both at {100*both/n:5.1f}%   neither at "
-          f"{100*sum(1 for r in rows if not r['gpu'] and r['cpu'] is None)/n:5.1f}%")
+    both = sum(1 for r in rows if (r["gpu"] or r["npu"]) and r["cpu"] is not None)
+    neither = sum(1 for r in rows if not (r["gpu"] or r["npu"]) and r["cpu"] is None)
+    if have_npu:
+        print(f"#\n# GPU busy at {100*busy/n:5.1f}%   NPU busy at {100*nbusy/n:5.1f}%"
+              f"   CPU on-cpu at {100*oncpu/n:5.1f}%   a device and CPU at "
+              f"{100*both/n:5.1f}%   none at {100*neither/n:5.1f}%")
+    else:
+        print(f"#\n# GPU busy at {100*busy/n:5.1f}%   CPU on-cpu at {100*oncpu/n:5.1f}%"
+              f"   both at {100*both/n:5.1f}%   neither at {100*neither/n:5.1f}%")
 
     havepy = any(r.get("py") for r in rows)
     if havepy:
@@ -2238,7 +2347,7 @@ def cmd_grid(args):
               f"cross-correlation with GPU busy time "
               f"(peak {c:.1f}x mean{'' if c >= 2 else ' — TOO FLAT, do not trust'})")
 
-    by = defaultdict(lambda: [0, 0, 0])          # phase -> [points, gpu, oncpu]
+    by = defaultdict(lambda: [0, 0, 0, 0])       # phase -> [points, gpu, oncpu, npu]
     leaf = defaultdict(lambda: defaultdict(int))
     pyfn = defaultdict(lambda: defaultdict(int))
     for r in rows:
@@ -2246,20 +2355,25 @@ def cmd_grid(args):
         by[p][0] += 1
         by[p][1] += bool(r["gpu"])
         by[p][2] += r["cpu"] is not None
+        by[p][3] += bool(r["npu"])
         if r["cpu"] is not None:
             leaf[p][tab[r["cpu"]][0][0]] += 1
         if r.get("py"):
             fn, fl, ln = r["py"][0]
             pyfn[p][f"{fn} ({os.path.basename(fl)}:{ln})"] += 1
-    print(f"\n{'phase':<18}{'grid pts':>9}{'share':>8}{'gpu busy':>10}"
+    # the npu busy column only appears when the trace has NPU records
+    npu_hdr = f"{'npu busy':>10}" if have_npu else ""
+    print(f"\n{'phase':<18}{'grid pts':>9}{'share':>8}{'gpu busy':>10}{npu_hdr}"
           f"{'on-cpu':>9}   top cpu leaf at those instants")
-    for p, (c, g, o) in sorted(by.items(), key=lambda kv: -kv[1][0]):
+    for p, (c, g, o, nb) in sorted(by.items(), key=lambda kv: -kv[1][0]):
         top = max(leaf[p].items(), key=lambda kv: kv[1]) if leaf[p] else ("-", 0)
-        print(f"{p:<18}{c:>9}{100*c/n:>7.1f}%{100*g/c:>9.1f}%{100*o/c:>8.1f}%"
+        npu_col = f"{100*nb/c:>9.1f}%" if have_npu else ""
+        print(f"{p:<18}{c:>9}{100*c/n:>7.1f}%{100*g/c:>9.1f}%{npu_col}{100*o/c:>8.1f}%"
               f"   {top[0][:34]} {100*top[1]/c:.0f}%")
         if havepy and pyfn[p]:
+            pad = f"{'':>10}" if have_npu else ""
             for fn, k in sorted(pyfn[p].items(), key=lambda kv: -kv[1])[:3]:
-                print(f"{'':<18}{'':>9}{'':>8}{'':>10}{'':>9}     py {100*k/c:4.0f}%  {fn}")
+                print(f"{'':<18}{'':>9}{'':>8}{'':>10}{pad}{'':>9}     py {100*k/c:4.0f}%  {fn}")
 
     if args.check_nesting:
         coarse = {r["t"] for r in grid_samples(prof, args.input, args.period * 2,
@@ -2834,6 +2948,18 @@ def main():
 
     pr = sub.add_parser("record", help="run a command under the GPU tracer")
     pr.add_argument("-o", "--output", default=DEFAULT_DATA)
+    pr.add_argument("--mode", choices=["sample", "trace"], default=None,
+                    help="one switch for CPU, GPU and (with --npu) NPU at one period "
+                         "-c; both sample the CPU with perf and keep every GPU kernel "
+                         "and NPU task. sample: one callchain per thread per period, "
+                         "NPU op mix from --npu-detail tasks. trace: a callchain for "
+                         "every launch, every NPU op from the SDK profiler")
+    pr.add_argument("-c", "--period", type=int, default=DEFAULT_PERIOD,
+                    help="--mode period in ns (default 1000000 = 1ms)")
+    pr.add_argument("--gpu-duty", default=None, metavar="ON:PERIOD",
+                    help="record GPU kernel activity ON ms of every PERIOD ms (e.g. "
+                         "20:200): HF generate +17%% -> +8%%; GPU times then cover "
+                         "that share and deep callchains are coarse")
     pr.add_argument("--with-perf", action="store_true",
                     help="also sample CPU time with `perf record` and merge in view")
     pr.add_argument("--perf-period", type=int, default=DEFAULT_PERIOD,
