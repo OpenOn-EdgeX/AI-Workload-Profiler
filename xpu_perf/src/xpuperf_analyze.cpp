@@ -196,8 +196,20 @@ static Profile load(const std::string& indirRaw) {
         while (i < text.size()) {
           size_t j = text.find('\n', i);
           if (j == std::string::npos) j = text.size();
-          long long c, s, a, ts = -1;
-          int got = sscanf(text.c_str() + i, "%lld %lld %lld %lld", &c, &s, &a, &ts);
+          // strtoll within the line: glibc sscanf strlen()s the whole remaining buffer
+          // on every call, which made this loop quadratic (minutes on a 19 MB file)
+          long long v[4] = {0, 0, 0, -1};
+          int got = 0;
+          const char* p = text.c_str() + i;
+          const char* end = text.c_str() + j;
+          while (got < 4 && p < end) {
+            char* q;
+            long long x = strtoll(p, &q, 10);
+            if (q == p || q > end) break;
+            v[got++] = x;
+            p = q;
+          }
+          long long c = v[0], s = v[1], a = v[2], ts = v[3];
           if (got >= 3)
             prof.corr[{pid, c}] = {(int64_t)s + (int64_t)stackOff,
                                    (int64_t)a + (int64_t)nameOff,
