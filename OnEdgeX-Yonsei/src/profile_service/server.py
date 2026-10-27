@@ -4,8 +4,8 @@
     conda activate edge
     python src/profile_service/server.py --port 50051
 
-Profile: 1-1 요청 -> 그래프 분석 -> 1-2 응답. 분석할 수 없는 요청도 gRPC OK 로
-돌려주고 status="failed", error=<사유> 로 알린다.
+Profile: 1-1 요청 -> 그래프 분석 -> 1-2 응답 (필드는 명세 v5 표 그대로). 분석할 수 없는
+요청은 gRPC INVALID_ARGUMENT 와 사유 메시지로 돌려준다 (명세에 status / error 필드가 없음).
 partition_predictions 는 SliceWise(성균관대) A100 MIG 실측 카탈로그에서 요청 배치의 행만
 가져온다 (partition_predictions.py). 카탈로그에 없는 모델 · 입력 형태 · TRAIN 이면 빈 배열.
 """
@@ -15,7 +15,6 @@ import argparse
 import os
 import threading
 from concurrent import futures
-from datetime import datetime
 from pathlib import Path
 
 import grpc
@@ -38,68 +37,33 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
 
     def Profile(self, request: pb.ProfileRequest, context) -> pb.ProfileResponse:
         workload = request.workload
-        response = pb.ProfileResponse(
-            request_id=request.request_id,
-            request_type=request.request_type,
-            model_id=request.model_id,
-            model_version=request.model_version,
-            model_type=request.model_type,
-            workload_id=workload.workload_id,
-        )
-        model_uri = request.model_uri if request.HasField("model_uri") else None
-        runtime = workload.runtime if workload.HasField("runtime") else None
-        optimizer = workload.optimizer if workload.HasField("optimizer") else None
-        conditions = {
-            "model_id": request.model_id,
-            "model_version": request.model_version,
-            "model_uri": model_uri,
-            "model_type": request.model_type,
-            "kind": workload.kind,
-            "input_shape": list(workload.input_shape),
-            "precision": workload.precision,
-            "runtime": runtime,
-            "optimizer": optimizer,
-        }
+        input_shape = list(workload.input_shape)
         try:
             if request.request_type != "profile":
                 raise ProfileError(f"request_type={request.request_type}: 이 RPC 는 profile 만 받음")
             if not workload.workload_id:
                 raise ProfileError("workload.workload_id 가 비어 있음")
             with self._analysis_lock:
-                profile = resource_profile(
-                    model_id=request.model_id,
-                    model_type=request.model_type,
-                    model_uri=model_uri,
-                    kind=workload.kind,
-                    input_shape=list(workload.input_shape),
-                    precision=workload.precision,
-                    runtime=runtime,
-                    optimizer=optimizer,
-                )
+                profile = resource_profile(model_id=request.model_id, model_type=request.model_type,
+                                           kind=workload.kind, input_shape=input_shape,
+                                           precision=workload.precision)
         except ProfileError as exc:
-            response.status = "failed"
-            response.error = str(exc)
-            response.created_at = datetime.now().astimezone().isoformat(timespec="seconds")
-            return response
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
 
         predictions = []
         if workload.kind == "INFER":
-            predictions = partition_predictions(request.model_id, request.model_type,
-                                                list(workload.input_shape),
-                                                batches=[workload.input_shape[0]])
-        entry = self.store.record(workload.workload_id, conditions,
-                                  {"resource_profile": profile, "partition_predictions": predictions})
-        memory = profile["memory_breakdown_mb"]
-        breakdown = pb.MemoryBreakdownMb(model=memory["model"], runtime_data=memory["runtime_data"],
-                                          train_state=memory["train_state"])
-        if memory["other"] is not None:
-            breakdown.other = memory["other"]
-        response.profile.resource_profile.CopyFrom(pb.ResourceProfile(
-            required_memory_mb=profile["required_memory_mb"],
-            memory_breakdown_mb=breakdown,
-            flops_per_request=profile["flops_per_request"],
-            device_type=profile["device_type"],
-        ))
+            predictions = partition_predictions(request.model_id, request.model_type, input_shape,
+                                                batches=[input_shape[0]])
+        # 저장소는 내부용 (위즈온텍 YR-2 / YR-3 조회, 성균관대 요청의 profile_version)
+        self.store.record(workload.workload_id,
+                          {"model_id": request.model_id, "model_type": request.model_type,
+                           "kind": workload.kind, "input_shape": input_shape,
+                           "precision": workload.precision},
+                          {"resource_profile": profile, "partition_predictions": predictions})
+
+        response = pb.ProfileResponse(request_id=request.request_id, request_type=request.request_type,
+                                      model_id=request.model_id, model_type=request.model_type)
+        response.profile.resource_profile.CopyFrom(pb.ResourceProfile(**profile))
         for row in predictions:
             prediction = response.profile.partition_predictions.add(
                 device_model=row["device_model"], partition=row["partition"],
@@ -108,10 +72,6 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
             for field in ("latency_p95", "ttft_p95", "tpot_p95"):
                 if row[field] is not None:
                     setattr(prediction, field, row[field])
-        response.profile_id = entry["profile_id"]
-        response.profile_version = entry["profile_version"]
-        response.created_at = entry["created_at"]
-        response.status = "ok"
         return response
 
 

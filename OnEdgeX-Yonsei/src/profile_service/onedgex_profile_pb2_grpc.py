@@ -45,7 +45,7 @@ class ProfileServiceServicer:
     """Missing associated documentation comment in .proto file."""
 
     def Profile(self, request, context):
-        """1-1 요청 -> 1-2 응답. 실패도 gRPC OK 로 돌려주고 status / error 에 담는다.
+        """1-1 요청 -> 1-2 응답. 분석할 수 없는 요청은 gRPC INVALID_ARGUMENT 와 사유 메시지.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

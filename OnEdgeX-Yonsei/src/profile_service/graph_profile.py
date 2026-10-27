@@ -16,8 +16,9 @@
       runtime_data = max(backward 피크 activation, 작은 배치의 optimizer step 임시 버퍼)
       flops        = forward + backward(2 x forward - 첫 conv 의 입력 gradient) + optimizer
 
-메모리 출력은 MB (= MiB, 1024^2 bytes). memory_breakdown_mb.other 는 런타임 기본 사용량 실측값(RUNTIME_BASE_MIB)이다.
-실측이 없는 런타임이거나 runtime 이 None 이면 None (명세: 미제공은 null).
+출력은 명세 v5 1-2 resource_profile 의 두 값: required_memory_mb (int, MB = MiB) 와
+flops_per_request (int, FLOPs). required_memory_mb = model + runtime_data + train_state
++ torch 런타임 기본 사용량(RUNTIME_BASE_MIB, 실측).
 실측 GPU 는 L40S: onnx_analyzer 의 GPU 실행 모델이 L40S 로 보정돼 있어 기준을 맞춘다.
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ LLM_EXPORT_TIMEOUT_S = 3600
 MIB_PER_GIB = 1024.0
 
 PRECISIONS = ("fp32", "fp16", "bf16", "int8")
-RUNTIMES = ("torch", "vllm", "furiosa-llm", "onnxruntime")
+RUNTIME = "torch"   # 명세에 런타임 필드가 없음 -> KETI 파드는 torch 로 본다
 # 런타임 기본 사용량 (CUDA context + cuBLAS / cuDNN 핸들), MiB.
 # torch: L40S, torch 2.10.0+cu128, conv · matmul · SDPA 한 번씩 실행 뒤
 #        nvidia-smi 프로세스 사용량 - torch.cuda.memory_reserved
@@ -48,6 +49,8 @@ RUNTIME_BASE_MIB = {"torch": 512.0}
 KINDS = ("INFER", "TRAIN")
 TRAIN_MODELS = ("resnet50",)
 OPTIMIZERS = ("sgd", "sgd_momentum", "adam", "adamw")
+# 명세에 optimizer 필드가 없음 -> torchvision resnet50 학습 레시피(SGD, momentum 0.9)로 본다
+TRAIN_OPTIMIZER = "sgd_momentum"
 OPTIMIZER_STATES = {"sgd": 0, "sgd_momentum": 1, "adam": 2, "adamw": 2}  # 파라미터당 fp32 상태 수
 # optimizer step 원소당 연산: sgd p-=lr*g / momentum buf=m*buf+g, p-=lr*buf /
 # adam m · v 갱신 + sqrt · eps · 나눗셈 + 갱신 / adamw 는 decoupled weight decay 1회 더
@@ -77,29 +80,7 @@ def _analyzer():
     return onnx_analyzer
 
 
-def _graph_source(model_uri: str | None, model_id: str) -> tuple[str, str]:
-    """(scheme, 값). scheme: "file" = ONNX 경로, "hf" = HF repo id, "id" = model_id 로 찾기."""
-    if model_uri is None:
-        return "id", model_id
-    if model_uri.startswith("file://"):
-        path = Path(model_uri[len("file://"):])
-        if path.suffix != ".onnx" or not path.is_file():
-            raise ProfileError(f"model_uri: ONNX 파일이 없음: {path}")
-        return "file", str(path)
-    if model_uri.startswith("hf://"):
-        repo = model_uri[len("hf://"):]
-        if not repo or "@" in repo:
-            raise ProfileError(f"model_uri: hf://<repo> 형식만 지원 (revision 미지원): {model_uri}")
-        return "hf", repo
-    raise ProfileError(f"model_uri: hf:// 또는 file:// 만 지원: {model_uri}")
-
-
-def _cv_graph_path(model_id: str, model_uri: str | None, height: int, width: int) -> str:
-    scheme, value = _graph_source(model_uri, model_id)
-    if scheme == "file":
-        return value
-    if scheme == "hf":
-        raise ProfileError("model_uri: cv 는 hf:// 를 지원하지 않음 (torchvision model_id 또는 file://)")
+def _cv_graph_path(model_id: str, height: int, width: int) -> str:
     analyzer = _analyzer()
     # export_cv_to_onnx 가 쓰는 위치 (기본 outputs/gpu_artifacts, ONEDGEX_ONNX_MODELS_DIR)
     path = analyzer._onnx_models_root() / "cv" / model_id / f"model_{height}x{width}.onnx"
@@ -111,10 +92,8 @@ def _cv_graph_path(model_id: str, model_uri: str | None, height: int, width: int
         raise ProfileError(f"cv 모델 export 실패 ({model_id}): {exc}") from exc
 
 
-def _llm_graph_path(model_id: str, model_uri: str | None) -> str:
-    scheme, value = _graph_source(model_uri, model_id)
-    if scheme == "file":
-        return value
+def _llm_graph_path(model_id: str) -> str:
+    value = model_id   # Hugging Face repo id
     analyzer = _analyzer()
     path = analyzer.find_onnx_model_path("llm", value)
     if path is None:
@@ -215,57 +194,40 @@ def _llm_profile(graph_path: str, input_shape: list[int], precision: str) -> tup
     return model_mib, runtime_data_mib, flops_per_request
 
 
-def resource_profile(*, model_id: str, model_type: str, model_uri: str | None, kind: str,
-                     input_shape: list[int], precision: str, runtime: str | None,
-                     optimizer: str | None = None) -> dict[str, Any]:
-    """1-2 profile.resource_profile. 분석할 수 없으면 ProfileError."""
+def resource_profile(*, model_id: str, model_type: str, kind: str, input_shape: list[int],
+                     precision: str) -> dict[str, int]:
+    """1-2 profile.resource_profile {required_memory_mb, flops_per_request}. 분석할 수 없으면 ProfileError."""
     if kind not in KINDS:
         raise ProfileError(f"workload.kind={kind}: INFER / TRAIN 중 하나")
     if precision not in PRECISIONS:
         raise ProfileError(f"workload.precision={precision}: {'/'.join(PRECISIONS)} 중 하나")
     if precision == "int8":
         raise ProfileError("workload.precision=int8: 그래프 분석 미지원 (fp32 / fp16 / bf16)")
-    if runtime is not None and runtime not in RUNTIMES:
-        raise ProfileError(f"workload.runtime={runtime}: {'/'.join(RUNTIMES)} 중 하나 또는 null")
     if not input_shape or input_shape[0] < 1:
         raise ProfileError(f"workload.input_shape 배치는 1 이상: {input_shape}")
 
     train_state_mib = 0.0
     if kind == "TRAIN":
-        if model_type != "cv" or model_id not in TRAIN_MODELS or model_uri is not None:
-            raise ProfileError(f"workload.kind=TRAIN: {', '.join(TRAIN_MODELS)} (model_uri null)만 보정됨")
-        if precision == "int8":
-            raise ProfileError("workload.kind=TRAIN: precision 은 fp32 / fp16 / bf16")
-        if optimizer not in OPTIMIZERS:
-            raise ProfileError(f"workload.optimizer={optimizer or 'null'}: TRAIN 은 {'/'.join(OPTIMIZERS)} 중 하나 필수")
+        if model_type != "cv" or model_id not in TRAIN_MODELS:
+            raise ProfileError(f"workload.kind=TRAIN: {', '.join(TRAIN_MODELS)} 만 보정됨")
         if len(input_shape) != 4:
             raise ProfileError(f"cv input_shape 는 [배치, 채널, 높이, 너비]: {input_shape}")
-        graph_path = _cv_graph_path(model_id, model_uri, input_shape[2], input_shape[3])
+        graph_path = _cv_graph_path(model_id, input_shape[2], input_shape[3])
         model_mib, runtime_data_mib, train_state_mib, flops_per_request = _cv_train_profile(
-            graph_path, input_shape, precision, optimizer)
+            graph_path, input_shape, precision, TRAIN_OPTIMIZER)
     elif model_type == "cv":
         if len(input_shape) != 4:
             raise ProfileError(f"cv input_shape 는 [배치, 채널, 높이, 너비]: {input_shape}")
-        graph_path = _cv_graph_path(model_id, model_uri, input_shape[2], input_shape[3])
+        graph_path = _cv_graph_path(model_id, input_shape[2], input_shape[3])
         model_mib, runtime_data_mib, flops_per_request = _cv_profile(graph_path, input_shape, precision)
     elif model_type == "llm":
         if len(input_shape) != 3:
             raise ProfileError(f"llm input_shape 는 [배치, 입력 토큰 수, 생성 토큰 수]: {input_shape}")
-        graph_path = _llm_graph_path(model_id, model_uri)
+        graph_path = _llm_graph_path(model_id)
         model_mib, runtime_data_mib, flops_per_request = _llm_profile(graph_path, input_shape, precision)
     else:
         raise ProfileError(f"model_type={model_type}: 그래프 분석은 cv / llm 만 지원")
 
-    other_mib = RUNTIME_BASE_MIB.get(runtime) if runtime is not None else None
-    required_memory_mib = model_mib + runtime_data_mib + train_state_mib + (other_mib or 0.0)
-    return {
-        "required_memory_mb": round(required_memory_mib, 2),
-        "memory_breakdown_mb": {
-            "model": round(model_mib, 2),
-            "runtime_data": round(runtime_data_mib, 2),
-            "train_state": round(train_state_mib, 2),
-            "other": None if other_mib is None else round(other_mib, 2),
-        },
-        "flops_per_request": float(round(flops_per_request)),
-        "device_type": "gpu",
-    }
+    required_memory_mib = model_mib + runtime_data_mib + train_state_mib + RUNTIME_BASE_MIB[RUNTIME]
+    return {"required_memory_mb": int(round(required_memory_mib)),
+            "flops_per_request": int(round(flops_per_request))}

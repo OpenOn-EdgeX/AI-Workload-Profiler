@@ -29,14 +29,13 @@ def main() -> int:
         response = pb_grpc.ProfileServiceStub(channel).Profile(request, timeout=args.timeout)
     out = json_format.MessageToDict(response, preserving_proto_field_name=True,
                                     always_print_fields_with_no_presence=True)
+    # proto3 JSON 은 int64 를 문자열로 쓴다 -> 명세 예시대로 정수로
+    resource = (out.get("profile") or {}).get("resource_profile") or {}
+    for key in ("required_memory_mb", "flops_per_request"):
+        if key in resource:
+            resource[key] = int(resource[key])
     # optional 필드가 비어 있으면 명세대로 null 로 보인다
-    for key in ("profile_id", "profile_version", "error", "profile"):
-        out.setdefault(key, None)
-    profile = out["profile"] or {}
-    other = (profile.get("resource_profile") or {}).get("memory_breakdown_mb")
-    if other is not None:
-        other.setdefault("other", None)
-    for row in profile.get("partition_predictions", []):
+    for row in (out.get("profile") or {}).get("partition_predictions", []):
         for key in ("latency_p95", "ttft_p95", "tpot_p95"):
             row.setdefault(key, None)
     print(json.dumps(out, ensure_ascii=False, indent=2))

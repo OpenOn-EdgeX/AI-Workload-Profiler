@@ -41,10 +41,8 @@ def build_plan_request(request: dict[str, Any], profile_version: int) -> dict[st
     required_memory_mb = {}
     for batch in batches:
         profile = resource_profile(
-            model_id=request["model_id"], model_type=request["model_type"],
-            model_uri=request.get("model_uri"), kind=workload["kind"],
-            input_shape=[batch] + input_shape[1:], precision=workload["precision"],
-            runtime=workload.get("runtime"), optimizer=workload.get("optimizer"))
+            model_id=request["model_id"], model_type=request["model_type"], kind=workload["kind"],
+            input_shape=[batch] + input_shape[1:], precision=workload["precision"])
         required_memory_mb[batch] = profile["required_memory_mb"]
 
     rows = []
@@ -65,7 +63,6 @@ def build_plan_request(request: dict[str, Any], profile_version: int) -> dict[st
     return {
         "request_id": request["request_id"],
         "model_id": request["model_id"],
-        "model_version": request["model_version"],
         "model_type": request["model_type"],
         "workload": {
             "workload_id": workload["workload_id"],
