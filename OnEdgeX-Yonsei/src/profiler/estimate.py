@@ -16,6 +16,11 @@
     python src/profiler/estimate.py --device npu    # npu만
     python src/profiler/estimate.py --device npu --kind cv   # npu CV만
     python src/profiler/estimate.py --json          # 기계 판독용 (measure --report가 소비)
+
+--json 의 각 행은 request_id (행마다 uuid4, --request-id 로 지정 가능) 와
+workload_kind (INFER | TRAIN, 명세 workload.kind 와 같은 값) 로 시작한다. 지금 예측은
+forward(추론)만 모델링한다. 행의 kind (cv | llm) 는 명세의 model_type 이다
+(measure.py 와 저장된 results.json 이 이 이름을 써서 바꾸지 않음).
 """
 
 from __future__ import annotations
@@ -23,7 +28,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import uuid
 from pathlib import Path
+
+WORKLOAD_KINDS = ("INFER", "TRAIN")
 
 ROOT = Path(__file__).resolve().parents[2]
 ONNX_DIR = ROOT / "src" / "onnx"
@@ -180,7 +188,15 @@ def main() -> int:
     ap.add_argument("--device", choices=["gpu", "npu", "both"], default="both")
     ap.add_argument("--kind", choices=["cv", "llm", "both"], default="both")
     ap.add_argument("--json", action="store_true", help="기계 판독용 (measure --report가 소비)")
+    ap.add_argument("--request-id", default=None,
+                    help="모든 행에 붙일 request_id (기본: 행마다 새 uuid4)")
+    ap.add_argument("--workload-kind", choices=WORKLOAD_KINDS, default="INFER")
     args = ap.parse_args()
+    if args.workload_kind != "INFER":
+        # forward-only FLOPs/memory labeled TRAIN would be silently wrong
+        # (no backward pass, gradients or optimizer state) -- refuse instead.
+        # (resnet50 학습은 src/profile_service/graph_profile.py 의 TRAIN 경로)
+        ap.error("workload_kind=TRAIN is not modeled here; estimates cover inference (forward) only")
 
     devices = ["gpu", "npu"] if args.device == "both" else [args.device]
     kinds = ("cv", "llm") if args.kind == "both" else (args.kind,)
@@ -189,6 +205,8 @@ def main() -> int:
         rows += estimate(dev, kinds)
 
     if args.json:
+        rows = [{"request_id": args.request_id or uuid.uuid4().hex,
+                 "workload_kind": args.workload_kind, **r} for r in rows]
         print(json.dumps(rows, indent=1, ensure_ascii=False))
         return 0
 
