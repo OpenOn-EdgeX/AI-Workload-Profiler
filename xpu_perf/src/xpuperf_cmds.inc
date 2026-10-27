@@ -358,7 +358,8 @@ static void usage() {
     "  whatif      COZ-style virtual-speedup what-if analysis\n"
     "  coz         report online COZ experiment results\n"
     "  npu-import  turn record --npu's NPU data into NPU records\n"
-    "  export      the OnEdgeX KETI 2-2 `raw_sample` list (CPU, GPU and NPU rows) as JSON\n\n"
+    "  export      the OnEdgeX KETI 2-2 `raw_sample` list (CPU, GPU and NPU rows) as JSON\n"
+    "  import      a raw_sample JSON back into a trace directory (then report / view / ...)\n\n"
     "record:\n"
     "  -o DIR              output trace directory (default outputs/xpuperf.data)\n"
     "  --mode sample|trace one switch for CPU, GPU and NPU at one period -c NS\n"
@@ -403,6 +404,7 @@ static void usage() {
     "  view        -p, --port PORT (default 8123)\n"
     "  grid        --all-threads  --check-nesting\n"
     "  export      -c PERIOD (default record.json's)  --partition NAME  -o FILE\n"
+    "  import      SAMPLE.json -o DIR  [-c PERIOD (default: the grid step)]\n"
     "  requests    --kernels N  --sort time|gpu  --top N\n"
     "  whatif      --target SPEC  --speedup P  --speedups LIST  --top N\n");
 }
@@ -466,6 +468,7 @@ static int dispatch(int argc, char** argv) {
   if (a.cmd == "coz") return cmdCoz(a);
   if (a.cmd == "npu-import") return cmdNpuImport(a);
   if (a.cmd == "export") return cmdExport(a);
+  if (a.cmd == "import") return cmdImport(a);
   if (a.cmd == "flamegraph") return cmdFlamegraph(a);
   if (a.cmd == "view") return cmdView(a);
   if (a.cmd == "tui") return cmdTui(a);

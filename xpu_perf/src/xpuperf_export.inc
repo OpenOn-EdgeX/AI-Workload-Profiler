@@ -129,3 +129,130 @@ static int cmdExport(const Args& a) {
   if (out != stdout) fclose(out);
   return 0;
 }
+
+// import: the reverse of export -- a raw_sample JSON (a KETI 2-2 response, or export's own
+// output) back into a recording directory, so report / view / flamegraph / tui read it.
+// Each GPU / NPU row becomes a P-long activity at t_ns whose launch stack is the row's
+// py_stack (Python frames only: the spec carries no native frames); each CPU row becomes a
+// perf sample of one frame. P is the smallest step between instants unless -c is given.
+
+static void writeFile_(const std::string& path, const std::string& text) {
+  FILE* f = fopen(path.c_str(), "w");
+  if (f) { fwrite(text.data(), 1, text.size(), f); fclose(f); }
+}
+
+static int cmdImport(const Args& a) {
+  if (a.rest.empty() || a.output.empty()) {
+    fprintf(stderr, "usage: xpuperf import SAMPLE.json -o DIR\n");
+    return 2;
+  }
+  std::string text;
+  gj::Value doc;
+  if (!readFile(a.rest[0], text) || !gj::parse(text, doc)) {
+    fprintf(stderr, "xpuperf import: cannot read %s\n", a.rest[0].c_str());
+    return 1;
+  }
+  const gj::Value& rowsV = doc["raw_sample"];
+  if (rowsV.type != gj::Value::ARR) {
+    fprintf(stderr, "xpuperf import: no raw_sample list in %s\n", a.rest[0].c_str());
+    return 1;
+  }
+  const gj::Array& rows = rowsV.items();
+
+  std::set<int64_t> ts;
+  for (const gj::Value& r : rows) ts.insert(r["t_ns"].asInt());
+  int64_t period = a.period;
+  if (period == 1000000 && ts.size() > 1) {   // default -c: take the grid step
+    int64_t step = INT64_MAX, prev = -1;
+    for (int64_t t : ts) { if (prev >= 0 && t > prev) step = std::min(step, t - prev); prev = t; }
+    if (step != INT64_MAX) period = step;
+  }
+  int64_t t0 = ts.empty() ? 0 : *ts.begin(), t1 = ts.empty() ? 1 : *ts.rbegin() + period;
+
+  // one pseudo-process per (pid, GPU or NPU), like record + npu-import write them
+  struct Group {
+    std::vector<std::string> names;
+    std::map<std::string, size_t> nameId, stackId;
+    std::vector<std::string> stacks, records, corr;
+  };
+  std::map<std::string, Group> groups;
+  std::string cpuSamples;
+  auto intern = [](std::map<std::string, size_t>& ids, std::vector<std::string>& tab,
+                   const std::string& key, const std::string& line) {
+    auto it = ids.find(key);
+    if (it != ids.end()) return it->second;
+    ids[key] = tab.size();
+    tab.push_back(line);
+    return tab.size() - 1;
+  };
+  for (const gj::Value& r : rows) {
+    std::string src = r["source"].asStr("");
+    int64_t pid = r["pid"].asInt(), t = r["t_ns"].asInt();
+    if (src == "cpu") {
+      std::string name = r["name"].asStr("?"), sym = name, mod = "?";
+      size_t lb = name.rfind(" [");
+      if (lb != std::string::npos && name.back() == ']') {
+        sym = name.substr(0, lb);
+        mod = name.substr(lb + 2, name.size() - lb - 3);
+      }
+      cpuSamples += fmt("{\"c\":\"python\",\"p\":%ld,\"tid\":%ld,\"t\":%ld,\"f\":[{\"s\":\"%s\",\"m\":\"%s\"}]}\n",
+                        (long)pid, (long)r["tid"].asInt(pid), (long)t, jsonEscape(sym).c_str(),
+                        jsonEscape(mod).c_str());
+      continue;
+    }
+    bool npu = src == "npu";
+    Group& g = groups[(npu ? "npu" : "") + std::to_string(pid)];
+    if (g.names.empty()) g.names.push_back("(launch)");   // name 0: the API slot of each stack
+    std::string kname = r["name"].asStr("?");
+    size_t n = intern(g.nameId, g.names, kname, kname);
+    std::string py = r["py_stack"].type == gj::Value::STR ? r["py_stack"].asStr() : "";
+    std::string frames;
+    size_t p = 0;
+    while (p < py.size()) {   // "func (file:line);..." leaf first, as stacks.jsonl is
+      size_t q = py.find(';', p);
+      if (q == std::string::npos) q = py.size();
+      std::string fr = py.substr(p, q - p), sym = fr, loc;
+      size_t lp = fr.rfind(" (");
+      if (lp != std::string::npos && fr.back() == ')') { sym = fr.substr(0, lp); loc = fr.substr(lp + 2, fr.size() - lp - 3); }
+      frames += fmt("%s{\"ip\":\"\",\"mod\":\"\",\"off\":\"\",\"sym\":\"%s\",\"loc\":\"%s\",\"python\":true}",
+                    frames.empty() ? "" : ",", jsonEscape(sym).c_str(), jsonEscape(loc).c_str());
+      p = q + 1;
+    }
+    size_t sid = intern(g.stackId, g.stacks, py, "");
+    if (g.stacks[sid].empty()) g.stacks[sid] = fmt("{\"id\":%zu,\"frames\":[%s]}", sid, frames.c_str());
+    std::string dev = r["device"].asStr("");
+    int64_t d = strtoll(dev.c_str() + (dev.size() > 3 ? 3 : dev.size()), nullptr, 10) + (npu ? kNpuDeviceBase : 0);
+    size_t c = g.records.size() + 1;
+    bool memcpy_ = r["kind"].asStr("") == "memcpy";
+    g.records.push_back(fmt("{\"c\":%zu,\"k\":%d,\"n\":%zu,\"d\":%ld,\"s\":%ld,\"b\":%ld,\"e\":%ld,\"z\":%ld}",
+                            c, memcpy_ ? 1 : 0, n, (long)d, (long)r["stream"].asInt(0), (long)t,
+                            (long)(t + period), (long)r["bytes"].asInt(0)));
+    g.corr.push_back(fmt("%zu %zu 0 %ld", c, sid, (long)t));
+  }
+
+  ensureParent(a.output + "/x");
+  std::string meta = fmt("{\"clk\":[[%ld,%ld],[%ld,%ld]]}\n", (long)t0, (long)t0, (long)t1, (long)t1);
+  if (groups.empty()) groups["0"].names.push_back("(launch)");   // CPU-only: load() needs one
+  for (auto& kv : groups) {
+    const std::string prefix = a.output + "/" + kv.first + ".";
+    std::string names, joined;
+    for (size_t i = 0; i < kv.second.names.size(); i++)
+      names += fmt("{\"id\":%zu,\"name\":\"%s\"}\n", i, jsonEscape(kv.second.names[i]).c_str());
+    writeFile_(prefix + "meta.json", meta);
+    writeFile_(prefix + "names.jsonl", names);
+    joined.clear(); for (auto& s : kv.second.stacks) joined += s + "\n";
+    writeFile_(prefix + "stacks.jsonl", joined);
+    joined.clear(); for (auto& s : kv.second.records) joined += s + "\n";
+    writeFile_(prefix + "records.jsonl", joined);
+    joined.clear(); for (auto& s : kv.second.corr) joined += s + "\n";
+    writeFile_(prefix + "corr2stack.txt", joined);
+  }
+  if (!cpuSamples.empty()) {
+    writeFile_(a.output + "/cpu_samples.jsonl", cpuSamples);
+    writeFile_(a.output + "/cpu_meta.json", fmt("{\"period\": %ld}\n", (long)period));
+  }
+  writeFile_(a.output + "/record.json", fmt("{\"mode\": \"sample\", \"period\": %ld}\n", (long)period));
+  fprintf(stderr, "[xpuperf] %zu raw_sample rows (P = %ld ns) -> %s\n", rows.size(), (long)period,
+          a.output.c_str());
+  return 0;
+}

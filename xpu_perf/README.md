@@ -160,6 +160,7 @@ xpuperf requests   [--kernels N]                      # per-request GPU time (se
 xpuperf whatif     [--target SPEC]                    # offline virtual-speedup analysis
 xpuperf coz                                           # online causal-profiling results
 xpuperf export     [--partition NAME] -o s.json       # OnEdgeX KETI 2-2 `raw_sample` (below)
+xpuperf import     s.json -o DIR                      # raw_sample back into a trace for report / view
 ```
 
 - Every analysis command takes `-i DIR` (default `outputs/xpuperf.data`), `-c NS`,
@@ -309,6 +310,14 @@ instant (`b <= t < e`), told apart by `source`. Field names and units as in the 
 `P` is `record.json`'s period unless `-c` is given. NPU data is run through `npu-import`
 first if needed. The OnEdgeX gRPC service (`src/profile_service` in OnEdgeX-Yonsei, `Sample`
 RPC) calls this on `<sample root>/<workload_id>`.
+
+`import` turns a `raw_sample` JSON (a 2-2 response or `export`'s output) back into a trace
+directory, so `report`, `view`, `flamegraph` and `tui` read it: each GPU / NPU row becomes a
+`P`-long activity whose launch stack is its `py_stack`, each CPU row a one-frame perf sample.
+On a 6.8 s LLM trace the round trip keeps the device-time shares within 1.1 points of the
+original (GPU 12.4 -> 12.9 % busy, NPU 26.2 -> 26.3 %). What it cannot give back: launch
+counts (the `Launches` column counts samples), native frames below Python (the spec has only
+`py_stack`) and CPU callchains (a CPU row names its leaf function only).
 
 ## Repository layout
 
