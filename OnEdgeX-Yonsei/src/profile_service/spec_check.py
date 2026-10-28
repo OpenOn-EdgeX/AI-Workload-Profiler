@@ -1,7 +1,7 @@
 """요청 / 응답 JSON 이 명세 v8 표 형식 그대로인지 확인하고, JSON 과 필드 표를 출력한다.
 
-  python src/profile_service/spec_check.py 1-1 request.json
-  python src/profile_service/spec_check.py 2-2 response.json
+  python src/profile_service/spec_check.py 1-1 src/profile_service/examples/resnet50_infer1.json
+  python src/profile_service/spec_check.py 1-2 r12.json     # 경로가 없으면 outputs/test_profile_service/ 에서 찾음
 
 필드 표 = 필드 | 명세 형식 | 실제 값 | 결과. 명세에 없는 필드, 빠진 필드, 형식이 다른 필드는 FAIL.
 형식 이름은 명세 표의 "형식 / 단위" 칸 (string, int, float, int array, object array, boolean).
@@ -11,6 +11,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
+
+RESULTS = Path(__file__).resolve().parents[2] / "outputs" / "test_profile_service"  # test_profile_service.sh 응답
 
 WORKLOAD = {
     "workload_id": "string",
@@ -117,9 +120,12 @@ def main() -> int:
     ap.add_argument("section", choices=sorted(SPEC))
     ap.add_argument("json")
     args = ap.parse_args()
-    value = json.load(open(args.json, encoding="utf-8"))
+    path = Path(args.json)
+    if not path.exists() and (RESULTS / path).exists():
+        path = RESULTS / path
+    value = json.load(open(path, encoding="utf-8"))
 
-    print(f"--- {TITLE[args.section]}: {args.json}")
+    print(f"--- {TITLE[args.section]}: {path}")
     print(json.dumps(value, ensure_ascii=False, indent=2))
     if isinstance(value.get("coz"), str):
         print("--- coz (줄바꿈 / 탭 풀어서)")
