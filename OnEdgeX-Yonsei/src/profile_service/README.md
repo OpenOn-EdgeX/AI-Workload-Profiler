@@ -25,6 +25,12 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_infer
 python src/profile_service/client.py src/profile_service/examples/resnet50_sample1.json -o sample.json
 ```
 
+전 구간 확인 (resnet50 추론1: 1-1 / 2-1 gRPC, YR-3 HTTP, 기록이 없으면 xpuperf 로 먼저 만든다):
+
+```bash
+./scripts/test_profile_service.sh            # --record 로 기록 새로 만들기
+```
+
 클라이언트는 요청 JSON 에 `request_type` 이 있으면 1-1 (`Profile`), 없으면 2-1 (`Sample`) 로 보낸다.
 
 ## 필드 (명세 v5)

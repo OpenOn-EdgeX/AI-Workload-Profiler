@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# test_profile_service.sh — 명세 v8 시나리오 하나(resnet50 추론1)를 서버에 실제로 보내 확인한다.
+#
+#   ./scripts/test_profile_service.sh            # 기록이 없으면 xpuperf 로 만들고 → 서버 → 1-1 / 2-1 / YR-3
+#   ./scripts/test_profile_service.sh --record   # 기록을 새로 만든다
+#
+#   1-1 → 1-2  KETI      gRPC Profile   필드 = 명세 표, resource_profile 값이 int
+#   2-1 → 2-2  KETI      gRPC Sample    coz = COZ 형식, selected = request_id
+#   3-1 → 3-2  위즈온텍  HTTP YR-3      GET /profiles/{request_id}/coz 의 coz == 2-2 coz, 없는 id 는 404
+#
+# 워크로드 기록: L40S 에서 resnet50 [1,3,224,224] fp32 추론 100 번을 xpuperf 로 돌린 것
+#   → outputs/samples/infer1 (2-1 의 workload_id). 응답은 outputs/test_profile_service/ 에 남는다.
+#
+# 환경변수: XPUPERF (기본 ~/Edge/xpu_perf/bin/xpuperf), GPU (기본 1 = L40S, PCI 순서),
+#           GRPC_PORT=50061, HTTP_PORT=8061, CONDA_ENV=edge
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+XPUPERF="${XPUPERF:-$HOME/Edge/xpu_perf/bin/xpuperf}"
+GPU="${GPU:-1}"
+GRPC_PORT="${GRPC_PORT:-50061}"
+HTTP_PORT="${HTTP_PORT:-8061}"
+EX=src/profile_service/examples
+OUT=outputs/test_profile_service
+REC=outputs/samples/infer1
+
+if [[ -n "${CONDA_ENV:-edge}" && "${CONDA_DEFAULT_ENV:-}" != "${CONDA_ENV:-edge}" ]]; then
+  for f in ~/miniconda3/etc/profile.d/conda.sh ~/anaconda3/etc/profile.d/conda.sh; do
+    [[ -f $f ]] && source "$f" && break
+  done
+  conda activate "${CONDA_ENV:-edge}"
+fi
+
+fail=0
+ok()  { echo "  PASS  $*"; }
+bad() { echo "  FAIL  $*"; fail=1; }
+
+# 1. 워크로드 기록 (2-1 이 읽는 것)
+if [[ "${1:-}" == "--record" || ! -d $REC ]]; then
+  echo "== 기록: resnet50 추론1 → $REC"
+  rm -rf "$REC"
+  mkdir -p "$OUT"
+  cat > "$OUT/infer1.py" <<'EOF'
+import torch, torchvision
+m = torchvision.models.resnet50().cuda().eval()
+x = torch.randn(1, 3, 224, 224, device="cuda")
+with torch.no_grad():
+    for _ in range(100):
+        m(x)
+    torch.cuda.synchronize()
+EOF
+  CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$GPU TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+    "$XPUPERF" record -o "$REC" -- python "$OUT/infer1.py" 2>&1 | grep '^\[xpuperf\] wrote' || true
+fi
+[[ -d $REC ]] || { echo "기록 없음: $REC"; exit 1; }
+
+# 2. 서버 (gRPC + YR-3 HTTP)
+mkdir -p "$OUT"
+rm -rf "$OUT/coz"
+python src/profile_service/server.py --port "$GRPC_PORT" --http-port "$HTTP_PORT" \
+  --coz-dir "$OUT/coz" > "$OUT/server.log" 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null || true' EXIT
+for _ in $(seq 50); do
+  grep -q "ProfileService on" "$OUT/server.log" 2>/dev/null && break
+  sleep 0.2
+done
+
+client() { python src/profile_service/client.py --target "localhost:$GRPC_PORT" "$1" -o "$2"; }
+
+# 3. 1-1 → 1-2
+echo "== 1-1 → 1-2  Profile ($EX/resnet50_infer1.json)"
+if client $EX/resnet50_infer1.json "$OUT/r12.json"; then
+  python - "$OUT/r12.json" <<'EOF' && ok "1-2 필드 · 형식" || bad "1-2 필드 · 형식"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert set(r) == {"request_id", "request_type", "model_id", "model_type", "profile"}, set(r)
+rp = r["profile"]["resource_profile"]
+assert set(rp) == {"required_memory_mb", "flops_per_request"}, set(rp)
+assert all(isinstance(v, int) and v > 0 for v in rp.values()), rp
+print(f"        required_memory_mb={rp['required_memory_mb']}  flops_per_request={rp['flops_per_request']}"
+      f"  partition_predictions={len(r['profile']['partition_predictions'])}행")
+EOF
+else
+  bad "Profile 호출"
+fi
+
+# 4. 2-1 → 2-2
+echo "== 2-1 → 2-2  Sample ($EX/resnet50_sample1.json)"
+if client $EX/resnet50_sample1.json "$OUT/r22.json"; then
+  python - "$OUT/r22.json" <<'EOF' && ok "2-2 필드 · COZ 형식" || bad "2-2 필드 · COZ 형식"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert set(r) == {"request_id", "model_id", "model_type", "coz", "plans"}, set(r)
+lines = r["coz"].splitlines()
+assert lines[0].startswith("startup\ttime="), lines[0]
+exps = [dict(kv.split("=", 1) for kv in l.split("\t")[1:]) for l in lines if l.startswith("experiment\t")]
+assert exps and all(e["selected"] == r["request_id"] for e in exps)
+assert len(exps) == sum(l.startswith("progress-point\t") for l in lines)
+base = int(exps[0]["duration"])
+for e in exps:
+    d = int(e["duration"])
+    print(f"        +{float(e['speedup']):.2f} 자원  {d / 1e6:8.1f} ms  ({(1 - d / base) * 100:4.1f} % 단축)")
+EOF
+else
+  bad "Sample 호출"
+fi
+
+# 5. YR-3
+RID=$(python -c "import json; print(json.load(open('$EX/resnet50_sample1.json'))['request_id'])")
+echo "== YR-3  GET /profiles/$RID/coz"
+code=$(curl -s -o "$OUT/r32.json" -w '%{http_code}' "localhost:$HTTP_PORT/profiles/$RID/coz")
+if [[ $code == 200 ]] && python - "$OUT/r32.json" "$OUT/r22.json" <<'EOF'
+import json, sys
+a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert set(a) == {"request_id", "model_id", "model_type", "coz"}, set(a)
+assert all(a[k] == b[k] for k in a), "3-2 != 2-2"
+EOF
+then ok "3-2 = 2-2 coz (HTTP 200)"; else bad "3-2 (HTTP $code)"; fi
+code=$(curl -s -o /dev/null -w '%{http_code}' "localhost:$HTTP_PORT/profiles/no-such-request/coz")
+[[ $code == 404 ]] && ok "없는 request_id → 404" || bad "없는 request_id → $code"
+
+echo
+[[ $fail == 0 ]] && echo "ALL PASS  (응답: $OUT/)" || { echo "FAILED  (서버 로그: $OUT/server.log)"; exit 1; }
