@@ -13,6 +13,7 @@ Kueue 대기열이나 실행 중인 워크로드의 Pod 가 요청하면, 그래
 | `skku_request.py` | 성균관대 1-1 계획안 요청 생성 (배치마다 그래프 분석 → `required_memory_mb`, `fit_mem`) |
 | `profile_store.py` | 결과 저장 (내부용: 위즈온텍 YR-2 / YR-3 의 `profile_id` · `created_at`, 성균관대 요청의 `profile_version`), `outputs/profile_store/profiles.jsonl` |
 | `server.py` / `client.py` | 서버 / 요청 JSON 을 보내는 클라이언트 |
+| `spec_check.py` | 요청 / 응답 JSON 을 명세 v8 표와 필드 하나씩 대조 (`scripts/test_profile_service.sh` 가 씀) |
 | `examples/` | 1-1 요청 예시 (cv 추론, cv 학습, llm) |
 | `gen_proto.sh` | proto 수정 뒤 `*_pb2*.py` 재생성 |
 
@@ -80,7 +81,8 @@ COZ 뷰어 기본 Minimum Points 는 10 이라 점이 적은 곡선(NPU 2점 등
 `latency_p95` = `timeMsP95` (요청 1건 전체, llm 은 생성 끝까지), `throughput_per_sec` = `mu`,
 llm 은 `ttft_p95` / `tpot_p95` = `ttftMsP95` / `tpotMsP95` (cv 는 null).
 
-- KETI 1-2: 요청 배치의 행만. 카탈로그가 없거나 TRAIN 이면 빈 배열.
+- KETI 1-2: 요청 배치의 행만, 명세 표 필드만 (`device_model`, `partition`, `partition_size_mb`, `batchsize`,
+  `latency_p95`, `throughput_per_sec`). 카탈로그가 없거나 TRAIN 이면 빈 배열.
 - 성균관대 1-1 (`skku_request.py`): 카탈로그의 모든 배치. 배치마다 그래프 분석을 다시 해서
   `required_memory_mb` 과 `fit_mem` (≤ `partition_size_mb`) 을 채운다. SliceWise 카탈로그의
   `peakMemMb` 는 CV 에서 0 이라 메모리 적합 판정은 이 값이 처음이다.

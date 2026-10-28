@@ -81,11 +81,10 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
         for row in predictions:
             prediction = response.profile.partition_predictions.add(
                 device_model=row["device_model"], partition=row["partition"],
-                partition_size_mb=row["partition_size_mb"], batchsize=row["batchsize"],
-                throughput_per_sec=row["throughput_per_sec"], method=row["method"])
-            for field in ("latency_p95", "ttft_p95", "tpot_p95"):
-                if row[field] is not None:
-                    setattr(prediction, field, row[field])
+                partition_size_mb=int(row["partition_size_mb"]), batchsize=row["batchsize"],
+                throughput_per_sec=row["throughput_per_sec"])
+            if row["latency_p95"] is not None:
+                prediction.latency_p95 = row["latency_p95"]
         return response
 
 

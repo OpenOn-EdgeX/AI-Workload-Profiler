@@ -43,8 +43,7 @@ def main() -> int:
             resource[key] = int(resource[key])
     # optional 필드가 비어 있으면 명세대로 null 로 보인다
     for row in (out.get("profile") or {}).get("partition_predictions", []):
-        for key in ("latency_p95", "ttft_p95", "tpot_p95"):
-            row.setdefault(key, None)
+        row.setdefault("latency_p95", None)
     if sample:
         out.setdefault("plans", [])
     text = json.dumps(out, ensure_ascii=False, indent=2)

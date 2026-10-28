@@ -4,9 +4,11 @@
 #   ./scripts/test_profile_service.sh            # 기록이 없으면 xpuperf 로 만들고 → 서버 → 1-1 / 2-1 / YR-3
 #   ./scripts/test_profile_service.sh --record   # 기록을 새로 만든다
 #
-#   1-1 → 1-2  KETI      gRPC Profile   필드 = 명세 표, resource_profile 값이 int
+#   1-1 → 1-2  KETI      gRPC Profile
 #   2-1 → 2-2  KETI      gRPC Sample    coz = COZ 형식, selected = request_id
 #   3-1 → 3-2  위즈온텍  HTTP YR-3      GET /profiles/{request_id}/coz 의 coz == 2-2 coz, 없는 id 는 404
+# 요청(입력)과 응답(출력) JSON 을 모두 출력하고, src/profile_service/spec_check.py 로
+# 명세 v8 표와 필드 하나씩 대조한다 (명세에 없는 필드 · 빠진 필드 · 형식이 다른 필드 = FAIL).
 #
 # 워크로드 기록: L40S 에서 resnet50 [1,3,224,224] fp32 추론 100 번을 xpuperf 로 돌린 것
 #   → outputs/samples/infer1 (2-1 의 workload_id). 응답은 outputs/test_profile_service/ 에 남는다.
@@ -68,56 +70,52 @@ for _ in $(seq 50); do
 done
 
 client() { python src/profile_service/client.py --target "localhost:$GRPC_PORT" "$1" -o "$2"; }
+spec()   { python src/profile_service/spec_check.py "$@" && ok "$1 명세 형식" || bad "$1 명세 형식"; }
 
-# 3. 1-1 → 1-2
-echo "== 1-1 → 1-2  Profile ($EX/resnet50_infer1.json)"
-if client $EX/resnet50_infer1.json "$OUT/r12.json"; then
-  python - "$OUT/r12.json" <<'EOF' && ok "1-2 필드 · 형식" || bad "1-2 필드 · 형식"
-import json, sys
-r = json.load(open(sys.argv[1]))
-assert set(r) == {"request_id", "request_type", "model_id", "model_type", "profile"}, set(r)
-rp = r["profile"]["resource_profile"]
-assert set(rp) == {"required_memory_mb", "flops_per_request"}, set(rp)
-assert all(isinstance(v, int) and v > 0 for v in rp.values()), rp
-print(f"        required_memory_mb={rp['required_memory_mb']}  flops_per_request={rp['flops_per_request']}"
-      f"  partition_predictions={len(r['profile']['partition_predictions'])}행")
-EOF
-else
-  bad "Profile 호출"
-fi
+# 3. 1-1 → 1-2 (KETI, gRPC Profile)
+echo; echo "=================== 1-1 → 1-2  gRPC Profile"
+spec 1-1 $EX/resnet50_infer1.json
+if client $EX/resnet50_infer1.json "$OUT/r12.json"; then spec 1-2 "$OUT/r12.json"; else bad "Profile 호출"; fi
 
-# 4. 2-1 → 2-2
-echo "== 2-1 → 2-2  Sample ($EX/resnet50_sample1.json)"
+# 4. 2-1 → 2-2 (KETI, gRPC Sample)
+echo; echo "=================== 2-1 → 2-2  gRPC Sample"
+spec 2-1 $EX/resnet50_sample1.json
 if client $EX/resnet50_sample1.json "$OUT/r22.json"; then
-  python - "$OUT/r22.json" <<'EOF' && ok "2-2 필드 · COZ 형식" || bad "2-2 필드 · COZ 형식"
+  spec 2-2 "$OUT/r22.json"
+  python - "$OUT/r22.json" <<'EOF2' && ok "coz: selected = request_id, experiment / progress-point 짝" || bad "coz 내용"
 import json, sys
 r = json.load(open(sys.argv[1]))
-assert set(r) == {"request_id", "model_id", "model_type", "coz", "plans"}, set(r)
 lines = r["coz"].splitlines()
 assert lines[0].startswith("startup\ttime="), lines[0]
 exps = [dict(kv.split("=", 1) for kv in l.split("\t")[1:]) for l in lines if l.startswith("experiment\t")]
 assert exps and all(e["selected"] == r["request_id"] for e in exps)
 assert len(exps) == sum(l.startswith("progress-point\t") for l in lines)
 base = int(exps[0]["duration"])
+print("--- coz 해석: 더 주는 자원 -> 요청 처리 시간")
 for e in exps:
     d = int(e["duration"])
-    print(f"        +{float(e['speedup']):.2f} 자원  {d / 1e6:8.1f} ms  ({(1 - d / base) * 100:4.1f} % 단축)")
-EOF
+    print(f"  +{float(e['speedup']):.2f}  {d / 1e6:8.1f} ms  ({(1 - d / base) * 100:4.1f} % 단축)")
+EOF2
 else
   bad "Sample 호출"
 fi
 
-# 5. YR-3
+# 5. 3-1 → 3-2 (위즈온텍 YR-3, HTTP)
 RID=$(python -c "import json; print(json.load(open('$EX/resnet50_sample1.json'))['request_id'])")
-echo "== YR-3  GET /profiles/$RID/coz"
+echo; echo "=================== 3-1 → 3-2  HTTP YR-3"
+echo "--- 3-1) GET http://localhost:$HTTP_PORT/profiles/$RID/coz"
 code=$(curl -s -o "$OUT/r32.json" -w '%{http_code}' "localhost:$HTTP_PORT/profiles/$RID/coz")
-if [[ $code == 200 ]] && python - "$OUT/r32.json" "$OUT/r22.json" <<'EOF'
+echo "  HTTP $code"
+if [[ $code == 200 ]]; then
+  spec 3-2 "$OUT/r32.json"
+  python - "$OUT/r32.json" "$OUT/r22.json" <<'EOF2' && ok "3-2 = 2-2 (같은 coz 파일)" || bad "3-2 != 2-2"
 import json, sys
 a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
-assert set(a) == {"request_id", "model_id", "model_type", "coz"}, set(a)
-assert all(a[k] == b[k] for k in a), "3-2 != 2-2"
-EOF
-then ok "3-2 = 2-2 coz (HTTP 200)"; else bad "3-2 (HTTP $code)"; fi
+assert all(a[k] == b[k] for k in a)
+EOF2
+else
+  bad "3-2 (HTTP $code)"
+fi
 code=$(curl -s -o /dev/null -w '%{http_code}' "localhost:$HTTP_PORT/profiles/no-such-request/coz")
 [[ $code == 404 ]] && ok "없는 request_id → 404" || bad "없는 request_id → $code"
 

@@ -57,13 +57,11 @@ message ResourceProfile {
 message PartitionPrediction {
   string device_model = 1;
   string partition = 2;
-  double partition_size_mb = 3;     // MB
+  int32 partition_size_mb = 3;      // MB
   int32 batchsize = 4;
   optional double latency_p95 = 5;  // ms, 실측이 없으면 null
   double throughput_per_sec = 6;    // req/s
-  string method = 7;
-  optional double ttft_p95 = 8;
-  optional double tpot_p95 = 9;
+  reserved 7 to 9;
 }
 
 // 2-1) 샘플링 기반 성능 향상 예측 프로파일링 요청 (Keti -> 연세대)
@@ -99,7 +97,7 @@ message Placement {
   string node = 1;
   string device = 2;
   string partition = 3;
-  int64 partition_size_gib = 4;
+  int32 partition_size_gib = 4;
   optional int64 slot = 5;
   int32 batchsize = 6;
 }
