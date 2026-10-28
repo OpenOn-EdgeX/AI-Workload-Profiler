@@ -11,7 +11,7 @@ all: bin/xpuperf lib/libxpuperf.so $(DEMOS)
 # perf / py-spy, each of which only disables the feature that needs it.
 ANALYZER_SRC := src/xpuperf_analyze.cpp
 ANALYZER_DEPS := src/json.hpp src/xpuperf_cmds.inc src/xpuperf_more.inc \
-                 src/xpuperf_record.inc src/xpuperf_npu.inc src/xpuperf_grid.inc src/xpuperf_export.inc \
+                 src/xpuperf_record.inc src/xpuperf_npu.inc src/xpuperf_grid.inc \
                  src/xpuperf_view.inc src/xpuperf_tui.inc src/view_html.inc
 
 bin/xpuperf: $(ANALYZER_SRC) $(ANALYZER_DEPS)

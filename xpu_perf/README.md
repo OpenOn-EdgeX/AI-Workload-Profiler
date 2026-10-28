@@ -159,8 +159,6 @@ xpuperf grid       -c NS                              # CPU, GPU and NPU read at
 xpuperf requests   [--kernels N]                      # per-request GPU time (servers)
 xpuperf whatif     [--target SPEC]                    # offline virtual-speedup analysis
 xpuperf coz                                           # online causal-profiling results
-xpuperf export     [--partition NAME] -o s.json       # OnEdgeX KETI 2-2 `raw_sample` (below)
-xpuperf import     s.json -o DIR                      # raw_sample back into a trace for report / view
 ```
 
 - Every analysis command takes `-i DIR` (default `outputs/xpuperf.data`), `-c NS`,
@@ -290,35 +288,6 @@ After the run, `npu-import` turns the NPU data into a pseudo-process `npu<pid>.*
 in the same format as the GPU records. Every command reads it like GPU data, with
 device id 1000 + chip.
 
-## OnEdgeX sampling response (`export`)
-
-`export` writes one recording as the `raw_sample` list of the OnEdgeX spec's KETI 2-2
-response ("연세대 모델 정의 및 메트릭_v6"): one row per `k*P` grid instant per thing running
-then -- every on-CPU thread (perf), every GPU activity and every NPU task covering the
-instant (`b <= t < e`), told apart by `source`. Field names and units as in the spec:
-
-| Field | Value |
-|---|---|
-| `t_ns` | grid instant, ns on the CUPTI epoch clock (CPU samples mapped onto it) |
-| `source`, `device` | `cpu` / `gpu` / `npu`; `CPU`, `GPU0`, `NPU0` |
-| `partition` | NPU PE group (`pe0-3`); for GPU the `--partition` value (a MIG profile), else `""` |
-| `pid`, `tid`, `stream` | `tid` on CPU rows, `stream` on GPU rows, else null |
-| `kind`, `name` | `kernel` / `memcpy` / `npu_op` / `cpu`; kernel, NPU task or `function [module]` |
-| `bytes` | memcpy size, else null |
-| `py_stack` | Python launch site of a GPU/NPU row, `;`-joined, leaf first |
-
-`P` is `record.json`'s period unless `-c` is given. NPU data is run through `npu-import`
-first if needed. The OnEdgeX gRPC service (`src/profile_service` in OnEdgeX-Yonsei, `Sample`
-RPC) calls this on `<sample root>/<workload_id>`.
-
-`import` turns a `raw_sample` JSON (a 2-2 response or `export`'s output) back into a trace
-directory, so `report`, `view`, `flamegraph` and `tui` read it: each GPU / NPU row becomes a
-`P`-long activity whose launch stack is its `py_stack`, each CPU row a one-frame perf sample.
-On a 6.8 s LLM trace the round trip keeps the device-time shares within 1.1 points of the
-original (GPU 12.4 -> 12.9 % busy, NPU 26.2 -> 26.3 %). What it cannot give back: launch
-counts (the `Launches` column counts samples), native frames below Python (the spec has only
-`py_stack`) and CPU callchains (a CPU row names its leaf function only).
-
 ## Repository layout
 
 ```
@@ -329,7 +298,6 @@ src/xpuperf_cmds.inc      argument parsing, report / folded / script
 src/xpuperf_record.inc    record, perf and py-spy integration
 src/xpuperf_npu.inc       npu-import
 src/xpuperf_grid.inc      common-instant sampling, py-spy alignment
-src/xpuperf_export.inc    export: the OnEdgeX 2-2 raw_sample list
 src/xpuperf_more.inc      requests / whatif / coz / flamegraph
 src/xpuperf_view.inc      HTML viewer and server
 src/xpuperf_tui.inc       terminal browser

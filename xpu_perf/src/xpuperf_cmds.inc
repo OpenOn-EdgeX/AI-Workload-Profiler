@@ -59,7 +59,6 @@ struct Args {
   int port = 8123;
   bool topdown = false, noFold = false;
   std::string sort = "overhead";
-  std::string partition;  // export
   std::vector<std::string> rest;
 };
 
@@ -336,7 +335,6 @@ static int cmdScript(const Args& a) {
 #include "xpuperf_record.inc"
 #include "xpuperf_npu.inc"
 #include "xpuperf_grid.inc"
-#include "xpuperf_export.inc"
 #include "xpuperf_view.inc"
 #include "xpuperf_tui.inc"
 
@@ -357,9 +355,7 @@ static void usage() {
     "  requests    per-request GPU time table from req:* marks\n"
     "  whatif      COZ-style virtual-speedup what-if analysis\n"
     "  coz         report online COZ experiment results\n"
-    "  npu-import  turn record --npu's NPU data into NPU records\n"
-    "  export      the OnEdgeX KETI 2-2 `raw_sample` list (CPU, GPU and NPU rows) as JSON\n"
-    "  import      a raw_sample JSON back into a trace directory (then report / view / ...)\n\n"
+    "  npu-import  turn record --npu's NPU data into NPU records\n\n"
     "record:\n"
     "  -o DIR              output trace directory (default outputs/xpuperf.data)\n"
     "  --mode sample|trace one switch for CPU, GPU and NPU at one period -c NS\n"
@@ -403,8 +399,7 @@ static void usage() {
     "  tui         --topdown  --no-fold  --sort overhead|name|launches\n"
     "  view        -p, --port PORT (default 8123)\n"
     "  grid        --all-threads  --check-nesting\n"
-    "  export      -c PERIOD (default record.json's)  --partition NAME  -o FILE\n"
-    "  import      SAMPLE.json -o DIR  [-c PERIOD (default: the grid step)]\n"
+
     "  requests    --kernels N  --sort time|gpu  --top N\n"
     "  whatif      --target SPEC  --speedup P  --speedups LIST  --top N\n");
 }
@@ -454,7 +449,6 @@ static int dispatch(int argc, char** argv) {
     else if (o == "--by-request") a.byRequest = true;
     else if (o == "--all-threads") a.allThreads = true;
     else if (o == "--check-nesting") a.checkNesting = true;
-    else if (o == "--partition") a.partition = next();
     else if (o == "-h" || o == "--help") { usage(); return 0; }
     else a.rest.push_back(o);
   }
@@ -467,8 +461,6 @@ static int dispatch(int argc, char** argv) {
   if (a.cmd == "whatif") { if (a.top == 50) a.top = 12; return cmdWhatif(a); }
   if (a.cmd == "coz") return cmdCoz(a);
   if (a.cmd == "npu-import") return cmdNpuImport(a);
-  if (a.cmd == "export") return cmdExport(a);
-  if (a.cmd == "import") return cmdImport(a);
   if (a.cmd == "flamegraph") return cmdFlamegraph(a);
   if (a.cmd == "view") return cmdView(a);
   if (a.cmd == "tui") return cmdTui(a);
