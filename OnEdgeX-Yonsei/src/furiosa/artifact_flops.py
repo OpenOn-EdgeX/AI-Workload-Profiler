@@ -314,12 +314,8 @@ def cv_artifact_flops(artifact_dir: str | Path) -> Tuple[int, Dict[str, Any]]:
 if __name__ == "__main__":
     import os
     import sys
-    # Running this file directly puts src/furiosa/ on sys.path, where profile.py
-    # shadows the stdlib module cProfile needs (breaks torch's furiosa extension
-    # autoload). Scrub the script dir and skip backend autoload for CPU analysis.
+    # CPU-only analysis: skip loading the furiosa torch backend
     os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
-    _here = Path(__file__).resolve().parent
-    sys.path = [p for p in sys.path if p and Path(p).resolve() != _here]
     total, detail = cv_artifact_flops(sys.argv[1])
     print(f"total: {total / 1e9:.3f} GFLOPs  (input {detail['input_shape']})")
     for op, r in sorted(detail["by_op"].items(), key=lambda x: -x[1]["flops"]):

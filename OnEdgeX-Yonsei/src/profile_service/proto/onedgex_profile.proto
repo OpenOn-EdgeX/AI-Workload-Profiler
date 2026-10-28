@@ -1,4 +1,4 @@
-// KETI <-> 연세대 프로파일링 (명세 "연세대 모델 정의 및 메트릭_v6" 1-1 / 1-2, 2-1 / 2-2).
+// KETI <-> 연세대 프로파일링 (명세 "연세대 모델 정의 및 메트릭_v8" 1-1 / 1-2, 2-1 / 2-2).
 // 필드 이름 · 형식은 명세 표 그대로다. 메모리는 MB (1 MB = 1024^2 bytes).
 syntax = "proto3";
 
@@ -7,7 +7,7 @@ package onedgex.profile.v1;
 service ProfileService {
   // 1-1 요청 -> 1-2 응답. 분석할 수 없는 요청은 gRPC INVALID_ARGUMENT 와 사유 메시지.
   rpc Profile(ProfileRequest) returns (ProfileResponse);
-  // 2-1 요청 -> 2-2 응답 (샘플링 = xpu_perf 기록). 기록이 없으면 NOT_FOUND.
+  // 2-1 요청 -> 2-2 응답 (coz = xpu_perf 기록으로 만든 이 요청의 COZ 파일). 기록이 없으면 NOT_FOUND.
   rpc Sample(SampleRequest) returns (SampleResponse);
 }
 
@@ -79,23 +79,10 @@ message SampleResponse {
   string request_id = 1;
   string model_id = 2;
   string model_type = 3;
-  repeated RawSample raw_sample = 4;  // 샘플링 원본 데이터 (CPU · GPU · NPU 한 목록)
-  repeated Plan plans = 5;            // 민감도 & 성능 향상 예측 (아직 빈 배열)
-}
-
-// raw_sample - 샘플링 원본 데이터: k x P 격자 시각마다 그때 돌던 것마다 1행
-message RawSample {
-  int64 t_ns = 1;                   // ns (epoch), k x P 격자 시각
-  string source = 2;                // "cpu" | "gpu" | "npu"
-  string device = 3;                // "CPU" | "GPU0" | "NPU0" ...
-  string partition = 4;             // NPU "pe0-3", MIG 프로파일 "2g", 분할 안 했으면 ""
-  int64 pid = 5;
-  optional int64 tid = 6;           // CPU 행만
-  optional int64 stream = 7;        // GPU 행만
-  string kind = 8;                  // "kernel" | "memcpy" | "npu_op" | "cpu"
-  string name = 9;                  // GPU 커널, NPU op, 또는 CPU 함수 "함수 [모듈]"
-  optional int64 bytes = 10;        // GPU memcpy/memset 행만
-  optional string py_stack = 11;    // GPU/NPU 작업을 launch 한 Python 위치 (; 구분, leaf 먼저)
+  // 이 요청의 COZ 파일 (COZ 형식 텍스트, https://github.com/plasma-umass/coz 뷰어로 그림):
+  // x = 더 주는 자원 (장치 전체 대비), y = 이 요청의 처리 시간 단축. 위즈온텍 YR-3 와 같은 파일
+  string coz = 4;
+  repeated Plan plans = 5;          // 민감도 & 성능 향상 예측 (아직 빈 배열)
 }
 
 // plans(계획안) - 민감도 & 성능 향상 예측 정보

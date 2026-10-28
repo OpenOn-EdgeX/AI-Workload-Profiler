@@ -57,7 +57,7 @@ class ProfileServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def Sample(self, request, context):
-        """2-1 요청 -> 2-2 응답 (샘플링 = xpu_perf 기록). 기록이 없으면 NOT_FOUND.
+        """2-1 요청 -> 2-2 응답 (coz = xpu_perf 기록으로 만든 이 요청의 COZ 파일). 기록이 없으면 NOT_FOUND.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

@@ -6,8 +6,6 @@ entrypoints.
 | path | role |
 |---|---|
 | `src/furiosa/build_artifact.py` | LLM: FXB via `fxb build` (SDK 2026.4). CV: EDF via `torch.export -> decompose -> rewrite -> compile` |
-| `src/furiosa/profile.py` | Static profile without executing on RNGD (LLM part reads SDK ≤2026.3 legacy artifacts only) |
-| `src/furiosa/trace.py` | Execute an artifact on RNGD and export trace/summary output (SDK ≤2026.3 legacy artifacts) |
 
 Generated files live under:
 

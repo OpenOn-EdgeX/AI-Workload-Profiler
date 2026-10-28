@@ -34,27 +34,6 @@ FXB_SOURCE = "fxb_source.json"   # model.fxb 옆: {"model", "hf_id", "source", "
 FXB_SOURCE_DIR = "source"         # fxb_compat.prepare_source 가 만든 로컬 모델 폴더 (LLM(<이 폴더>, fxb=...))
 
 
-def ensure_stdlib_profile_module() -> None:
-    """Prevent local profile.py from shadowing stdlib profile for cProfile users."""
-
-    existing = sys.modules.get("profile")
-    existing_file = getattr(existing, "__file__", "") if existing is not None else ""
-    if existing is not None and existing_file and Path(existing_file).resolve() != THIS_DIR / "profile.py":
-        return
-
-    saved_path = list(sys.path)
-    try:
-        sys.modules.pop("profile", None)
-        sys.path = [
-            entry
-            for entry in sys.path
-            if Path(entry or os.getcwd()).resolve() != THIS_DIR
-        ]
-        __import__("profile")
-    finally:
-        sys.path = saved_path
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build a Furiosa RNGD artifact (SDK 2026.4).")
     parser.add_argument("--type", choices=["auto", "llm", "cv"], default="auto", help="Artifact type to build.")
@@ -1011,7 +990,6 @@ def build_cv_artifact(args: argparse.Namespace) -> int:
         print(f"[furiosa-cv] skip: EDF already at {edf_path}. Use --force to rebuild.")
         return 0
 
-    ensure_stdlib_profile_module()
     import torch
     import torch.nn as nn
     import torchvision.models as models

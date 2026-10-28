@@ -31,7 +31,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import onnx
 
 from onnx_analyzer import (
-    DTYPE_SIZE_MAP,
     build_tensor_shapes,
     calculate_node_flops,
     get_dtype_size,
@@ -104,49 +103,8 @@ CV_COMPILED_CLASSES = {           # op class -> (weight GB/s, compute TFLOPS)
     "matmul": (40.0, 45.5),        # activation x activation (attention); no weights
 }
 
-# LLM serving-path (furiosa-llm) memory model, from the runtime's own load-plan
-# log across 5 artifacts (qwen2.5-0.5b/1.5b/3b, qwen3-0.6b, llama-3.2-3b):
-#   resident = weights (tied) + reserved IO + compiled binary
-# Reserved IO was a fixed 2048 MiB in SDK 2026.3.0 regardless of model size or
-# bucket set; the binary is 5-21 MiB. (SDK 2026.4 makes the IO reservation a
-# LLM(max_io_memory_mb=...) option; these numbers are the 2026.3 legacy-artifact
-# measurements.) The KV pool then greedily reserves all remaining HBM -- that is
-# occupancy, not requirement, so it is deliberately NOT part of this estimate.
-LLM_SERVING_IO_RESERVED_MB = 2048.0
-LLM_SERVING_BINARY_MB = 13.0
-
 _VOCAB_MIN_ROWS = 32000
 
-
-def llm_serving_memory_bytes(onnx_path: str | Path, tied_embeddings: bool = True,
-                             serving_float_bytes: int = 2) -> int:
-    """Predict furiosa-llm resident memory (weights+IO+binary) for a model.
-
-    Weights come from the ONNX initializers, with float-like tensors priced at
-    the serving dtype (bf16 = 2 bytes) regardless of the export dtype -- exports
-    are often fp32 while the artifact always runs bf16. Exports of tied-embedding
-    models often materialise the vocab matrix twice (embedding + lm_head); the
-    compiled artifact keeps them tied, so with tied_embeddings=True the duplicate
-    copy is subtracted (detected as a second >=32k-row 2D initializer).
-    """
-    model = onnx.load(str(onnx_path), load_external_data=False)
-    float_like = {"FLOAT", "FLOAT16", "BFLOAT16", "DOUBLE"}
-    total = 0
-    vocab_mats = []
-    for init in model.graph.initializer:
-        dims = list(init.dims)
-        n = 1
-        for d in dims:
-            n *= int(d)
-        name = onnx.TensorProto.DataType.Name(init.data_type)
-        per = serving_float_bytes if name in float_like else DTYPE_SIZE_MAP.get(name, 2)
-        nbytes = n * per
-        total += nbytes
-        if len(dims) == 2 and max(dims) >= _VOCAB_MIN_ROWS and min(dims) < _VOCAB_MIN_ROWS:
-            vocab_mats.append(nbytes)
-    if tied_embeddings and len(vocab_mats) >= 2:
-        total -= sorted(vocab_mats)[0]  # drop the duplicated (tied) copy
-    return int(total + (LLM_SERVING_IO_RESERVED_MB + LLM_SERVING_BINARY_MB) * BYTES_PER_MB)
 
 # Ops the compiler folds at build time. They occupy no NPU cycles and must not
 # be counted as host fallback -- doing so would understate coverage badly on

@@ -33,15 +33,6 @@ make
 ./onnx_main_c -model_type llm -model_name Qwen/Qwen3-0.6B -seq_len 512 --dtype fp16
 ```
 
-Furiosa-LLM artifact 디렉터리(`artifact.json`, `config.json`, `binary_bundle.zip`)는 `llm`으로 넣으면 ONNX export 없이 정적 FLOPs/메모리 분석으로 처리됩니다. 내부적으로 `src/furiosa/profile.py`를 사용합니다.
-
-```bash
-ONNXC_PYTHON_BIN=/home/seungwon/miniconda3/envs/rngd/bin/python \
-./profiler -model_type llm \
-  -model_name /home/seungwon/furiosa_artifacts/llama31_8b_W4A16KV16 \
-  -seq_len 1024
-```
-
 CV Furiosa EDF artifact는 `src/furiosa/build_artifact.py --type cv`가 함께 저장하는 metadata를 통해 원본 모델 기준 정적 분석을 실행할 수 있습니다.
 
 `analysis_bridge.py` 경로를 바꾸려면:

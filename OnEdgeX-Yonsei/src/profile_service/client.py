@@ -31,8 +31,7 @@ def main() -> int:
         body = json.load(f)
     sample = "request_type" not in body
     request = json_format.ParseDict(body, pb.SampleRequest() if sample else pb.ProfileRequest())
-    options = [("grpc.max_receive_message_length", 512 * 1024 * 1024)]
-    with grpc.insecure_channel(args.target, options=options) as channel:
+    with grpc.insecure_channel(args.target) as channel:
         stub = pb_grpc.ProfileServiceStub(channel)
         response = (stub.Sample if sample else stub.Profile)(request, timeout=args.timeout)
     out = json_format.MessageToDict(response, preserving_proto_field_name=True,
@@ -47,12 +46,6 @@ def main() -> int:
         for key in ("latency_p95", "ttft_p95", "tpot_p95"):
             row.setdefault(key, None)
     if sample:
-        for row in out.get("raw_sample", []):
-            for field in ("t_ns", "pid", "tid", "stream", "bytes"):
-                if row.get(field) is not None:
-                    row[field] = int(row[field])
-            for field in ("tid", "stream", "bytes", "py_stack"):
-                row.setdefault(field, None)
         out.setdefault("plans", [])
     text = json.dumps(out, ensure_ascii=False, indent=2)
     if args.output:

@@ -142,12 +142,15 @@ def virtual_lines(run, reqs, xpuperf):
 
 
 # ---------------------------------------------------------------- 오프라인 coupled replay
-def load_trace(d):
+def load_trace(d, npu=None):
     """(launch_ts, b, e, kind, stream). launch ts 는 launches.txt(모든 launch, 새 트레이서) 우선,
-    없으면 corr2stack 4번째 열 — 후자는 콜체인 샘플링(1-in-N) 때문에 일부 launch 에만 있다."""
+    없으면 corr2stack 4번째 열 — 후자는 콜체인 샘플링(1-in-N) 때문에 일부 launch 에만 있다.
+    npu: None = 기록 전부, False = GPU(<pid>.*) 만, True = NPU(npu<pid>.*, xpuperf npu-import) 만."""
+    def keep(path):
+        return npu is None or os.path.basename(path).startswith("npu") == npu
     lts = {}
-    full = glob.glob(os.path.join(d, "*.launches.txt"))
-    for p in full or glob.glob(os.path.join(d, "*.corr2stack.txt")):
+    full = [p for p in glob.glob(os.path.join(d, "*.launches.txt")) if keep(p)]
+    for p in full or [p for p in glob.glob(os.path.join(d, "*.corr2stack.txt")) if keep(p)]:
         with open(p) as f:
             for line in f:
                 q = line.split()
@@ -157,6 +160,8 @@ def load_trace(d):
                     lts[int(q[0])] = int(q[3])
     recs = []
     for p in glob.glob(os.path.join(d, "*.records.jsonl")):
+        if not keep(p):
+            continue
         with open(p) as f:
             for line in f:
                 v = json.loads(line)
@@ -332,12 +337,6 @@ def replay_curves(run, reqs):
     with open(cache, "w") as f:
         json.dump({"xs": XS, "models": models}, f)
     return models
-
-
-def by_slices(m):
-    """replay 결과를 슬라이스 수 기준으로: {k: {save_s, y_infer, y_req}}."""
-    return {k: {"save_s": m["save_s"][str(cut_of(k))], "y_infer": m["y_infer"][str(cut_of(k))],
-                "y_req": m["y_req"][str(cut_of(k))]} for k in SLICES}
 
 
 def replay_lines(models):

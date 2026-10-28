@@ -690,7 +690,7 @@ def run_report(devices: list) -> int:
         if not drows:
             continue
         if dev == "npu":
-            print(f"\n=== NPU FLOP/cycle (재구성 FLOPs = estimate.py 그래프 op / cycle = PE counter 실측) — "
+            print("\n=== NPU FLOP/cycle (재구성 FLOPs = estimate.py 그래프 op / cycle = PE counter 실측) — "
                   "FLOPs 실측 불가(카운터 없음), 예측 두 개 사이에 실측이 어디 있는지로 봄 ===")
             print(f"{'model':22} | {'mem예측':>8} {'mem실측':>8} {'오차':>6} "
                   f"| {'full(peak)':>10} {'아닐때(rf)':>10} {'실측':>8} {'오차':>7}")

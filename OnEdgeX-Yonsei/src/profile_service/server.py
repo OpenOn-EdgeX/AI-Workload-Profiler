@@ -9,27 +9,27 @@ Profile: 1-1 요청 -> 그래프 분석 -> 1-2 응답 (필드는 명세 v5 표 �
 partition_predictions 는 SliceWise(성균관대) A100 MIG 실측 카탈로그에서 요청 배치의 행만
 가져온다 (partition_predictions.py). 카탈로그에 없는 모델 · 입력 형태 · TRAIN 이면 빈 배열.
 
-Sample: 2-1 요청 -> 2-2 응답. 샘플링은 xpu_perf 다: 워크로드 파드를
-XPUPERF_OUT=<--sample-root>/<workload_id> 로 xpuperf 아래에서 돌린 기록을 `xpuperf export`
-로 명세 v6 의 raw_sample (CPU · GPU · NPU 행 한 목록) 로 바꿔 돌려준다. 기록이 없으면 NOT_FOUND.
-plans (민감도 & 성능 향상 예측)는 아직 빈 배열.
+Sample: 2-1 요청 -> 2-2 응답 {request_id, model_id, model_type, coz, plans}. coz = 이 요청의 COZ 파일
+(coz_request.py): 워크로드 파드를 XPUPERF_OUT=<--sample-root>/<workload_id> 로 xpuperf 아래에서 돌린
+기록으로 "자원을 더 주면 이 요청이 얼마나 빨라지나" 를 만든다. 기록이 없으면 NOT_FOUND.
+plans (민감도 & 성능 향상 예측)는 아직 빈 배열. 결과는 <--coz-dir>/<request_id>.json 에 남는다.
+
+YR-3 (위즈온텍, --http-port): GET /profiles/{request_id}/coz -> 그 JSON (2-2 와 같은 coz). 없으면 404.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import subprocess
-import tempfile
 import threading
 from concurrent import futures
 from pathlib import Path
 
 import grpc
-from google.protobuf import json_format
 
 import onedgex_profile_pb2 as pb
 import onedgex_profile_pb2_grpc as pb_grpc
+from coz_request import request_coz
 from graph_profile import ProfileError, resource_profile
 from partition_predictions import partition_predictions
 from profile_store import ProfileStore
@@ -37,16 +37,15 @@ from profile_store import ProfileStore
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STORE = ROOT / "outputs" / "profile_store" / "profiles.jsonl"
 DEFAULT_SAMPLE_ROOT = ROOT / "outputs" / "samples"
-DEFAULT_XPUPERF = Path.home() / "Edge" / "xpu_perf" / "bin" / "xpuperf"
-# 2-2 응답은 raw_sample 행이 수만 개라 gRPC 기본 4 MB 를 넘는다
-MAX_MESSAGE_BYTES = 512 * 1024 * 1024
+DEFAULT_COZ_DIR = ROOT / "outputs" / "coz"
 
 
 class ProfileService(pb_grpc.ProfileServiceServicer):
     def __init__(self, store: ProfileStore, sample_root: Path = DEFAULT_SAMPLE_ROOT,
-                 xpuperf: Path = DEFAULT_XPUPERF):
+                 coz_dir: Path = DEFAULT_COZ_DIR):
         self.store = store
-        self.sample_root, self.xpuperf = Path(sample_root), Path(xpuperf)
+        self.sample_root = Path(sample_root)
+        self.coz_dir = Path(coz_dir)
         # onnx_analyzer 의 export / 캐시는 동시 실행을 가정하지 않는다
         self._analysis_lock = threading.Lock()
 
@@ -97,17 +96,51 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
         recording = self.sample_root / workload_id
         if not recording.is_dir():
             context.abort(grpc.StatusCode.NOT_FOUND, f"샘플링 기록 없음: {recording}")
-        with tempfile.NamedTemporaryFile(suffix=".json") as out:
-            proc = subprocess.run([str(self.xpuperf), "export", "-i", str(recording), "-o", out.name],
-                                  capture_output=True, text=True)
-            if proc.returncode != 0:
-                tail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
-                context.abort(grpc.StatusCode.INTERNAL, f"xpuperf export 실패: {tail[0]}")
-            exported = json.load(open(out.name))
-        response = pb.SampleResponse(request_id=request.request_id, model_id=request.model_id,
-                                     model_type=request.model_type)
-        json_format.ParseDict({"raw_sample": exported["raw_sample"]}, response)
-        return response
+        try:
+            coz = request_coz(recording, request.request_id)
+        except ValueError as exc:
+            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
+        # YR-3 응답 본문 그대로 저장 (request_id 하나 = 파일 하나)
+        body = {"request_id": request.request_id, "model_id": request.model_id,
+                "model_type": request.model_type, "coz": coz}
+        self.coz_dir.mkdir(parents=True, exist_ok=True)
+        _coz_path(self.coz_dir, request.request_id).write_text(json.dumps(body, ensure_ascii=False))
+        return pb.SampleResponse(**body)
+
+
+def _coz_path(coz_dir: Path, request_id: str) -> Path:
+    return coz_dir / (request_id.replace("/", "_") + ".json")
+
+
+def serve_yr3(port: int, coz_dir: Path) -> None:
+    """위즈온텍 YR-3: GET /profiles/{request_id}/coz -> 2-2 와 같은 {request_id, model_id, model_type, coz}."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import unquote
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parts = self.path.split("?")[0].strip("/").split("/")
+            if len(parts) != 3 or parts[0] != "profiles" or parts[2] != "coz":
+                return self._send(404, b'{"error": "GET /profiles/{request_id}/coz"}')
+            path = _coz_path(coz_dir, unquote(parts[1]))
+            if not path.is_file():
+                return self._send(404, json.dumps({"error": f"없는 request_id: {unquote(parts[1])}"},
+                                                  ensure_ascii=False).encode())
+            self._send(200, path.read_bytes())
+
+        def _send(self, code, data):
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("", port), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    print(f"YR-3 HTTP on :{port}, coz {coz_dir}", flush=True)
 
 
 def main() -> int:
@@ -118,13 +151,16 @@ def main() -> int:
                     help="결과 저장소 JSONL (기본: outputs/profile_store/profiles.jsonl)")
     ap.add_argument("--sample-root", default=os.environ.get("ONEDGEX_SAMPLE_ROOT", str(DEFAULT_SAMPLE_ROOT)),
                     help="xpu_perf 기록 루트, 워크로드마다 <루트>/<workload_id> (기본: outputs/samples)")
-    ap.add_argument("--xpuperf", default=str(DEFAULT_XPUPERF), help="xpuperf 실행 파일")
+    ap.add_argument("--coz-dir", default=os.environ.get("ONEDGEX_COZ_DIR", str(DEFAULT_COZ_DIR)),
+                    help="request_id 마다 <dir>/<request_id>.json (기본: outputs/coz)")
+    ap.add_argument("--http-port", type=int, default=None,
+                    help="위즈온텍 YR-3 HTTP (GET /profiles/{request_id}/coz), 없으면 끔")
     args = ap.parse_args()
 
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=args.workers),
-                         options=[("grpc.max_send_message_length", MAX_MESSAGE_BYTES),
-                                  ("grpc.max_receive_message_length", MAX_MESSAGE_BYTES)])
-    service = ProfileService(ProfileStore(args.store), args.sample_root, args.xpuperf)
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=args.workers))
+    service = ProfileService(ProfileStore(args.store), args.sample_root, args.coz_dir)
+    if args.http_port:
+        serve_yr3(args.http_port, Path(args.coz_dir))
     pb_grpc.add_ProfileServiceServicer_to_server(service, server)
     server.add_insecure_port(f"[::]:{args.port}")
     server.start()

@@ -1,7 +1,7 @@
 # profile_service
 
 KETI ↔ 연세대 프로파일링 gRPC 서버.
-명세: `연세대 모델 정의 및 메트릭_v6.docx` 1-1 / 1-2 (연산량, `Profile`), 2-1 / 2-2 (샘플링, `Sample`).
+명세: `연세대 모델 정의 및 메트릭_v8.docx` 1-1 / 1-2 (연산량, `Profile`), 2-1 / 2-2 (샘플링, `Sample`).
 Kueue 대기열이나 실행 중인 워크로드의 Pod 가 요청하면, 그래프 분석으로
 메모리 · 연산량(`resource_profile`)을 돌려준다.
 
@@ -51,19 +51,20 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_sampl
 - 모델 위치: cv 는 torchvision 이름, llm 은 `model_id` 를 Hugging Face repo id 로 찾는다.
   llm ONNX 가 없으면 `.venv-onnx` (setup.sh) 에서 export 한다 (qwen2.5-0.5b 32 초).
 
-## 샘플링 (2-1 / 2-2, `Sample`)
-
-샘플링은 xpu_perf (`~/Edge/xpu_perf`) 가 한다. 워크로드 파드를 xpuperf 아래에서
-`XPUPERF_OUT=<--sample-root>/<workload_id>` 로 돌려 두면, `Sample` 이 그 기록을
-`xpuperf export` 로 명세의 `raw_sample` 로 바꿔 돌려준다 (`--sample-root` 기본 `outputs/samples`,
-`--xpuperf` 기본 `~/Edge/xpu_perf/bin/xpuperf`).
+## 샘플링 (2-1 / 2-2, `Sample`) = 요청 단위 COZ
 
 - 요청 2-1: `request_id`, `model_id`, `model_type`, `workload` (1-1 과 같은 워크로드 정보).
-- 응답 2-2: `request_id`, `model_id`, `model_type`, `raw_sample`, `plans`.
-  `raw_sample` 은 k×P 격자 시각마다 그때 돌던 CPU 스레드 · GPU 작업 · NPU task 마다 1행
-  (`t_ns`, `source`, `device`, `partition`, `pid`, `tid`, `stream`, `kind`, `name`, `bytes`, `py_stack`).
-- `plans` (민감도 & 성능 향상 예측)는 아직 빈 배열.
-- 기록이 없으면 gRPC `NOT_FOUND`. 응답이 커서 (raw_sample 수만 행) 메시지 한도를 512 MB 로 올렸다.
+- 응답 2-2: `request_id`, `model_id`, `model_type`, `coz`, `plans` (`plans` 는 아직 빈 배열).
+- 위즈온텍 YR-3 (`--http-port`): `GET /profiles/{request_id}/coz` → `{request_id, model_id, model_type, coz}`,
+  2-2 와 같은 파일. 없는 request_id 는 404.
+
+`coz` = 이 요청(request_id, pod 워크로드 하나)의 COZ 파일 ([COZ](https://github.com/plasma-umass/coz)
+형식 텍스트, `coz_request.py`). 워크로드 파드를 xpuperf (`~/Edge/xpu_perf`) 아래에서
+`XPUPERF_OUT=<--sample-root>/<workload_id>` 로 돌린 기록에서, 바쁜 쪽 장치(GPU / NPU) 작업을
+coupled replay (`scripts/k8s/causal.py`) 로 다시 돌려 파티션을 k 배로 주면 요청 처리 시간이 얼마나
+줄어드나를 잰다. `speedup` = 더 주는 자원 (장치 전체 대비: MIG 슬라이스 1개 = 0.25, NPU PE 1개 = 0.125),
+`selected` = request_id. 결과는 `<--coz-dir>/<request_id>.json` (YR-3 응답 본문). 기록이 없으면 `NOT_FOUND`.
+COZ 뷰어 기본 Minimum Points 는 10 이라 점이 적은 곡선(NPU 2점 등)은 이 값을 낮춰야 보인다.
 
 ## partition_predictions (성균관대 통합)
 

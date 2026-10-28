@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Measure real RNGD latency for a torch model, for calibrating static estimates.
 
-Unlike trace.py, which replays a pre-built EDF artifact, this compiles from a
-torch model through the current SDK path and times it on device:
+This compiles a torch model through the current SDK path and times it on device:
 
     torch.export -> furiosa.torch.CompileModule.from_exported -> .to(device) -> run (SDK 2026.4)
 
@@ -26,30 +25,10 @@ import argparse
 import contextlib
 import json
 import statistics
-import sys
 import time
 from pathlib import Path
 from typing import Any, List, Sequence, Tuple
 
-
-def _unshadow_stdlib_profile() -> None:
-    """
-    Keep the sibling profile.py from shadowing the stdlib `profile` module.
-
-    Running this file as a script puts src/furiosa/ at the head of sys.path,
-    where profile.py masks the stdlib module that cProfile -- and therefore
-    torch._dynamo -- imports. Dropping this directory is safe because nothing
-    here imports a sibling module.
-    """
-    here = Path(__file__).resolve().parent
-    sys.path[:] = [
-        entry for entry in sys.path
-        if entry and Path(entry).resolve() != here
-    ]
-    sys.modules.pop("profile", None)
-
-
-_unshadow_stdlib_profile()
 
 DEFAULT_DEVICE = "furiosa:0"
 

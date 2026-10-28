@@ -69,7 +69,7 @@ estimated time purely through host round trips.
 The timing figures are a **static roofline estimate, not a measurement**. They
 ignore layer-to-layer dependency stalls, so they are optimistic in absolute
 terms. Use them to compare models and to find bottleneck ops, not as predicted
-device throughput. For real numbers run `src/furiosa/trace.py` on hardware.
+device throughput. For real numbers run `src/profiler/measure.py --device npu` on hardware.
 
 ## Measuring on real hardware
 
@@ -81,7 +81,7 @@ python src/furiosa/bench.py --model mobilenet_v2 --repeat 50
 python src/furiosa/bench.py --model mobilenet_v2 --profile-dir /tmp/prof --json
 ```
 
-(SDK 2026.3.0 기록 — 지금 환경은 2026.4.0.) Note that `src/furiosa/trace.py` does **not** run against SDK 2026.3.0. It
+(SDK 2026.3.0 기록 — 지금 환경은 2026.4.0.) Note that the old `src/furiosa/trace.py` (removed) did **not** run against SDK 2026.3.0. It
 targets an older API on three counts: `furiosa.native_torch` (module gone),
 `RNGDProfiler` / `RNGDRecordFunction` (renamed to `Profiler` / `RecordFunction`),
 and `EdfModule` / `ir.Edf` (EDF deserialization is no longer exposed in Python).
@@ -195,7 +195,7 @@ Two more things `bench.py` has to do that are easy to trip over:
 what compiled artifacts sustain (matmul 0.70, conv 0.60, elementwise 0.35).
 These are the only estimated values in the spec — everything else is a
 datasheet figure or read back from `furiosa-smi`. Once you have measured
-numbers from `trace.py`, tune these against them.
+numbers from `measure.py`, tune these against them.
 
 `host_fallback_penalty_s` (default 50us) charges each host-executed node a
 fixed round-trip cost, modelling the PCIe hop and sync rather than the host
