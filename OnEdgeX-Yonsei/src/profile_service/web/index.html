@@ -247,7 +247,7 @@ const LIVE = {
     } else if (ch) {
       ch.innerHTML = `<div style="padding:40px 10px;text-align:center;color:#595959;font-size:13px">COZ 결과 없음 — ${S.errors["2-2"] || ""}</div>`;
     }
-    setText(1709, "torch (CUDA · cuBLAS · cuDNN)");
+    setText(1709, { npu: "furiosa.torch (RNGD 4 PE)", cpu: "torch (CPU)" }[S.device] || "torch (CUDA · cuBLAS · cuDNN)");
     setText(1715, `${hhmm(d.st.created_at)} / 조건 일치`);
     emphasize([1682], TAG, "inside");
     emphasize([1697], TAG, "inside");

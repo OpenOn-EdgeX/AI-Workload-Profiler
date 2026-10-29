@@ -26,7 +26,8 @@ NS = "default"
 WORKLOADS = {
     "gpu": {"workload_id": "infer-gpu", "limits": {"nvidia.com/gpu": "1", "nvidia.com/gpumem": "20000",
                                                    "cpu": "4", "memory": "16Gi"}},
-    "npu": {"workload_id": "infer-npu", "limits": {"furiosa.ai/rngd-4pe": "1", "cpu": "4", "memory": "16Gi"}},
+    # NPU: CPU 16 = furiosa 컴파일 (CPU 4 개면 resnet50 컴파일만 27 분)
+    "npu": {"workload_id": "infer-npu", "limits": {"furiosa.ai/rngd-4pe": "1", "cpu": "16", "memory": "32Gi"}},
     "cpu": {"workload_id": "infer-cpu", "limits": {"cpu": "4", "memory": "8Gi"}},
 }
 
@@ -59,6 +60,28 @@ def perf_bundle(dest: Path) -> Path:
     return dest
 
 
+CROSS_DIRS = ["/usr/aarch64-linux-gnu", "/usr/lib/gcc-cross", "/usr/libexec/gcc-cross"]
+
+
+def cross_toolchain(bundle: Path) -> list[str]:
+    """furiosa 컴파일러가 NPU 의 ARM 코어용 코드를 aarch64-linux-gnu-gcc 로 빌드한다 (호스트에만 있음).
+    호스트의 크로스 컴파일러를 같은 경로로 읽기 전용 마운트하고, 그 x86 공유 라이브러리는 bundle/lib 로 복사.
+    마운트할 파일 경로 목록을 돌려준다 (폴더는 CROSS_DIRS)."""
+    bins = sorted(str(p) for p in Path("/usr/bin").glob("aarch64-linux-gnu-*"))
+    tools = bins + [str(p) for d in CROSS_DIRS[1:] for p in Path(d).rglob("*")
+                    if p.is_file() and os.access(p, os.X_OK)]
+    skip = ("linux-vdso", "libc.so", "libm.so", "ld-linux", "libgcc_s")
+    for t in tools:
+        out = subprocess.run(["ldd", os.path.realpath(t)], text=True, capture_output=True).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if "=>" in parts and len(parts) > 2 and parts[2].startswith("/") and not parts[0].startswith(skip):
+                lib = Path(parts[2])
+                if not (bundle / "lib" / lib.name).exists():
+                    (bundle / "lib" / lib.name).write_bytes(lib.read_bytes())
+    return bins
+
+
 def manifest(a, device: str) -> dict:
     w = WORKLOADS[device]
     wid, py = w["workload_id"], f"{a.pyenv}/bin/python"
@@ -69,6 +92,10 @@ def manifest(a, device: str) -> dict:
            f"{py} {script} request {common} --server {a.server} --out {a.results}/{wid}.json")
     mounts_ro = [("pyenv", a.pyenv), ("repo", str(ROOT)), ("xpuperf", a.xpuperf), ("perf", str(a.perf))]
     mounts_rw = [("samples", a.samples), ("results", a.results), ("fcache", a.furiosa_cache)]
+    files_ro = []
+    if device == "npu":   # NPU 컴파일러가 쓰는 aarch64 크로스 컴파일러
+        mounts_ro += [(f"cross{i}", d) for i, d in enumerate(CROSS_DIRS)]
+        files_ro = [(f"xbin{i}", f) for i, f in enumerate(a.cross_bins)]
     return {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": wid, "namespace": NS, "labels": {"app": "onedgex-workload", "device": device},
@@ -95,10 +122,11 @@ def manifest(a, device: str) -> dict:
                 }.items()],
                 "resources": {"limits": w["limits"], "requests": {k: v for k, v in w["limits"].items()
                                                                    if k in ("cpu", "memory")}},
-                "volumeMounts": [{"name": n, "mountPath": p, "readOnly": True} for n, p in mounts_ro]
+                "volumeMounts": [{"name": n, "mountPath": p, "readOnly": True} for n, p in mounts_ro + files_ro]
                               + [{"name": n, "mountPath": p} for n, p in mounts_rw],
             }],
-            "volumes": [{"name": n, "hostPath": {"path": p, "type": "Directory"}} for n, p in mounts_ro + mounts_rw],
+            "volumes": [{"name": n, "hostPath": {"path": p, "type": "Directory"}} for n, p in mounts_ro + mounts_rw]
+                     + [{"name": n, "hostPath": {"path": p, "type": "File"}} for n, p in files_ro],
         },
     }
 
@@ -120,6 +148,7 @@ def main() -> int:
     a = ap.parse_args()
     a.server = a.server or f"{node_ip()}:50051"
     a.perf = perf_bundle(Path(a.perf_bundle))
+    a.cross_bins = cross_toolchain(a.perf)
     a.cupti_dir = next(Path(a.pyenv).glob("lib/python3*/site-packages/nvidia/cuda_cupti/lib")).as_posix()
     for d in (a.samples, a.results):
         os.makedirs(d, exist_ok=True)   # hostPath 를 kubelet 이 만들면 root 소유가 됨
