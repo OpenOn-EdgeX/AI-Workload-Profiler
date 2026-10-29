@@ -46,6 +46,10 @@ def main() -> int:
         row.setdefault("latency_p95", None)
     if sample:
         out.setdefault("plans", [])
+        for record in out.get("coz", []):
+            for key in ("time", "duration", "delta"):
+                if key in record:
+                    record[key] = int(record[key])
     text = json.dumps(out, ensure_ascii=False, indent=2)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:

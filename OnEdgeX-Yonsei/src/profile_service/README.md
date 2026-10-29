@@ -65,15 +65,39 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_sampl
 - 위즈온텍 YR-3 (`--http-port`): `GET /profiles/{request_id}/coz` → `{request_id, model_id, model_type, coz}`,
   2-2 와 같은 파일. 없는 request_id 는 404.
 
-`coz` = 이 요청(request_id, pod 워크로드 하나)의 COZ 파일 ([COZ](https://github.com/plasma-umass/coz)
-형식 텍스트, `coz_request.py`). 워크로드 파드를 xpuperf (`~/Edge/xpu_perf`) 아래에서
-`XPUPERF_OUT=<--sample-root>/<workload_id>` 로 돌린 기록에서, 바쁜 쪽 장치(GPU / NPU) 작업을
-coupled replay (`scripts/k8s/causal.py`) 로 다시 돌려 파티션을 k 배로 주면 요청 처리 시간이 얼마나
-줄어드나를 잰다. `speedup` = 더 주는 자원 (장치 전체 대비: MIG 슬라이스 1개 = 0.25, NPU PE 1개 = 0.125),
-`selected` = request_id. 저장은 `<--coz-dir>/<request_id>.coz` (COZ 원본, 뷰어에 그대로 올림) +
-`<request_id>.meta.json` (model_id, model_type). YR-3 는 둘을 합쳐 3-2 JSON 으로 보낸다. 기록이 없으면 `NOT_FOUND`.
-COZ 뷰어는 delta 합이 5 미만인 점을 버리므로 점마다 같은 experiment 를 5 줄 쓴다 (줄마다 delta=1,
-duration = 요청 처리 시간). Minimum Points 는 뷰어가 점 개수(GPU 4, NPU 2 등)에 맞춰 자동으로 낮춘다.
+`coz` = 이 요청(request_id, pod 워크로드 하나)의 COZ 결과, COZ 레코드 객체 배열 (`coz_request.py`).
+한 줄에 레코드 하나씩 쓰면 그대로 [COZ](https://github.com/plasma-umass/coz) 파일이다
+(뷰어가 `{` 로 시작하는 줄을 JSON 레코드로 읽는다):
+
+```json
+"coz": [
+  {"type": "startup", "time": 1793173615278455847},
+  {"type": "experiment", "selected": "keti-20261023-0004", "speedup": 0.0, "duration": 2193210490},
+  {"type": "progress-point", "name": "request_latency", "delta": 5},
+  {"type": "experiment", "selected": "keti-20261023-0004", "speedup": 0.25, "duration": 2112049530},
+  {"type": "progress-point", "name": "request_latency", "delta": 5}
+]
+```
+
+| 필드 | 레코드 | 형식 / 단위 | 설명 |
+|---|---|---|---|
+| `time` | startup | int / ns | 기록 시작 시각 |
+| `selected` | experiment | string | request_id |
+| `speedup` | experiment | float | 더 주는 자원, 장치 전체 대비 (MIG 슬라이스 1개 = 0.25, NPU PE 1개 = 0.125) |
+| `duration` | experiment | int / ns | 요청 `delta` 건 처리 시간 합 |
+| `name` | progress-point | string | `request_latency` |
+| `delta` | progress-point | int | 처리한 요청 수 (5) |
+
+요청 1건 처리 시간 = `duration / delta`, 뷰어의 y 는 이 값을 `speedup` 0 과 비교한 단축 비율이다.
+값은 워크로드 파드를 xpuperf (`~/Edge/xpu_perf`) 아래에서 `XPUPERF_OUT=<--sample-root>/<workload_id>` 로
+돌린 기록에서, 바쁜 쪽 장치(GPU / NPU) 작업을 coupled replay (`scripts/k8s/causal.py`) 로 다시 돌려
+파티션을 k 배로 주면 요청 처리 시간이 얼마나 줄어드나를 잰 것이다. 기록이 없으면 `NOT_FOUND`.
+COZ 뷰어는 `delta` 가 5 미만인 점을 버리므로 (`MIN_DELTA`) 점마다 replay 결과로 요청 5 건을 쓴다.
+Minimum Points 는 뷰어가 점 개수(GPU 4, NPU 2 등)에 맞춰 자동으로 낮춘다. 파일은 ASCII 만 쓴다.
+
+저장: `<--coz-dir>/<request_id>.coz` (한 줄에 레코드 하나, COZ 뷰어 Load Profile 로 바로 열림) +
+`<request_id>.meta.json` (model_id, model_type; 뷰어는 모르는 줄이 있으면 Invalid Profile 이라 분리).
+YR-3 는 둘을 합쳐 3-2 JSON 으로 보낸다.
 
 ## partition_predictions (성균관대 통합)
 

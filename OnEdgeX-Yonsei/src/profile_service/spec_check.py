@@ -5,6 +5,7 @@
 
 필드 표 = 필드 | 명세 형식 | 실제 값 | 결과. 명세에 없는 필드, 빠진 필드, 형식이 다른 필드는 FAIL.
 형식 이름은 명세 표의 "형식 / 단위" 칸 (string, int, float, int array, object array, boolean).
+coz 는 COZ 레코드 배열: type 이 startup / experiment / progress-point 이고 type 마다 필드가 정해져 있다.
 """
 from __future__ import annotations
 
@@ -48,10 +49,17 @@ SPEC = {
                 }],
             }},
     "2-1": {"request_id": "string", "model_id": "string", "model_type": "string", "workload": WORKLOAD},
-    "2-2": {"request_id": "string", "model_id": "string", "model_type": "string", "coz": "string",
+    "2-2": {"request_id": "string", "model_id": "string", "model_type": "string", "coz": "coz",
             "plans": [PLAN]},
-    "3-2": {"request_id": "string", "model_id": "string", "model_type": "string", "coz": "string"},
+    "3-2": {"request_id": "string", "model_id": "string", "model_type": "string", "coz": "coz"},
 }
+# coz = COZ 레코드 배열, type 마다 필드 (coz_request.py)
+COZ_RECORD = {
+    "startup": {"type": "string", "time": "int"},
+    "experiment": {"type": "string", "selected": "string", "speedup": "float", "duration": "int"},
+    "progress-point": {"type": "string", "name": "string", "delta": "int"},
+}
+
 TITLE = {
     "1-1": "1-1) 연산량 프로파일링 요청 (Keti -> 연세대)",
     "1-2": "1-2) 연산량 프로파일링 응답 (연세대 -> Keti)",
@@ -107,12 +115,23 @@ def check(spec, value, path: str, rows: list) -> None:
         rows.append((path, "object array", f"{len(value)}개", "OK"))
         for i, item in enumerate(value):
             check(spec[0], item, f"{path}[{i}]", rows)
+    elif spec == "coz":
+        if not isinstance(value, list):
+            rows.append((path, "object array (COZ 레코드)", _show(value), "FAIL"))
+            return
+        rows.append((path, "object array (COZ 레코드)", f"{len(value)}개", "OK"))
+        for i, record in enumerate(value):
+            kind = record.get("type") if isinstance(record, dict) else None
+            if kind not in COZ_RECORD:
+                rows.append((f"{path}[{i}].type", " | ".join(COZ_RECORD), _show(kind), "FAIL"))
+            else:
+                check(COZ_RECORD[kind], record, f"{path}[{i}]", rows)
     else:
         rows.append((path, spec, _show(value), "OK" if _type_ok(spec, value) else "FAIL"))
 
 
 def _kind(sub) -> str:
-    return "object" if isinstance(sub, dict) else "object array" if isinstance(sub, list) else sub
+    return "object" if isinstance(sub, dict) else "object array" if isinstance(sub, list) or sub == "coz" else sub
 
 
 def main() -> int:
@@ -127,9 +146,6 @@ def main() -> int:
 
     print(f"--- {TITLE[args.section]}: {path}")
     print(json.dumps(value, ensure_ascii=False, indent=2))
-    if isinstance(value.get("coz"), str):
-        print("--- coz (줄바꿈 / 탭 풀어서)")
-        print(value["coz"].rstrip("\n").replace("\t", "  "))
 
     rows: list = []
     check(SPEC[args.section], value, "", rows)

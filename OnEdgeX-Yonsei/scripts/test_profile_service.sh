@@ -84,31 +84,35 @@ echo; echo "=================== 2-1 → 2-2  gRPC Sample"
 spec 2-1 $EX/resnet50_sample1.json
 if client $EX/resnet50_sample1.json "$OUT/r22.json"; then
   spec 2-2 "$OUT/r22.json"
-  python - "$OUT/r22.json" <<'EOF2' && ok "coz: selected = request_id, experiment / progress-point 짝, 점마다 delta 5 (뷰어 최소), ASCII 만" || bad "coz 내용"
+  python - "$OUT/r22.json" <<'EOF2' && ok "coz: startup 1 개 + 점마다 experiment / progress-point, selected = request_id, delta 5 (뷰어 최소), ASCII 만" || bad "coz 내용"
 import json, sys
 r = json.load(open(sys.argv[1]))
-lines = r["coz"].splitlines()
-assert lines[0].startswith("startup\ttime="), lines[0]
-exps = [dict(kv.split("=", 1) for kv in l.split("\t")[1:]) for l in lines if l.startswith("experiment\t")]
-assert exps and all(e["selected"] == r["request_id"] for e in exps)
-assert len(exps) == sum(l.startswith("progress-point\t") for l in lines)
-assert all(sum(f == e for f in exps) >= 5 for e in exps), "COZ 뷰어는 점마다 delta 합 5 이상 필요"
-assert r["coz"].isascii(), "COZ 파일에 ASCII 아닌 글자"
-exps = [e for i, e in enumerate(exps) if e not in exps[:i]]
-base = int(exps[0]["duration"])
-print("--- coz 해석: 더 주는 자원 -> 요청 처리 시간")
-for e in exps:
-    d = int(e["duration"])
-    print(f"  +{float(e['speedup']):.2f}  {d / 1e6:8.1f} ms  ({(1 - d / base) * 100:4.1f} % 단축)")
+coz = r["coz"]
+assert coz[0]["type"] == "startup" and all(c["type"] != "startup" for c in coz[1:])
+exps, pps = coz[1::2], coz[2::2]
+assert all(e["type"] == "experiment" and e["selected"] == r["request_id"] for e in exps)
+assert all(p["type"] == "progress-point" and p["delta"] >= 5 for p in pps) and len(exps) == len(pps)
+assert json.dumps(coz).isascii()
+base = exps[0]["duration"] / pps[0]["delta"]
+print("--- coz 해석: 더 주는 자원 -> 요청 처리 시간 (= duration / delta)")
+for e, p in zip(exps, pps):
+    d = e["duration"] / p["delta"]
+    print(f"  +{e['speedup']:.2f}  {d / 1e6:8.1f} ms  ({(1 - d / base) * 100:4.1f} % 단축)")
 EOF2
 else
   bad "Sample 호출"
 fi
 RID=$(python -c "import json; print(json.load(open('$EX/resnet50_sample1.json'))['request_id'])")
-if [[ -f $OUT/coz/$RID.coz ]] && python -c "import json, sys; assert json.load(open(sys.argv[1]))['coz'] == open(sys.argv[2]).read()" "$OUT/r22.json" "$OUT/coz/$RID.coz"; then
-  ok "COZ 원본 저장: $OUT/coz/$RID.coz (= 2-2 coz, COZ 뷰어 Load Profile 로 바로 열림)"
+if [[ -f $OUT/coz/$RID.coz ]] && python - "$OUT/r22.json" "$OUT/coz/$RID.coz" <<'EOF2'
+import json, sys
+coz = json.load(open(sys.argv[1]))["coz"]
+lines = open(sys.argv[2]).read().splitlines()
+assert [json.loads(l) for l in lines] == coz and all(l.startswith("{") for l in lines)
+EOF2
+then
+  ok "COZ 파일 저장: $OUT/coz/$RID.coz (한 줄에 레코드 하나 = 2-2 coz, COZ 뷰어 Load Profile 로 바로 열림)"
 else
-  bad "COZ 원본 $OUT/coz/$RID.coz"
+  bad "COZ 파일 $OUT/coz/$RID.coz"
 fi
 
 # 5. 3-1 → 3-2 (위즈온텍 YR-3, HTTP)

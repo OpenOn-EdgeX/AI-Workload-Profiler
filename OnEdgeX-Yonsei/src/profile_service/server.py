@@ -12,7 +12,7 @@ partition_predictions 는 SliceWise(성균관대) A100 MIG 실측 카탈로그�
 Sample: 2-1 요청 -> 2-2 응답 {request_id, model_id, model_type, coz, plans}. coz = 이 요청의 COZ 파일
 (coz_request.py): 워크로드 파드를 XPUPERF_OUT=<--sample-root>/<workload_id> 로 xpuperf 아래에서 돌린
 기록으로 "자원을 더 주면 이 요청이 얼마나 빨라지나" 를 만든다. 기록이 없으면 NOT_FOUND.
-plans (민감도 & 성능 향상 예측)는 아직 빈 배열. 결과는 <--coz-dir>/<request_id>.json 에 남는다.
+plans (민감도 & 성능 향상 예측)는 아직 빈 배열. 결과는 <--coz-dir>/<request_id>.coz (+ .meta.json) 에 남는다.
 
 YR-3 (위즈온텍, --http-port): GET /profiles/{request_id}/coz -> 그 JSON (2-2 와 같은 coz). 없으면 404.
 """
@@ -29,7 +29,7 @@ import grpc
 
 import onedgex_profile_pb2 as pb
 import onedgex_profile_pb2_grpc as pb_grpc
-from coz_request import request_coz
+from coz_request import coz_text, read_coz, request_coz
 from graph_profile import ProfileError, resource_profile
 from partition_predictions import partition_predictions
 from profile_store import ProfileStore
@@ -105,9 +105,9 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
                 "model_type": request.model_type}
         coz_path, meta_path = _coz_paths(self.coz_dir, request.request_id)
         self.coz_dir.mkdir(parents=True, exist_ok=True)
-        coz_path.write_text(coz, encoding="utf-8")
+        coz_path.write_text(coz_text(coz), encoding="utf-8")
         meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        return pb.SampleResponse(**meta, coz=coz)
+        return pb.SampleResponse(**meta, coz=[pb.CozRecord(**r) for r in coz])
 
 
 def _coz_paths(coz_dir: Path, request_id: str) -> tuple[Path, Path]:
@@ -131,8 +131,8 @@ def serve_yr3(port: int, coz_dir: Path) -> None:
                 return self._send(404, json.dumps({"error": f"없는 request_id: {unquote(parts[1])}"},
                                                   ensure_ascii=False).encode())
             body = {**json.loads(meta_path.read_text(encoding="utf-8")),
-                    "coz": coz_path.read_text(encoding="utf-8")}
-            self._send(200, json.dumps(body, ensure_ascii=False).encode())
+                    "coz": read_coz(coz_path.read_text(encoding="utf-8"))}
+            self._send(200, json.dumps(body, ensure_ascii=False, indent=2).encode())
 
         def _send(self, code, data):
             self.send_response(code)
@@ -158,7 +158,7 @@ def main() -> int:
     ap.add_argument("--sample-root", default=os.environ.get("ONEDGEX_SAMPLE_ROOT", str(DEFAULT_SAMPLE_ROOT)),
                     help="xpu_perf 기록 루트, 워크로드마다 <루트>/<workload_id> (기본: outputs/samples)")
     ap.add_argument("--coz-dir", default=os.environ.get("ONEDGEX_COZ_DIR", str(DEFAULT_COZ_DIR)),
-                    help="request_id 마다 <dir>/<request_id>.json (기본: outputs/coz)")
+                    help="request_id 마다 <dir>/<request_id>.coz + .meta.json (기본: outputs/coz)")
     ap.add_argument("--http-port", type=int, default=None,
                     help="위즈온텍 YR-3 HTTP (GET /profiles/{request_id}/coz), 없으면 끔")
     args = ap.parse_args()
