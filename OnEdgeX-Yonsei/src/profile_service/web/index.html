@@ -185,11 +185,23 @@ const LIVE = {
     let x = 59;
     [[865, m[0]], [867, m[1]], [869, m[2]]].forEach(([sid, v]) => { const wv = Math.max((v / tot) * 372, 2); setBox(sid, { left: x, width: wv }); x += wv + 3; });
     setText(866, `모델 ${f1(m[0], 2)}`); setText(868, `실행 데이터 ${f1(m[1], 2)}`); setText(870, `추가 ${f1(m[2], 2)}`);
-    setBox(870, { left: 379, width: 66 });                          // "추가 0.50" (deck 은 "추가 1.0")                          // 두 자리 소수가 줄바꿈되지 않게
-    [[873, 874, "2g"], [876, 877, "3g"], [879, 880, "7g"]].forEach(([bar, lab, p]) => {
-      const r = d.part(p); if (!r) return;
-      const h = r.latency_p95 * 3.3;                               // deck 막대 132 px = 40 ms
-      setBox(bar, { top: 600 - h, height: h }); setBox(lab, { top: 600 - h - 30 }); setText(lab, f1(r.latency_p95));
+    setBox(870, { left: 379, width: 66 });                          // "추가 0.50" (deck 은 "추가 1.0")
+    // 공간 크기별 예상 실행 시간 = 2-2 coz (xpu_perf 기록 + coupled replay): 파티션을 k 배로 줬을 때 요청 처리 시간
+    setText(871, "공간 크기별 예상 실행 시간 (ms)");
+    const slots = [[873, 874, 875], [876, 877, 878], [879, 880, 881]];
+    const step = d.pts.length > 1 ? d.pts[1].x - d.pts[0].x : 0;
+    const npu = Math.abs(step - 0.5) < 1e-6;                       // NPU: PE 4 개 묶음 = 장치의 1/2
+    const want = npu ? [[1, "4 PE · 24 GB"], [2, "8 PE · 48 GB"]]   // RNGD 1 장 = PE 8 개 · 48 GB
+                     : [[1, "1g · 24 GiB"], [2, "2g · 48 GiB"], [4, "4g · 96 GiB"]];  // PRO 6000 MIG 프로파일
+    const shown = want.map(([k, name]) => [d.pts.find((p) => Math.abs(p.x - (k - 1) * step) < 1e-6), name])
+                      .filter(([p]) => p);
+    const mx = Math.max(...shown.map(([p]) => p.ms), 1);
+    slots.forEach(([bar, lab, cat], i) => {
+      const [p, name] = shown[i] || [];
+      if (!p) { [bar, lab].forEach((sid) => el(sid)?.remove()); setText(cat, i ? "" : "—"); return; }
+      const h = (p.ms / mx) * 132;                                  // deck 막대 최대 132 px
+      setBox(bar, { top: 600 - h, height: h }); setBox(lab, { top: 600 - h - 30 }); setText(lab, f1(p.ms));
+      setText(cat, name);
     });
     emphasize([861], TAG, "inside");
   },
