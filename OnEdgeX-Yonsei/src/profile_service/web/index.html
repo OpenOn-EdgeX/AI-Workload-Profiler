@@ -175,6 +175,12 @@ function D() {
 }
 const TAG = "연세대 · 실측 연결";
 
+// 선택된 요청이 웹 실제 실행이면 그 단계들 (시각 · 결과). 화면마다 deck 예시 대신 이 흐름의 값을 쓴다
+const runOf = () => RUNS.find((r) => r.id === WID);
+const stepOf = (r, key) => (r && r.steps.find((x) => x.key === key)) || {};
+const stepEnd = (r, key) => { const st = stepOf(r, key); return st.at && st.status === "done" ? new Date(Date.parse(st.at) + (st.ms || 0)).toISOString() : null; };
+const migGiB = (mig) => +((mig || "").match(/(\d+)gb/) || [])[1] || null;
+
 // YR-1 모델 목록 드롭다운 (deck 칩 모양). 모델을 고르면 그 모델의 워크로드로 바뀐다
 const curModel = () => (WLS.find((w) => w.id === WID) || {}).model_id;
 function modelSelect(box, label) {
@@ -257,6 +263,28 @@ const LIVE = {
     const m = S.measured || {};
     row([816, 817, 819, 820, 821], "연산량 (GFLOPs)", d.flops / 1e9, m.flops == null ? null : m.flops / 1e9, "GFLOPs", 2);
     row([824, 825, 827, 828, 829], "메모리 (MB)", d.needMB, m.memory_mb, "MB", 0);
+    const r = runOf();
+    if (r) {   // 웹 실제 실행: 공통 참조 칩 · 단계별 메모리 · 실행 이력을 이 요청의 흐름으로
+      const plan = stepOf(r, "skku_plan").detail?.plans?.[0], ap = stepOf(r, "approve").detail || {};
+      setText(794, plan ? "1안" : "계획 전"); setText(795, ap.mig ? `승인 ${hms(stepOf(r, "approve").at)}` : "승인 전");
+      setText(796, ap.pod ? `${ap.pod} 할당` : "할당 전"); setText(798, r.result ? "완료" : r.error ? "실패" : "실행 중");
+      // 단계별 메모리 (GiB): 연세대 필요량 · 성균관대 계획 배치 (A100 카탈로그) · KETI 가 만든 MIG · 위즈온텍 실측 (없음)
+      const vals = [d.need, plan?.placements[0]?.partition_size_gib ?? null, migGiB(ap.mig), null];
+      const mx = Math.max(...vals.filter((v) => v != null), 1) * 1.05;
+      [[802, 803], [805, 806], [808, 809], [811, 812]].forEach(([bar, val], i) => {
+        const v = vals[i], w = v == null ? 0 : Math.max((v / mx) * 307, 3);
+        setBox(bar, { width: w }); setBox(val, { left: 216 + w + 4 }); setText(val, v == null ? "—" : i ? `${v}` : f1(v, 2));
+      });
+      if (plan) setText(804, `성균관대 ${plan.placements[0].partition}`);
+      if (ap.mig) setText(807, `KETI ${ap.mig}`);
+      // 실행 이력: 단계가 끝난 시각, 안 끝난 단계는 회색
+      [[832, 833, "profile", "연세대"], [834, 835, "skku_plan", "성균관대"], [836, 837, "approve", "KETI"],
+       [838, 839, "approve", "KETI · HAMi"], [840, 841, "run", "파드 · xpu_perf"]].forEach(([chev, lab, key, who]) => {
+        const t = stepEnd(r, key);
+        setText(lab, t ? `${hms(t)}  ${who}` : `—  ${who}`);
+        if (!t) el(chev)?.querySelector("polygon")?.setAttribute("fill", "#E3E8F0");
+      });
+    }
     emphasize([801, 802, 803], TAG);
     emphasize([820, 821], "연세대 예측", "under");
     emphasize([828, 829], "연세대 예측", "under");
@@ -282,27 +310,31 @@ const LIVE = {
       setText(cat, NAME[r.partition] || r.partition);
     });
     emphasize([861], TAG, "inside");
-    // 성균관대 계획안 카드: 실제 실행(이미지) 요청이면 그 계획 (대체: 규칙 기반 planner, web/pipeline.py)
+    // 성균관대 계획안 카드: 실제 실행 요청이면 SliceWise planner 의 배치 (MIG 인스턴스) 마다 막대
     if (S.plan && S.plan.plans.length) {
-      const pl = S.plan.plans.slice(0, 3), slo = +S.requests["1-1"].workload.slo.latency_p95;
-      const mx = Math.max(slo, ...pl.map((p) => p.expected_latency_p95)) * 1.1, k = 200 / mx;   // 막대 최대 200 px
-      setText(887, `성균관대 · 파티션 계획안 ${pl.length}개 (SliceWise planner)`);
-      setBox(905, { top: 496 - slo * k }); setBox(906, { top: 496 - slo * k - 26 }); setText(906, `목표 ${slo}`);
+      const pl = S.plan.plans[0], inst = S.plan.planner?.instances || pl.placements.map((p) => ({ ...p, mu: null }));
+      const rows = S.plan_request?.partition_predictions || [];
+      const p95 = (x) => (rows.find((r) => r.partition === x.partition && r.batchsize === x.batchsize) || {}).latency_p95;
+      const slo = +S.requests["1-1"].workload.slo.latency_p95, shown = inst.slice(0, 3);
+      const mx = Math.max(slo, ...shown.map((x) => p95(x) || 0)) * 1.1, k = 200 / mx;   // 막대 최대 200 px
+      setText(887, `성균관대 · SliceWise 계획안 (배치 ${inst.length}개)`);
+      setText(888, "배치별 예상 p95 (ms, A100 카탈로그)");
+      setBox(905, { top: 496 - slo * k }); setBox(906, { top: 496 - slo * k - 26 }); setText(906, `목표 ${slo} ms`);
       const tpl = (sid) => [el(sid)?.getAttribute("style"), el(sid)?.innerHTML];   // 칩 모양 (배경 · 글자색) 원본
-      const chipStyle = { ok: tpl(894), pick: tpl(899), fail: tpl(904) };
+      const chipStyle = { pick: tpl(899), ok: tpl(894) };
       [[890, 891, 892, 893, 894], [895, 896, 897, 898, 899], [900, 901, 902, 903, 904]].forEach(([bar, val, name, part, chip], i) => {
-        const p = pl[i];
-        if (!p) { [bar, val, name, part, chip].forEach((sid) => el(sid)?.remove()); return; }
-        const h = p.expected_latency_p95 * k, kind = i === 0 ? "pick" : p.slo ? "ok" : "fail";
-        setBox(bar, { top: 496 - h, height: h }); setBox(val, { top: 496 - h - 30 }); setText(val, f1(p.expected_latency_p95));
-        el(val)?.querySelectorAll("span").forEach((x) => (x.style.color = kind === "fail" ? "#C00000" : "#262626"));
-        el(bar).style.background = { pick: "#0057BF", ok: "#8EB4E3", fail: "#C00000" }[kind];
-        setText(name, `${i + 1}안`); setText(part, p.placements.map((x) => x.partition).join(" + "));
+        const x = shown[i];
+        if (!x) { [bar, val, name, part, chip].forEach((sid) => el(sid)?.remove()); return; }
+        const v = p95(x) || 0, h = v * k, kind = i === 0 ? "pick" : "ok";      // 첫 배치 = KETI 가 실제로 만든 것
+        setBox(bar, { top: 496 - h, height: h }); setBox(val, { top: 496 - h - 30 }); setText(val, f1(v));
+        el(val)?.querySelectorAll("span").forEach((y) => (y.style.color = "#262626"));
+        el(bar).style.background = kind === "pick" ? "#0057BF" : "#8EB4E3";
+        setText(name, `${x.partition}[${x.slot}]`); setText(part, `b${x.batchsize}${x.mu != null ? ` · ${f1(x.mu, 0)} req/s` : ""}`);
         const c = el(chip), keep = { left: c.style.left, top: c.style.top };
         c.setAttribute("style", chipStyle[kind][0]); c.innerHTML = chipStyle[kind][1]; Object.assign(c.style, keep);
-        setText(chip, { pick: "KETI 승인", ok: "SLO 충족", fail: "SLO 초과" }[kind]);
+        setText(chip, kind === "pick" ? "KETI 승인" : "계획 배치");
       });
-      setText(907, `입력 : ${S.plan.workload_id} 프로파일 v${S.plan.profile_version} · 계획 ${hhmm(S.plan.planned_at)}`);
+      setText(907, `목표 ${S.plan.planner?.target_rps ?? "?"} req/s → 계획 ${f1(pl.expected_throughput_per_sec, 1)} req/s · MILP ${S.plan.planner?.milp ?? "?"}`);
     }
   },
   22: (d) => {
@@ -370,6 +402,19 @@ const LIVE = {
     const c = S.pod ? { at: S.ran_at, ok: !S.errors["1-2"] } : ST?.calls?.["1-2"];
     setText(2565, `추론1 v${d.st.profile_version ?? "?"}`);
     setText(2566, hms(c?.at)); setText(2567, c ? (c.ok ? "정상 수신" : "수신 실패") : "—");
+    const r = runOf();
+    if (r) {   // 웹 실제 실행: 연계 행마다 이 요청의 실제 사건 시각 (흐름에 없는 예시 행은 숨김)
+      const ap = stepOf(r, "approve").detail || {}, ok = (t) => (t ? "정상 수신" : "대기");
+      const row = (ref, refText, time, state) => { setText(ref, refText); setText(ref + 1, time ? hms(time) : "—"); setText(ref + 2, state); };
+      row(2565, `${r.id} 1-2`, stepEnd(r, "profile"), ok(stepEnd(r, "profile")));
+      row(2573, "1안 (SliceWise)", stepEnd(r, "skku_plan"), ok(stepEnd(r, "skku_plan")));
+      setText(2580, "워크로드 요청 (FIFO)"); row(2581, r.id, stepOf(r, "queue").at, "정상 수신");
+      row(2589, ap.mig ? `MIG ${ap.mig}` : "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      setText(2596, "HAMi MIG 분할"); row(2597, ap.mig ? `slice ${ap.slice_start}` : "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      setText(2603, "파드"); setText(2604, `xpu_perf / ${r.id}`);
+      row(2605, "추론 + 기록", stepEnd(r, "run"), ok(stepEnd(r, "run")));
+      for (let sid = 2610; sid <= 2625; sid++) el(sid)?.remove();
+    }
     emphasize([2562], TAG, "none");
   },
   28: () => {

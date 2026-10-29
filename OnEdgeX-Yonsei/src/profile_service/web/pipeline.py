@@ -98,10 +98,12 @@ def slicewise_plan(plan_request: dict, out: Path) -> dict:
     log = sh("plan_scenario.py", str(out / "scenario.yaml"), "--out", str(out / "plan.json"))
     status = json.loads((out / "plan.json").read_text())["status"]
     lat = {(r["partition"], r["batchsize"]): r["latency_p95"] for r in plan_request["partition_predictions"]}
-    placements, mu = [], 0.0
+    placements, mu, instances = [], 0.0, []
     for gpu in status["targetState"]["gpus"]:
         for inst in gpu["instances"]:
             if inst.get("workload"):
+                instances.append({"partition": inst["profile"], "slot": inst["start"], "batchsize": inst["batch"],
+                                  "mu": float(inst.get("mu", 0.0))})
                 placements.append({"node": NODE, "device": f"GPU{gpu['gpuId']}", "partition": inst["profile"],
                                    "partition_size_gib": A100_GIB.get(inst["profile"]), "slot": inst["start"],
                                    "batchsize": inst["batch"]})
@@ -116,6 +118,7 @@ def slicewise_plan(plan_request: dict, out: Path) -> dict:
             "profile_version": plan_request["profile_version"], "planned_at": _now(),
             "status": "ok" if plans else "no_feasible_plan", "plans": plans,
             "planner": {"phase": status.get("phase"), "milp": (status.get("milp") or {}).get("status"),
+                        "target_rps": target, "instances": instances,   # 배치마다 처리량 mu (명세 placements 밖)
                         "log": log.strip().splitlines()}}
 
 
