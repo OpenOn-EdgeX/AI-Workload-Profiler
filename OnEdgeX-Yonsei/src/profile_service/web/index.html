@@ -309,6 +309,14 @@ const LIVE = {
       setBox(bar, { top: 600 - h, height: h }); setBox(lab, { top: 600 - h - 30 }); setText(lab, f1(r.time_ms, 2));
       setText(cat, NAME[r.partition] || r.partition);
     });
+    // 이 요청이 실제로 받은 파티션 막대만 진하게 + 그 파티션에서 잰 추론 1 회 시간 (예측은 장치 시간, 실측은 파드 전체)
+    const got = (S.partition || "").replace(/^MIG /, "").replace(/^npu0pe0-3$|^npu0pe4-7$/, "4pe");
+    const hit = pt.findIndex((r) => r.partition === got);
+    if (hit >= 0) {
+      [873, 876, 879].forEach((bar, i) => el(bar) && (el(bar).style.background = i === hit ? "#0057BF" : "#8EB4E3"));
+      const w = WLS.find((x) => x.id === WID);
+      setText(871, `공간 크기별 예상 실행 시간 (ms) · 할당 ${NAME[got] || got}${w?.run ? ` 실측 ${f1(w.run.ms_per_iter, 2)}` : ""}`);
+    }
     emphasize([861], TAG, "inside");
     // 성균관대 계획안 카드: 실제 실행 요청이면 SliceWise planner 의 배치 (MIG 인스턴스) 마다 막대
     if (S.plan && S.plan.plans.length) {
