@@ -310,30 +310,26 @@ const LIVE = {
     emphasize([1052], TAG);
   },
   36: (d) => {
-    // 저장소(YR-2)의 워크로드별 최신 프로파일 = 추론 행 4 개 자리 (웹 예시 · GPU MIG · NPU 파티션 · CPU 파드)
-    const latest = new Map(); PROFILES.forEach((e) => latest.set(e.workload_id, e));
-    const order = ["infer1", "infer-gpu", "infer-npu", "infer-cpu"];
-    const rows = [...latest.values()].sort((x, y) => (order.indexOf(x.workload_id) + 1 || 99) - (order.indexOf(y.workload_id) + 1 || 99));
-    const kinds = rows.map((e) => e.conditions.kind);
-    setText(1574, `${new Set(rows.map((e) => e.conditions.model_id)).size}종`);
-    setText(1575, `${kinds.filter((k) => k === "TRAIN").length} TRAIN · ${kinds.filter((k) => k === "INFER").length} INFER`);
-    setText(1579, `${rows.length}건`);
-    const where = (wid) => {                                      // 워크로드가 실제로 돈 장치 · 파티션
-      const w = WLS.find((x) => x.id === wid) || {};
-      if (w.source === "web") return "GPU (L40S)";
-      return { gpu: w.partition || "GPU", npu: `RNGD ${w.partition || ""}`, cpu: "CPU 4코어" }[w.device] || "—";
-    };
-    // deck 의 추론1 ~ 추론4 행 (배경, ID, 모델, 종류, 정밀도 / Batch, 디바이스, 생성 시각)
-    const slots = [[1617, 1618], [1625, 1626], [1633, 1634], [1641, 1642]];
-    slots.forEach(([bg, id0], i) => {
-      const e = rows[i]; if (!e) return;
-      const c = e.conditions, ids = [0, 1, 2, 3, 4, 5].map((k) => id0 + k);
-      setText(ids[0], `${e.workload_id} v${e.profile_version}`); setText(ids[1], c.model_id);
-      setText(ids[2], c.kind); setText(ids[3], `${c.precision.toUpperCase()} / ${c.input_shape[0]}`);
-      setText(ids[4], where(e.workload_id)); setText(ids[5], hhmm(e.created_at));
-      ids.forEach((sid) => { const x = el(sid); if (x) { x.classList.add("nav"); x.onclick = () => pick(e.workload_id, 37); } });
+    // 프로파일 카탈로그 = 이 웹에서 보낸 실제 실행 요청의 1-2 결과만 (최신 순, 7 행 자리). deck 예시 행은 숨김
+    const stepOf = (r, key) => r.steps.find((x) => x.key === key) || {};
+    const runs = RUNS.filter((r) => stepOf(r, "profile").status === "done").reverse().slice(0, 7);
+    const ver = (wid) => (PROFILES.filter((e) => e.workload_id === wid).pop() || {}).profile_version ?? 1;
+    const SLOTS = [1594, 1602, 1610, 1618, 1626, 1634, 1642];        // 행 첫 칸 id (배경 = -1, 칸 = +0..+5)
+    SLOTS.forEach((id0, i) => {
+      const r = runs[i], ids = [-1, 0, 1, 2, 3, 4, 5].map((k) => id0 + k);
+      if (!r) { [...ids, id0 + 6].forEach((sid) => el(sid)?.remove()); return; }   // +6 = 행 아래 구분선
+      const w = stepOf(r, "profile").detail?.workload || {};
+      const mig = stepOf(r, "approve").detail?.mig;
+      setText(id0, `${r.id} v${ver(r.id)}`); setText(id0 + 1, r.model); setText(id0 + 2, w.kind || "INFER");
+      setText(id0 + 3, `${(w.precision || "fp32").toUpperCase()} / ${w.input_shape?.[0] ?? 1}`);
+      setText(id0 + 4, mig ? `MIG ${mig}` : "—"); setText(id0 + 5, hhmm(stepOf(r, "profile").at));
+      if (r.result) ids.forEach((sid) => { const x = el(sid); if (x) { x.classList.add("nav"); x.onclick = () => pick(r.id, 37); } });
     });
-    emphasize(slots.slice(0, rows.length).map(([bg]) => bg), TAG, "none");   // 채운 행 전체를 한 테두리로
+    if (runs.length) emphasize(SLOTS.slice(0, runs.length).map((id0) => id0 - 1), TAG, "none");
+    setText(1574, `${new Set(runs.map((r) => r.model)).size}종`);
+    setText(1575, `0 TRAIN · ${runs.length} INFER`);
+    setText(1579, `${runs.length}건`);
+    setText(1584, "0건"); setText(1585, "성균관대 추가 분석 요청 없음");
     emphasize([1571, 1576], TAG);
   },
   37: (d) => {
