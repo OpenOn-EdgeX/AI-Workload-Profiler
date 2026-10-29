@@ -88,13 +88,25 @@ class Scenario:
             self.result = out
             return out
 
+    _cache: dict = {}
+
+    def _analysis(self, what: str, profile_request: dict, device: str = ""):
+        """그래프 분석 결과는 입력 조건이 같으면 같으므로 한 번만 계산 (워크로드를 고를 때 바로 바뀌게)."""
+        w = profile_request["workload"]
+        key = (what, profile_request["model_id"], profile_request["model_type"], w["kind"],
+               tuple(w["input_shape"]), w["precision"], device)
+        if key not in self._cache:
+            args = dict(model_id=profile_request["model_id"], model_type=profile_request["model_type"],
+                        input_shape=w["input_shape"], precision=w["precision"])
+            self._cache[key] = (graph_profile.memory_parts(kind=w["kind"], **args)["memory_mib"] if what == "memory"
+                                else graph_profile.partition_times(device=device, **args))
+        return self._cache[key]
+
     def _fill(self, out: dict, profile_request: dict) -> None:
         """메모리 구성 (graph_profile.memory_parts) + 저장된 프로파일 (YR-2 저장소)."""
         w = profile_request["workload"]
         try:
-            out["memory_mib"] = graph_profile.memory_parts(
-                model_id=profile_request["model_id"], model_type=profile_request["model_type"],
-                kind=w["kind"], input_shape=w["input_shape"], precision=w["precision"])["memory_mib"]
+            out["memory_mib"] = self._analysis("memory", profile_request)
         except Exception as exc:
             out["errors"]["memory"] = _reason(exc)
         out["stored"] = self.store.latest(w["workload_id"])
@@ -102,9 +114,7 @@ class Scenario:
         # 파티션별 예상 실행 시간 (그래프 분석 x 자원 스펙 매핑): NPU 파드 = RNGD PE, 그 외 = PRO 6000 MIG
         device = "RNGD" if out.get("device") == "npu" else "PRO6000"
         try:
-            out["partition_times"] = graph_profile.partition_times(
-                model_id=profile_request["model_id"], model_type=profile_request["model_type"],
-                input_shape=w["input_shape"], precision=w["precision"], device=device)
+            out["partition_times"] = self._analysis("times", profile_request, device)
         except Exception as exc:
             out["errors"]["partition_times"] = _reason(exc)
 
@@ -120,6 +130,26 @@ class Scenario:
                           "image": d.get("image"), "top5": d.get("top5"), "plan": d.get("plan"),
                           "errors": d.get("errors") or {}})
         return items
+
+    def run_partial(self, run) -> dict:
+        """실행 중인 실제 실행 요청: 지금까지 끝난 단계의 값만 (안 끝난 단계는 없음 -> 화면엔 "—")."""
+        st = {x["key"]: x for x in run.steps}
+        done = lambda k: st[k]["status"] == "done"  # noqa: E731
+        req11 = run.req11
+        out = {"requests": {"1-1": req11, "2-1": {k: v for k, v in req11.items() if k != "request_type"}} if req11 else {},
+               "responses": {}, "errors": {}, "ran_at": None, "device": "gpu", "in_progress": True,
+               "pod": run.id if done("approve") else None,
+               "partition": f"MIG {st['approve']['detail']['mig']}" if done("approve") else None,
+               "plan": st["skku_plan"]["detail"] if done("skku_plan") else None,
+               "plan_request": st["skku_req"]["detail"] if done("skku_req") else None}
+        if done("profile"):
+            out["responses"]["1-2"] = st["profile"]["detail"]
+            self._fill(out, req11)
+        else:
+            out["stored"] = None
+        if run.error:
+            out["errors"]["run"] = run.error
+        return out
 
     def pod(self, workload_id: str) -> dict:
         """파드가 보낸 1-1 · 2-1 과 받은 1-2 · 2-2 (+ 지금 YR-3 로 받는 3-2) 를 run() 과 같은 꼴로."""
@@ -210,11 +240,22 @@ def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"
                 except Exception as exc:
                     return self._json({"items": [], "error": _reason(exc)})
             if path == "/api/workloads":
-                return self._json(scenario.workloads())
+                items = scenario.workloads()
+                have = {w["id"] for w in items}
+                for run in runner.runs.values():    # 실행 중인 실제 실행 요청도 고를 수 있게
+                    if run.id not in have:
+                        ap = next(x for x in run.steps if x["key"] == "approve")
+                        items.append({"id": run.id, "source": "run", "device": "gpu", "model_id": run.model,
+                                      "partition": f"MIG {ap['detail']['mig']}" if ap["status"] == "done" else None,
+                                      "in_progress": not run.error, "errors": {"run": run.error} if run.error else {}})
+                return self._json(items)
             if path.startswith("/api/workload/"):
                 wid = path[len("/api/workload/"):]
                 if wid == "infer1":
                     return self._json(scenario.result or scenario.run())
+                run = runner.runs.get(wid)
+                if run and not run.result:          # 실행 중 (또는 실패): 끝난 단계까지만
+                    return self._json(scenario.run_partial(run))
                 try:
                     return self._json(scenario.pod(wid))
                 except FileNotFoundError:

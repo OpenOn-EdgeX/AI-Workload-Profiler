@@ -129,10 +129,11 @@ class Run:
         self.result: dict = {}
         self.error = None
         self.started, self.enqueued = False, time.time()
+        self.req11: dict | None = None
 
     def view(self) -> dict:
         return {"id": self.id, "model": self.model, "image": f"/uploads/{self.image.name}", "steps": self.steps,
-                "result": self.result, "error": self.error}
+                "result": self.result or None, "error": self.error}   # 끝나기 전엔 null (빈 {} 는 화면이 "끝남" 으로 읽음)
 
     def _step(self, key: str, fn):
         s = next(x for x in self.steps if x["key"] == key)
@@ -159,6 +160,7 @@ class Run:
                     "slo": {"latency_p95": "100", "throughput_per_sec": "100"}}
         req11 = {"request_id": f"keti-{stamp}-{wid}-p", "request_type": "profile", "model_id": self.model,
                  "model_type": "cv", "workload": workload}
+        self.req11 = req11                     # 실행 중 화면 (app.Scenario.run_partial) 이 씀
         rid_s = f"keti-{stamp}-{wid}-s"
 
         q = next(x for x in self.steps if x["key"] == "queue")          # Runner 가 대기열에 넣을 때 시작

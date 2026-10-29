@@ -87,7 +87,7 @@ let WID = new URLSearchParams(location.search).get("w") || "infer-gpu";
 
 const $ = (s) => document.querySelector(s);
 const el = (sid) => document.querySelector(`#sl [data-sid="${sid}"]`);
-const f1 = (v, d = 1) => (v == null ? "—" : Number(v).toFixed(d));
+const f1 = (v, d = 1) => (v == null || Number.isNaN(+v) ? "—" : Number(v).toFixed(d));
 const hhmm = (iso) => (iso ? iso.slice(11, 16) : "—");
 const hms = (iso) => (iso ? iso.slice(11, 19) : "—");
 
@@ -168,7 +168,7 @@ function D() {
   pts.forEach((p) => (p.cut = (1 - p.ms / pts[0].ms) * 100));
   const gib = (mib) => mib / 1024;
   return { pp, part: (p) => pp.find((x) => x.partition === p), pts, coz, mem: S.memory_mib || {}, gib,
-           need: gib(r["1-2"]?.profile?.resource_profile?.required_memory_mb || 0),
+           need: r["1-2"] ? gib(r["1-2"].profile.resource_profile.required_memory_mb) : null,   // 1-2 전이면 없음
            needMB: r["1-2"]?.profile?.resource_profile?.required_memory_mb || 0,
            flops: r["1-2"]?.profile?.resource_profile?.flops_per_request || 0,
            st: S.stored || {}, w: S.requests["1-1"].workload, rid: S.requests["2-1"].request_id };
@@ -197,7 +197,8 @@ function modelSelect(box, label) {
   $("#sl").appendChild(sel);
   return sel;
 }
-const memGiB = (d) => [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0), d.mem.runtime_base].map(d.gib);
+const memGiB = (d) => S.memory_mib ? [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0), d.mem.runtime_base].map(d.gib)
+                                     : [null, null, null];   // 1-2 전 (실행 중)
 
 // 쪽마다 연세대 칸: 값 바꾸기 + 강조 (도형 id = deck 도형 id)
 const LIVE = {
@@ -226,7 +227,7 @@ const LIVE = {
       const ms = stepOf(r, "run").detail?.ms_per_iter;
       setText(name + 6, r.error ? "실패" : ms ? `${f1(ms, 2)} ms` : "진행 중");
       el(name + 6)?.querySelectorAll("span").forEach((x) => (x.style.color = r.error ? "#C00000" : "#151F6A"));
-      if (r.result) ids.forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => pick(r.id); } });
+      ids.forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => pick(r.id); } });   // 실행 중도 고를 수 있음
       emphasize(ids, "", "none");                                      // 선택된 행 = 실선, 다른 행 = 점선
       if (r.id !== WID) $("#sl").lastElementChild.style.borderStyle = "dashed";
     });
@@ -243,6 +244,7 @@ const LIVE = {
     const chip = el(792);                                            // "추론1 모델 v1" 칩 = YR-1 모델 선택
     if (chip) { modelSelect({ left: num(chip, "left"), top: num(chip, "top"), width: num(chip, "width"), height: num(chip, "height") }, ""); chip.remove(); }
     setText(793, `프로파일 v${d.st.profile_version ?? "?"}`);
+    if (S.in_progress && !S.partition) setText(797, "—");          // 실행 중, 아직 할당 전
     if (S.pod) {   // deck 의 "공간 1" 자리 = KETI(k8s) 가 실제로 준 자원
       setText(797, S.partition || `${S.device.toUpperCase()} 4코어`); setBox(797, { width: 104 });
       emphasize([797], "k8s 할당 (실제)", "under");
@@ -261,8 +263,8 @@ const LIVE = {
       setText(lab, `예측 ${f1(pred, digits)}`); setBox(lab, { left: 620 + px(pred) - 57 });
     };
     const m = S.measured || {};
-    row([816, 817, 819, 820, 821], "연산량 (GFLOPs)", d.flops / 1e9, m.flops == null ? null : m.flops / 1e9, "GFLOPs", 2);
-    row([824, 825, 827, 828, 829], "메모리 (MB)", d.needMB, m.memory_mb, "MB", 0);
+    if (d.flops) row([816, 817, 819, 820, 821], "연산량 (GFLOPs)", d.flops / 1e9, m.flops == null ? null : m.flops / 1e9, "GFLOPs", 2);
+    if (d.needMB) row([824, 825, 827, 828, 829], "메모리 (MB)", d.needMB, m.memory_mb, "MB", 0);
     const r = runOf();
     if (r) {   // 웹 실제 실행: 공통 참조 칩 · 단계별 메모리 · 실행 이력을 이 요청의 흐름으로
       const plan = stepOf(r, "skku_plan").detail?.plans?.[0], ap = stepOf(r, "approve").detail || {};
@@ -393,7 +395,8 @@ const LIVE = {
       c.xtitle = "Resource"; c.ytitle = "Virtual speedup (%)";
       ch.dataset.chart = JSON.stringify(c); drawChart(ch);
     } else if (ch) {
-      ch.innerHTML = `<div style="padding:40px 10px;text-align:center;color:#595959;font-size:13px">COZ 결과 없음 — ${S.errors["2-2"] || ""}</div>`;
+      ch.innerHTML = `<div style="padding:40px 10px;text-align:center;color:#595959;font-size:13px">${S.in_progress
+        ? "COZ 대기 — 요청 실행 중 (2-2 가 오면 그려짐)" : `COZ 결과 없음 — ${S.errors["2-2"] || ""}`}</div>`;
     }
     setText(1709, { npu: "furiosa.torch (RNGD 4 PE)", cpu: "torch (CPU)" }[S.device] || "torch (CUDA · cuBLAS · cuDNN)");
     setText(1715, `${hhmm(d.st.created_at)} / 조건 일치`);
@@ -576,7 +579,7 @@ async function startRun() {
   const r = await fetch(`/api/image?model=${$("#imgmodel").value}&name=${encodeURIComponent(f ? f.name : "sample.jpg")}`,
                         { method: "POST", body: f || "" });
   if (!r.ok) return alert(await r.text());
-  RUN = await r.json(); renderLive(); poll();
+  RUN = await r.json(); FOLLOW = RUN.id; renderLive(); poll();
 }
 function poll() {
   clearTimeout(POLL);
@@ -584,15 +587,25 @@ function poll() {
     RUN = await (await fetch(`/api/image/${RUN.id}`)).json(); renderLive();
     RUNS = await (await fetch("/api/images")).json();
     if (page === 18 && !RUN.result) render();                        // 현황: 단계 칸이 진행에 맞춰 채워짐
-    if (RUN.result) { WID = RUN.result.workload_id; history.replaceState(null, "", `?w=${WID}${location.hash || "#19"}`); load(false); }
+    if (RUN.result && FOLLOW === RUN.id) { WID = RUN.id; history.replaceState(null, "", `?w=${WID}${location.hash || "#19"}`); load(false); }
     else if (!RUN.error) poll();
   }, 1000);
 }
+let FOLLOW = null;   // 방금 보낸 요청: 사용자가 다른 걸 고르기 전까지 끝나면 그 요청으로 따라감
 function pick(w, toPage) {
-  WID = w; history.replaceState(null, "", `?w=${w}${toPage ? "#" + toPage : location.hash}`); load(false);
+  FOLLOW = null;
+  WID = w; history.replaceState(null, "", `?w=${w}${toPage ? "#" + toPage : location.hash}`);
+  if (!toPage) render();                                             // 선택 표시는 바로, 값은 load 가 이어서
+  load(false);
+}
+// 실행 중인 요청을 보고 있으면 1 초마다 다시 받아 끝난 단계가 화면에 생기게
+let LIVEPOLL = null;
+function followRunning() {
+  clearTimeout(LIVEPOLL);
+  if (S?.in_progress) LIVEPOLL = setTimeout(() => load(false), 1000);
 }
 async function load(run) {
-  S = null; bar();
+  bar();
   WLS = await (await fetch("/api/workloads")).json();
   MODELS = (await (await fetch("/api/yr1")).json()).items || [];   // 위즈온텍 YR-1 모델 목록
   RUNS = await (await fetch("/api/images")).json();
@@ -602,6 +615,7 @@ async function load(run) {
   PROFILES = await (await fetch("/api/profiles")).json();
   ST = await (await fetch("/api/status")).json();
   render();
+  followRunning();
 }
 addEventListener("hashchange", render);
 fetch("/api/images").then((r) => r.json()).then((rs) => { if (rs.length) { RUN = rs[rs.length - 1]; renderLive(); if (!RUN.result && !RUN.error) poll(); } });
