@@ -117,7 +117,8 @@ class Scenario:
             items.append({"id": d["workload_id"], "source": "pod", "device": d["device"],
                           "partition": d.get("partition"), "pod": d.get("pod"), "sent_at": d.get("sent_at"),
                           "run": d.get("run"), "model_id": d["requests"]["1-1"]["model_id"],
-                          "image": d.get("image"), "top5": d.get("top5")})
+                          "image": d.get("image"), "top5": d.get("top5"), "plan": d.get("plan"),
+                          "errors": d.get("errors") or {}})
         return items
 
     def pod(self, workload_id: str) -> dict:

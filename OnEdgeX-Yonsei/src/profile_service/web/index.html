@@ -196,22 +196,41 @@ const memGiB = (d) => [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0
 // 쪽마다 연세대 칸: 값 바꾸기 + 강조 (도형 id = deck 도형 id)
 const LIVE = {
   18: () => {
-    // 워크로드별 단계 연결: deck 의 추론1 · 추론2 행 = k8s 에서 돈 파드 (GPU MIG / NPU 파티션). 행을 고르면 모든 화면이 그 워크로드로
-    modelSelect({ left: 470, top: 270, width: 180, height: 26 }, "모델 : ");   // 워크로드별 단계 연결 제목 줄 오른쪽
-    const rows = [["infer-gpu", 715, 721], ["infer-npu", 722, 728]];
-    rows.forEach(([wid, name, val]) => {
-      const w = WLS.find((x) => x.id === wid);
-      if (!w || w.model_id !== curModel()) return;
-      setText(name, wid);
-      setText(val, w.run ? `${f1(w.run.ms_per_iter, 2)} ms` : "—");
-      const ids = [name, name + 1, name + 2, name + 3, name + 4, name + 5, val];
-      ids.forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => pick(wid); } });
-      emphasize(ids, "", "none");                                  // 선택된 행 = 실선, 다른 행 = 점선
-      if (wid !== WID) $("#sl").lastElementChild.style.borderStyle = "dashed";
-      // 분할(KETRIS) 칸 = 실제로 받은 파티션
+    // 워크로드별 단계 연결 = 실제로 보낸 요청 (웹 실제 실행 img-* · k8s 파드 · 웹 예시), 최신 순 최대 7 행. deck 예시 행은 숨김
+    modelSelect({ left: 470, top: 270, width: 180, height: 26 }, "모델 : ");
+    const time = (w) => w.sent_at || "";
+    const real = WLS.filter((w) => w.model_id === curModel()).sort((x, y) => time(y).localeCompare(time(x))).slice(0, 7);
+    const ROWS = [694, 701, 708, 715, 722, 729, 736];                 // 행 이름 id, +1..+5 = 단계 칸, +6 = 현재 값
+    const COLS = [695, 696, 697, 698, 699].map((sid) => el(sid)?.querySelector("polygon")?.getAttribute("fill"));
+    const GREY = "#E3E8F0";
+    ROWS.forEach((name, i) => {
+      const w = real[i], ids = [0, 1, 2, 3, 4, 5, 6].map((k) => name + k);
+      if (!w) { ids.forEach((sid) => el(sid)?.remove()); return; }
+      el(name + 5)?.querySelector(".t")?.remove();                     // deck 의 "지연" 글자
+      // 단계: 프로파일(연세대 1-2) · 계획(성균관대 계획안) · 승인(KETI) · 분할(파티션) · 실측(xpu_perf 기록)
+      const done = [true, !!w.plan, w.source !== "web", !!w.partition || w.source !== "web", true];
+      done.forEach((ok, k) => el(name + 1 + k)?.querySelector("polygon")?.setAttribute("fill", ok ? COLS[k] : GREY));
       el(name + 4)?.insertAdjacentHTML("beforeend", `<div style="position:absolute;inset:0;display:flex;align-items:center;
-        justify-content:center;color:#fff;font-size:11px;white-space:nowrap">${w.partition || w.device}</div>`);
+        justify-content:center;color:#fff;font-size:11px;white-space:nowrap">${w.partition || (w.source === "web" ? "L40S" : w.device)}</div>`);
+      setText(name, w.id); el(name).style.whiteSpace = "nowrap";      // 이름은 한 줄 (넘치면 fitText 가 줄임)
+      const failed = w.errors && Object.keys(w.errors).length;
+      setText(name + 6, w.run ? `${f1(w.run.ms_per_iter, 2)} ms` : failed ? "COZ 없음" : "—");
+      el(name + 6)?.querySelectorAll("span").forEach((x) => (x.style.color = failed ? "#C00000" : "#151F6A"));
+      ids.forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => pick(w.id); } });
+      emphasize(ids, "", "none");                                      // 선택된 행 = 실선, 다른 행 = 점선
+      if (w.id !== WID) $("#sl").lastElementChild.style.borderStyle = "dashed";
     });
+    // 위 숫자 칸도 실제 요청 기준
+    const by = (d) => real.filter((w) => w.device === d).length;
+    setText(670, "실행한 워크로드"); setText(671, `${real.length}`);
+    setText(672, `GPU ${by("gpu") + real.filter((w) => w.source === "web").length} · NPU ${by("npu")} · CPU ${by("cpu")}`);
+    [672, 676, 680].forEach((sid) => el(sid) && (el(sid).style.whiteSpace = "nowrap"));
+    const planned = real.find((w) => w.plan);
+    setText(675, planned ? "승인" : "—");
+    setText(676, planned ? `1안 MIG ${planned.plan.plans[0].placements[0].partition}` : "성균관대 계획안 없음");
+    const bad = real.filter((w) => w.errors && Object.keys(w.errors).length);
+    setText(679, `${bad.length}건`);
+    setText(680, bad.length ? `${bad[0].id} ${Object.values(bad[0].errors)[0].split(":")[0]}` : "없음");
   },
   19: (d) => {
     const chip = el(792);                                            // "추론1 모델 v1" 칩 = YR-1 모델 선택
