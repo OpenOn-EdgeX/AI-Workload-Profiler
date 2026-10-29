@@ -164,7 +164,7 @@ const LIVE = {
     let x = 59;
     [[865, m[0]], [867, m[1]], [869, m[2]]].forEach(([sid, v]) => { const wv = Math.max((v / tot) * 372, 2); setBox(sid, { left: x, width: wv }); x += wv + 3; });
     setText(866, `모델 ${f1(m[0], 2)}`); setText(868, `실행 데이터 ${f1(m[1], 2)}`); setText(870, `추가 ${f1(m[2], 2)}`);
-    setBox(870, { left: 359, width: 82 });                          // 두 자리 소수가 줄바꿈되지 않게
+    setBox(868, { width: 100 }); setBox(870, { left: 362, width: 80 });                          // 두 자리 소수가 줄바꿈되지 않게
     [[873, 874, "2g"], [876, 877, "3g"], [879, 880, "7g"]].forEach(([bar, lab, p]) => {
       const r = d.part(p); if (!r) return;
       const h = r.latency_p95 * 3.3;                               // deck 막대 132 px = 40 ms
@@ -242,6 +242,59 @@ function cozSection(d) {
     <div class="note">request_id ${d.rid}<br>x = 장치 전체 대비 추가 자원 (MIG 1개 = 25%)<br>y = 요청 1건 처리 시간 단축<br>xpu_perf 샘플링 + coupled replay, plasma-umass/coz 뷰어 그대로</div></div></div></div>`;
 }
 
+// ---- 탭 바 통일: deck 의 위쪽 탭 스타일(p.19 도형 그대로)로 모든 화면을 맞춘다 ----
+// 부록 화면(p.36~48)은 왼쪽 메뉴 · 헤더 줄을 숨기고 내용을 패널 가운데로 옮긴다.
+const TABS = [["현황"], ["워크로드", 19], ["분석·계획", 20], ["프로파일", 36, 37], ["분석 요청", 38],
+              ["승인·분할"], ["운영·관측", 22], ["데이터 연결", 48]];
+const TOP_STYLE = [19, 20, 22], LEFT_STYLE = [36, 37, 38, 48];
+let TPL = null;   // p.19 도형 (탭 바 원본)
+async function tabTemplate() {
+  if (!TPL) { TPL = document.createElement("div"); TPL.innerHTML = await (await fetch("/slides/p19.html")).text(); }
+  return TPL;
+}
+const tpl = (sid) => TPL.querySelector(`[data-sid="${sid}"]`).cloneNode(true);
+async function unifyTabs() {
+  if (![...TOP_STYLE, ...LEFT_STYLE].includes(page)) return;
+  await tabTemplate();
+  const sl = $("#sl"), all = [...sl.querySelectorAll(".s")];
+  if (LEFT_STYLE.includes(page)) {
+    // 패널 · 헤더 줄 · 왼쪽 메뉴(=제목 아래, x<170 또는 y<161 인 도형)를 지우고, 내용은 왼쪽으로 69px (패널 가운데)
+    all.forEach((e) => {
+      const l = num(e, "left"), t = num(e, "top");
+      if (t < 110) return;                                   // deck 제목 · 부제
+      if (t < 161 || l < 170 || (l < 40 && num(e, "width") > 900)) e.remove();
+      else e.style.left = l - 69 + "px";
+    });
+    sl.prepend(tpl(777), tpl(778), tpl(779), tpl(780));       // p.19 패널 · 흰 탭 줄 · 구분선 · 로고
+    sl.append(tpl(788));                                      // "설계 예시 · 실측 아님"
+  } else {
+    // 이 쪽의 원래 탭 글자 · 밑줄 (탭 줄 = 로고와 "설계 예시" 사이, y 105~158)
+    all.forEach((e) => {
+      const l = num(e, "left"), t = num(e, "top");
+      if (t >= 105 && t < 158 && l > 165 && l < 820 && num(e, "height") < 50) e.remove();
+    });
+  }
+  // 탭 너비 = 글자 수에 비례 (16px 글꼴, "데이터 연결" 이 한 줄에 들어가게)
+  const base = tpl(781), x0 = 166, x1 = 824;
+  const want = TABS.map(([name]) => name.length * 16 + 12), k = (x1 - x0) / want.reduce((a, b) => a + b, 0);
+  let x = x0;
+  TABS.forEach(([name, ...pages], i) => {
+    const tab = base.cloneNode(true), span = tab.querySelector("span"), on = pages.includes(page), w = want[i] * k;
+    tab.removeAttribute("data-sid");
+    Object.assign(tab.style, { left: x + "px", width: w + "px", whiteSpace: "nowrap" });
+    x += w;
+    span.textContent = name;
+    if (on) span.style.color = "#0057BF";
+    if (pages.length && !on) { tab.classList.add("nav"); tab.onclick = () => go(pages[0]); }
+    sl.appendChild(tab);
+    if (on) {
+      const u = tpl(783); u.removeAttribute("data-sid");
+      Object.assign(u.style, { left: x - w + 4 + "px", width: w - 8 + "px" });
+      sl.appendChild(u);
+    }
+  });
+}
+
 // ---- 화면 ----
 function fit() {
   const scale = Math.min((innerWidth - 32) / W, 1.6);
@@ -261,6 +314,7 @@ async function render() {
   bar();
   $("#sl").innerHTML = await (await fetch(`/slides/p${page}.html`)).text();
   document.querySelectorAll("#sl .chart").forEach(drawChart);
+  await unifyTabs();
   document.querySelectorAll("#sl .s").forEach((e) => {
     const to = NAV[e.textContent.trim()];
     if (to && to !== page) { e.classList.add("nav"); e.onclick = () => go(to); }
