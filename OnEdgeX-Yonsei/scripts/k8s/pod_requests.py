@@ -136,7 +136,12 @@ def main() -> int:
         for name in sorted(left):
             phase = json.loads(kubectl("get", "pod", "-n", NS, name, "-o", "json"))["status"].get("phase")
             if phase in ("Succeeded", "Failed"):
-                print(f"\n=== {name}: {phase}\n" + kubectl("logs", "-n", NS, name)[-3000:], flush=True)
+                try:
+                    tail = kubectl("logs", "-n", NS, name)[-3000:]
+                except subprocess.CalledProcessError:   # 컨테이너가 못 뜬 경우 (예: MIG 할당 실패) -> 이벤트
+                    tail = kubectl("get", "events", "-n", NS, "--field-selector", f"involvedObject.name={name}",
+                                   "-o", "custom-columns=REASON:.reason,MESSAGE:.message")
+                print(f"\n=== {name}: {phase}\n" + tail, flush=True)
                 left.discard(name)
         time.sleep(3)
     if left:
