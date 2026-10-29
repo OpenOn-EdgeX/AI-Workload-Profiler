@@ -47,6 +47,7 @@ class Scenario:
     def __init__(self, grpc_target: str, yr3_url: str, store: ProfileStore, pod_results: Path):
         self.grpc_target, self.yr3_url, self.store = grpc_target, yr3_url.rstrip("/"), store
         self.pod_results = pod_results
+        self.sample_root = ROOT / "outputs" / "samples"   # server.py --sample-root 기본값
         self.profile_request = json.loads((EXAMPLES / "resnet50_infer1.json").read_text())
         self.sample_request = json.loads((EXAMPLES / "resnet50_sample1.json").read_text())
         self.result: dict | None = None
@@ -96,6 +97,7 @@ class Scenario:
         except Exception as exc:
             out["errors"]["memory"] = _reason(exc)
         out["stored"] = self.store.latest(w["workload_id"])
+        out["measured"] = measured(self.sample_root / w["workload_id"])
 
     def workloads(self) -> list[dict]:
         """k8s 워크로드 파드가 보낸 요청 (scripts/k8s/pod_requests.py -> <pod-results>/<workload_id>.json)."""
@@ -136,6 +138,23 @@ class Scenario:
             yr3_ok = False
         return {"checked_at": _now(), "grpc": {"target": self.grpc_target, "up": grpc_ok},
                 "yr3": {"url": self.yr3_url, "up": yr3_ok}, "calls": self.calls}
+
+
+def measured(recording: Path) -> dict:
+    """워크로드 기록(xpu_perf)에서 잰 요청 1건의 연산량 · 메모리. 잴 수 없으면 None (화면엔 "—").
+
+    NPU: <pid>.npu_graphs.jsonl = 컴파일된 그래프마다 컴파일러 summary 의 FLOPs (effective_mac_count)
+         와 DRAM 계획 (io + weight + stack). 가장 큰 그래프 = 모델 한 번 실행.
+    GPU / CPU: xpu_perf 기록에 FLOPs · 메모리 카운터가 없음.
+    """
+    graphs = [json.loads(line) for f in recording.glob("*.npu_graphs.jsonl") for line in f.open() if line.strip()]
+    graphs = [g for g in graphs if g.get("flops")]
+    if not graphs:
+        return {"flops": None, "memory_mb": None, "source": None}
+    g = max(graphs, key=lambda v: v["flops"])
+    dram = sum(g.get(k, 0) for k in ("dram_io", "dram_weight", "dram_stack"))
+    return {"flops": g["flops"], "memory_mb": dram / 2 ** 20 if dram else None,
+            "source": "xpu_perf NPU 기록 (컴파일러 summary)"}
 
 
 def _now() -> str:

@@ -143,6 +143,8 @@ function D() {
   const gib = (mib) => mib / 1024;
   return { pp, part: (p) => pp.find((x) => x.partition === p), pts, coz, mem: S.memory_mib || {}, gib,
            need: gib(r["1-2"]?.profile?.resource_profile?.required_memory_mb || 0),
+           needMB: r["1-2"]?.profile?.resource_profile?.required_memory_mb || 0,
+           flops: r["1-2"]?.profile?.resource_profile?.flops_per_request || 0,
            st: S.stored || {}, w: S.requests["1-1"].workload, rid: S.requests["2-1"].request_id };
 }
 const TAG = "연세대 · 실측 연결";
@@ -158,12 +160,20 @@ const LIVE = {
     }
     const bw = Math.max(d.need * 30.7, 3);                       // deck 막대 307 px = 10 GiB
     setBox(802, { width: bw }); setText(803, f1(d.need, 2)); setBox(803, { left: 216 + bw + 4 });
-    const p2 = d.part("2g");                                     // deck 2안 = 공간 10 GiB = A100 2g
-    if (p2) {
-      const px = 620 + p2.latency_p95 * (267 / 45), tx = 620 + p2.throughput_per_sec * (314 / 264);
-      setBox(820, { left: px - 2 }); setText(821, `예측 ${f1(p2.latency_p95)}`); setBox(821, { left: px - 57 });
-      setBox(828, { left: tx - 2 }); setText(829, `예측 ${f1(p2.throughput_per_sec, 0)}`); setBox(829, { left: tx - 57 });
-    }
+    // 예측 vs 실측: deck 의 p95 · 처리량 자리에 연세대가 예측하는 연산량 · 메모리 (예측 = 1-2, 실측 = 워크로드 기록)
+    setText(815, "예측 : 연세대 · 실측 : xpu_perf");
+    el(822)?.remove(); el(823)?.remove();                         // 목표선 (SLO) 은 연산량 · 메모리에 없음
+    const row = ([label, val, bar, mark, lab], name, pred, meas, unit, digits) => {
+      const mx = Math.max(pred, meas || 0) * 1.25, px = (v) => (v / mx) * 357;
+      setText(label, name);
+      setText(val, meas == null ? "—" : `${f1(meas, digits)} ${unit}`);
+      setBox(bar, { width: meas == null ? 0 : px(meas) });
+      setBox(mark, { left: 620 + px(pred) - 2 });
+      setText(lab, `예측 ${f1(pred, digits)}`); setBox(lab, { left: 620 + px(pred) - 57 });
+    };
+    const m = S.measured || {};
+    row([816, 817, 819, 820, 821], "연산량 (GFLOPs)", d.flops / 1e9, m.flops == null ? null : m.flops / 1e9, "GFLOPs", 2);
+    row([824, 825, 827, 828, 829], "메모리 (MB)", d.needMB, m.memory_mb, "MB", 0);
     setText(833, `${hhmm(d.st.created_at)}  연세대`);
     emphasize([801, 802, 803], TAG);
     emphasize([820, 821], "연세대 예측", "under");
@@ -186,10 +196,7 @@ const LIVE = {
     emphasize([861], TAG, "inside");
   },
   22: (d) => {
-    const p2 = d.part("2g");
-    if (p2) { setText(1021, `예측 ${f1(p2.latency_p95)}  ·  목표 50`); setText(1027, `예측 ${f1(p2.throughput_per_sec, 0)}`); }
-    emphasize([1021], "연세대 예측", "under");
-    emphasize([1027], "연세대 예측", "under");
+    // p95 · 처리량은 위즈온텍 실측 화면 (연세대는 연산량 · 메모리를 예측) -> deck 그대로
     emphasize([1052], TAG);
   },
   36: (d) => {
