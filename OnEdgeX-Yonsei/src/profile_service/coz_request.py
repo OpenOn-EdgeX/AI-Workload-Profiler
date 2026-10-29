@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "k8s"))
 import causal  # noqa: E402  coupled_replay
 
 NPU_PES = 8
-PROGRESS_POINT = "요청 처리 시간"
+PROGRESS_POINT = "request_latency"   # COZ 파일은 ASCII 만 (뷰어 · 다른 기관 도구의 인코딩 문제 방지)
 VIEWER_MIN_DELTA = 5
 
 

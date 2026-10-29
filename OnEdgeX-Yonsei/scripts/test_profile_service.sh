@@ -84,7 +84,7 @@ echo; echo "=================== 2-1 → 2-2  gRPC Sample"
 spec 2-1 $EX/resnet50_sample1.json
 if client $EX/resnet50_sample1.json "$OUT/r22.json"; then
   spec 2-2 "$OUT/r22.json"
-  python - "$OUT/r22.json" <<'EOF2' && ok "coz: selected = request_id, experiment / progress-point 짝, 점마다 delta 5 (뷰어 최소)" || bad "coz 내용"
+  python - "$OUT/r22.json" <<'EOF2' && ok "coz: selected = request_id, experiment / progress-point 짝, 점마다 delta 5 (뷰어 최소), ASCII 만" || bad "coz 내용"
 import json, sys
 r = json.load(open(sys.argv[1]))
 lines = r["coz"].splitlines()
@@ -93,6 +93,7 @@ exps = [dict(kv.split("=", 1) for kv in l.split("\t")[1:]) for l in lines if l.s
 assert exps and all(e["selected"] == r["request_id"] for e in exps)
 assert len(exps) == sum(l.startswith("progress-point\t") for l in lines)
 assert all(sum(f == e for f in exps) >= 5 for e in exps), "COZ 뷰어는 점마다 delta 합 5 이상 필요"
+assert r["coz"].isascii(), "COZ 파일에 ASCII 아닌 글자"
 exps = [e for i, e in enumerate(exps) if e not in exps[:i]]
 base = int(exps[0]["duration"])
 print("--- coz 해석: 더 주는 자원 -> 요청 처리 시간")
