@@ -174,11 +174,9 @@ const LIVE = {
     const m = S.measured || {};
     row([816, 817, 819, 820, 821], "연산량 (GFLOPs)", d.flops / 1e9, m.flops == null ? null : m.flops / 1e9, "GFLOPs", 2);
     row([824, 825, 827, 828, 829], "메모리 (MB)", d.needMB, m.memory_mb, "MB", 0);
-    setText(833, `${hhmm(d.st.created_at)}  연세대`);
     emphasize([801, 802, 803], TAG);
     emphasize([820, 821], "연세대 예측", "under");
     emphasize([828, 829], "연세대 예측", "under");
-    emphasize([832, 833], TAG, "under");
   },
   20: (d) => {
     setText(862, `연세대 · 추론1 프로파일 v${d.st.profile_version ?? "?"}`);
