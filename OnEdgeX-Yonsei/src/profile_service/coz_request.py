@@ -9,6 +9,8 @@ x (COZ speedup) = 추가로 주는 자원, 장치 전체 대비:
   GPU  MIG 슬라이스 1개 = 1/gpu_slices (기본 4, PRO 6000 의 1g)
   NPU  PE 1개 = 1/8, 기록의 PE 묶음(npu_counters 의 pe ~ pe_end) 의 배수
 장치 전체를 넘는 점은 넣지 않는다. y 는 COZ 뷰어가 duration / delta 를 x=0 과 비교해 낸다.
+COZ 뷰어는 delta 합이 5 미만인 점을 버리므로 (viewer/ts/profile.ts MIN_DELTA) 점마다 같은 replay 결과
+experiment 를 5 번 쓴다: 줄마다 duration = 요청 처리 시간 한 번, delta = 1 그대로, 뷰어가 합쳐 delta 5.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import causal  # noqa: E402  coupled_replay
 
 NPU_PES = 8
 PROGRESS_POINT = "요청 처리 시간"
+VIEWER_MIN_DELTA = 5
 
 
 def _npu_pes(recording: Path) -> int:
@@ -55,7 +58,7 @@ def request_coz(recording: Path, request_id: str, gpu_slices: int = 4) -> str:
     lines = [f"startup\ttime={min(r[0] for r in recs)}"]
     for k in steps:
         save_ns = saved[round(1 - 1 / k, 4)] - saved[0.0]
-        lines.append(f"experiment\tselected={request_id}\tspeedup={(k - 1) * share:.4f}"
-                     f"\tduration={int(span_ns - save_ns)}\tselected-samples=1")
-        lines.append(f"progress-point\tname={PROGRESS_POINT}\ttype=source\tdelta=1")
+        lines += [f"experiment\tselected={request_id}\tspeedup={(k - 1) * share:.4f}"
+                  f"\tduration={int(span_ns - save_ns)}\tselected-samples=1",
+                  f"progress-point\tname={PROGRESS_POINT}\ttype=source\tdelta=1"] * VIEWER_MIN_DELTA
     return "\n".join(lines) + "\n"

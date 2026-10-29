@@ -71,7 +71,8 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_sampl
 coupled replay (`scripts/k8s/causal.py`) 로 다시 돌려 파티션을 k 배로 주면 요청 처리 시간이 얼마나
 줄어드나를 잰다. `speedup` = 더 주는 자원 (장치 전체 대비: MIG 슬라이스 1개 = 0.25, NPU PE 1개 = 0.125),
 `selected` = request_id. 결과는 `<--coz-dir>/<request_id>.json` (YR-3 응답 본문). 기록이 없으면 `NOT_FOUND`.
-COZ 뷰어 기본 Minimum Points 는 10 이라 점이 적은 곡선(NPU 2점 등)은 이 값을 낮춰야 보인다.
+COZ 뷰어는 delta 합이 5 미만인 점을 버리므로 점마다 같은 experiment 를 5 줄 쓴다 (줄마다 delta=1,
+duration = 요청 처리 시간). Minimum Points 는 뷰어가 점 개수(GPU 4, NPU 2 등)에 맞춰 자동으로 낮춘다.
 
 ## partition_predictions (성균관대 통합)
 
