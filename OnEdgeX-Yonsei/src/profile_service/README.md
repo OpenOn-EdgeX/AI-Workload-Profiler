@@ -103,14 +103,17 @@ Minimum Points 는 뷰어가 점 개수(GPU 4, NPU 2 등)에 맞춰 자동으로
 
 ## 통합 화면 데모 (`web/`)
 
-KETI 9월 deck 의 위즈온텍 통합 화면(p.19 통합 상세, p.20 분석 · 계획, p.22 운영 · 관측, p.36 모델 프로파일,
-p.37 분석 결과, p.38 특화 분석 요청, p.48 데이터 연결, p.28 연계표)을 같은 구성으로 그린 웹.
-연세대 칸(주황 테두리)은 위 서버에 실제로 1-1 · 2-1 을 보내고 YR-3 로 받은 값이고, 다른 기관 칸은 deck 의 설계 예시 값이다.
-COZ 그래프는 plasma-umass/coz 뷰어를 고치지 않고 띄워 3-2 의 `coz` 를 그대로 넘긴다.
+KETI 9월 deck 의 위즈온텍 통합 화면 슬라이드(p.19, 20, 22, 28, 36, 37, 38, 48)를 그대로 웹으로 띄운 것.
+`web/slides.py` 가 deck 의 도형을 위치 · 색 · 글꼴 · 글자 그대로 HTML 로 옮기고 (`web/slides/pNN.html`),
+`index.html` 은 그 위에서 연세대 칸의 값만 실제 서비스 응답으로 바꾸고 주황 테두리로 강조한다
+(1-1 · 2-1 gRPC, YR-3 HTTP). 다른 기관 칸은 deck 의 설계 예시 값 그대로.
+deck 에 COZ 그래프는 없어서, p.37 (YR-3 자리) 아래에 plasma-umass/coz 뷰어(수정 없음)로 3-2 의 `coz` 를 띄운다.
 
 ```bash
 python src/profile_service/server.py --port 50051 --http-port 8061 &
 python src/profile_service/web/app.py --port 8090     # http://localhost:8090
+# deck 이 바뀌면 다시 옮기기
+python src/profile_service/web/slides.py "<KETI deck>.pptx" 19 20 22 28 36 37 38 48
 ```
 
 메모리 구성(모델 가중치 / 실행 데이터 / torch 기본)은 `graph_profile.memory_parts` — `required_memory_mb` 와 같은 계산의 항목별 값.

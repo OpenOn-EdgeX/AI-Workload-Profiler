@@ -125,6 +125,8 @@ def make_handler(scenario: Scenario, coz_viewer: Path):
             path = unquote(self.path.split("?")[0])
             if path in ("/", "/index.html"):
                 return self._file(HERE / "index.html")
+            if path.startswith("/slides/"):
+                return self._file(HERE / path.lstrip("/"))
             if path.startswith("/coz-viewer/"):
                 return self._file(coz_viewer / path[len("/coz-viewer/"):], root=coz_viewer)
             if path == "/api/scenario":
