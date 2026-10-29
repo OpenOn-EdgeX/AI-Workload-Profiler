@@ -56,14 +56,14 @@
 
 <script>
 // deck 쪽수 -> 화면 이름. 슬라이드 안의 탭 · 메뉴 글자를 누르면 해당 쪽으로 간다.
-const PAGES = [[19, "워크로드 통합 상세"], [20, "분석 · 계획"], [22, "운영 · 관측"], [36, "모델 프로파일"],
+const PAGES = [[18, "운영 현황"], [19, "워크로드 통합 상세"], [20, "분석 · 계획"], [22, "운영 · 관측"], [36, "모델 프로파일"],
                [37, "프로파일 상세"], [38, "특화 분석 요청"], [48, "데이터 연결"], [28, "기관 간 연계"]];
-const NAV = { "워크로드": 19, "분석·계획": 20, "매칭·계획": 20, "운영·관측": 22, "실시간 운영": 22, "프로파일": 36,
+const NAV = { "현황": 18, "워크로드": 19, "분석·계획": 20, "매칭·계획": 20, "운영·관측": 22, "실시간 운영": 22, "프로파일": 36,
               "분석 요청": 38, "데이터 연결": 48, "세부과제 연계": 28, "프로파일 열기": 37 };
 const W = 1040, H = 720;
 let S = null, ST = null, PROFILES = [], WLS = [], page = 37;
 // 워크로드: infer1 = 웹이 직접 보낸 예시 요청, 나머지 = k8s 파드가 보낸 요청 (scripts/k8s/pod_requests.py)
-let WID = new URLSearchParams(location.search).get("w") || "infer1";
+let WID = new URLSearchParams(location.search).get("w") || "infer-gpu";
 
 const $ = (s) => document.querySelector(s);
 const el = (sid) => document.querySelector(`#sl [data-sid="${sid}"]`);
@@ -158,6 +158,23 @@ const memGiB = (d) => [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0
 
 // 쪽마다 연세대 칸: 값 바꾸기 + 강조 (도형 id = deck 도형 id)
 const LIVE = {
+  18: () => {
+    // 워크로드별 단계 연결: deck 의 추론1 · 추론2 행 = k8s 에서 돈 파드 (GPU MIG / NPU 파티션). 행을 고르면 모든 화면이 그 워크로드로
+    const rows = [["infer-gpu", 715, 721], ["infer-npu", 722, 728]];
+    rows.forEach(([wid, name, val]) => {
+      const w = WLS.find((x) => x.id === wid);
+      if (!w) return;
+      setText(name, wid);
+      setText(val, w.run ? `${f1(w.run.ms_per_iter, 2)} ms` : "—");
+      const ids = [name, name + 1, name + 2, name + 3, name + 4, name + 5, val];
+      ids.forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => pick(wid); } });
+      emphasize(ids, "", "none");                                  // 선택된 행 = 실선, 다른 행 = 점선
+      if (wid !== WID) $("#sl").lastElementChild.style.borderStyle = "dashed";
+      // 분할(KETRIS) 칸 = 실제로 받은 파티션
+      el(name + 4)?.insertAdjacentHTML("beforeend", `<div style="position:absolute;inset:0;display:flex;align-items:center;
+        justify-content:center;color:#fff;font-size:11px;white-space:nowrap">${w.partition || w.device}</div>`);
+    });
+  },
   19: (d) => {
     setText(793, `프로파일 v${d.st.profile_version ?? "?"}`);
     if (S.pod) {   // deck 의 "공간 1" 자리 = KETI(k8s) 가 실제로 준 자원
@@ -296,9 +313,9 @@ function cozSection(d) {
 
 // ---- 탭 바 통일: deck 의 위쪽 탭 스타일(p.19 도형 그대로)로 모든 화면을 맞춘다 ----
 // 부록 화면(p.36~48)은 왼쪽 메뉴 · 헤더 줄을 숨기고 내용을 패널 가운데로 옮긴다.
-const TABS = [["현황"], ["워크로드", 19], ["분석·계획", 20], ["프로파일", 36, 37], ["분석 요청", 38],
+const TABS = [["현황", 18], ["워크로드", 19], ["분석·계획", 20], ["프로파일", 36, 37], ["분석 요청", 38],
               ["승인·분할"], ["운영·관측", 22], ["데이터 연결", 48]];
-const TOP_STYLE = [19, 20, 22], LEFT_STYLE = [36, 37, 38, 48];
+const TOP_STYLE = [18, 19, 20, 22], LEFT_STYLE = [36, 37, 38, 48];
 let TPL = null;   // p.19 도형 (탭 바 원본)
 async function tabTemplate() {
   if (!TPL) { TPL = document.createElement("div"); TPL.innerHTML = await (await fetch("/slides/p19.html")).text(); }
@@ -389,6 +406,7 @@ function pick(w, toPage) {
 async function load(run) {
   S = null; bar();
   WLS = await (await fetch("/api/workloads")).json();
+  if (!WLS.some((w) => w.id === WID)) WID = "infer1";        // 파드 결과가 없으면 웹 예시 요청
   S = await (await fetch(run && WID === "infer1" ? "/api/scenario/run" : `/api/workload/${WID}`,
                          { method: run && WID === "infer1" ? "POST" : "GET" })).json();
   PROFILES = await (await fetch("/api/profiles")).json();

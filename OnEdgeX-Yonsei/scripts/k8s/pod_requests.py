@@ -88,7 +88,8 @@ def manifest(a, device: str) -> dict:
     script = f"{ROOT}/scripts/k8s/pod_workload.py"
     common = f"--device {device} --model {a.model} --workload-id {wid}"
     cmd = (f"rm -rf {a.samples}/{wid} && "
-           f"{a.xpuperf}/bin/xpuperf record -o {a.samples}/{wid} -- {py} {script} run {common} --iters {a.iters} && "
+           f"{a.xpuperf}/bin/xpuperf record -o {a.samples}/{wid} -- {py} {script} run {common} --iters {a.iters} "
+           f"--out {a.results}/{wid}.json && "
            f"{py} {script} request {common} --server {a.server} --out {a.results}/{wid}.json")
     mounts_ro = [("pyenv", a.pyenv), ("repo", str(ROOT)), ("xpuperf", a.xpuperf), ("perf", str(a.perf))]
     mounts_rw = [("samples", a.samples), ("results", a.results), ("fcache", a.furiosa_cache)]

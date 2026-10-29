@@ -63,6 +63,10 @@ def run(a) -> None:
         sync(r)
     dt = (time.time() - t1) / a.iters * 1e3
     print(f"[run] {a.iters} 회, {dt:.2f} ms/회", flush=True)
+    if a.out:   # request 단계가 결과에 합친다 (현황 화면의 현재 값)
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).with_suffix(".run.json").write_text(json.dumps(
+            {"where": where, "iters": a.iters, "ms_per_iter": dt, "setup_s": t1 - t0}))
 
 
 def request(a) -> None:
@@ -92,6 +96,9 @@ def request(a) -> None:
             code = exc.code().name if hasattr(exc, "code") else type(exc).__name__
             out["errors"][res] = f"{code}: {exc.details() if hasattr(exc, 'details') else exc}"
             print(f"[request] {sec} -> {res} 실패: {out['errors'][res]}", flush=True)
+    run_file = Path(a.out).with_suffix(".run.json")
+    if run_file.exists():
+        out["run"] = json.loads(run_file.read_text())
     out["sent_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=2))

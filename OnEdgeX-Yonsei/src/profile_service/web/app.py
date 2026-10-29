@@ -111,10 +111,11 @@ class Scenario:
         """k8s 워크로드 파드가 보낸 요청 (scripts/k8s/pod_requests.py -> <pod-results>/<workload_id>.json)."""
         items = [{"id": "infer1", "source": "web", "device": "—", "partition": None, "pod": None,
                   "sent_at": (self.result or {}).get("ran_at")}]
-        for f in sorted(self.pod_results.glob("*.json")):
+        for f in sorted(p for p in self.pod_results.glob("*.json") if not p.name.endswith(".run.json")):
             d = json.loads(f.read_text())
             items.append({"id": d["workload_id"], "source": "pod", "device": d["device"],
-                          "partition": d.get("partition"), "pod": d.get("pod"), "sent_at": d.get("sent_at")})
+                          "partition": d.get("partition"), "pod": d.get("pod"), "sent_at": d.get("sent_at"),
+                          "run": d.get("run")})
         return items
 
     def pod(self, workload_id: str) -> dict:
