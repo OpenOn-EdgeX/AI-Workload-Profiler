@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""KETI 흐름 테스트: 워크로드 파드 2 개 (NPU 파티션 1 개 / CPU 코어만) 를 띄우고, 파드가 연세대 서버에 요청한다.
+
+  infer-npu  furiosa.ai/rngd-4pe 1 개 (npu_plugin: npu0 pe0-3 또는 pe4-7) + CPU 4
+  infer-cpu  CPU 4 코어만
+
+파드마다: xpuperf record 아래에서 resnet50 추론 (기록 -> outputs/samples/<workload_id>) ->
+          pod_workload.py request 로 1-1 · 2-1 을 gRPC 서버(노드 IP:50051)에 보냄 -> outputs/pod_requests/<workload_id>.json
+
+    python src/profile_service/server.py --port 50051 --http-port 8061 &     # 호스트에서
+    python scripts/k8s/pod_requests.py                                       # 두 파드
+    python scripts/k8s/pod_requests.py --only npu
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+NS = "default"
+WORKLOADS = {
+    "npu": {"workload_id": "infer-npu", "limits": {"furiosa.ai/rngd-4pe": "1", "cpu": "4", "memory": "16Gi"}},
+    "cpu": {"workload_id": "infer-cpu", "limits": {"cpu": "4", "memory": "8Gi"}},
+}
+
+
+def kubectl(*args, inp: str | None = None) -> str:
+    return subprocess.run(["kubectl", *args], input=inp, text=True, capture_output=True, check=True).stdout
+
+
+def node_ip() -> str:
+    for a in json.loads(kubectl("get", "nodes", "-o", "json"))["items"][0]["status"]["addresses"]:
+        if a["type"] == "InternalIP":
+            return a["address"]
+    raise SystemExit("노드 IP 없음")
+
+
+def perf_bundle(dest: Path) -> Path:
+    """호스트 perf (커널 버전용) + ubuntu 이미지에 없는 공유 라이브러리를 한 폴더로 (파드 안 CPU 샘플링용)."""
+    perf = Path(f"/usr/lib/linux-tools/{os.uname().release}/perf").resolve()
+    if (dest / "perf").exists():
+        return dest
+    (dest / "lib").mkdir(parents=True, exist_ok=True)
+    skip = ("linux-vdso", "libc.so", "libm.so", "ld-linux", "libgcc_s")
+    for line in subprocess.run(["ldd", str(perf)], text=True, capture_output=True, check=True).stdout.splitlines():
+        parts = line.split()
+        if "=>" in parts and not parts[0].startswith(skip):
+            lib = Path(parts[parts.index("=>") + 1])
+            (dest / "lib" / lib.name).write_bytes(lib.read_bytes())
+    (dest / "perf").write_bytes(perf.read_bytes())
+    (dest / "perf").chmod(0o755)
+    return dest
+
+
+def manifest(a, device: str) -> dict:
+    w = WORKLOADS[device]
+    wid, py = w["workload_id"], f"{a.pyenv}/bin/python"
+    script = f"{ROOT}/scripts/k8s/pod_workload.py"
+    common = f"--device {device} --model {a.model} --workload-id {wid}"
+    cmd = (f"rm -rf {a.samples}/{wid} && "
+           f"{a.xpuperf}/bin/xpuperf record -o {a.samples}/{wid} -- {py} {script} run {common} --iters {a.iters} && "
+           f"{py} {script} request {common} --server {a.server} --out {a.results}/{wid}.json")
+    mounts_ro = [("pyenv", a.pyenv), ("repo", str(ROOT)), ("xpuperf", a.xpuperf), ("perf", str(a.perf))]
+    mounts_rw = [("samples", a.samples), ("results", a.results), ("fcache", a.furiosa_cache)]
+    return {
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": wid, "namespace": NS, "labels": {"app": "onedgex-workload", "device": device}},
+        "spec": {
+            "restartPolicy": "Never",
+            # libxpuperf 가 libcuda 에 링크돼 있어 GPU 없는 파드에도 드라이버 라이브러리만 넣는다 (GPU 는 안 줌)
+            "runtimeClassName": "nvidia",
+            "securityContext": {"runAsUser": os.getuid(), "runAsGroup": os.getgid()},
+            "containers": [{
+                "name": "workload", "image": a.image, "command": ["sh", "-c", cmd],
+                "env": [{"name": k, "value": v} for k, v in {
+                    "HOME": "/tmp", "USER": os.environ.get("USER", "user"), "LOGNAME": os.environ.get("USER", "user"),
+                    "PYTHONUNBUFFERED": "1", "OMP_NUM_THREADS": "4",
+                    # furiosa 컴파일 캐시는 호스트 것을 같이 쓴다 (resnet50 재컴파일 생략)
+                    "XDG_CACHE_HOME": str(Path(a.furiosa_cache).parent),
+                    # xpuperf: CPU 샘플은 perf (perf_bundle), GPU 트레이서는 edge env 의 libcupti
+                    "PATH": f"{a.perf}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "LD_LIBRARY_PATH": f"{a.perf}/lib:{a.cupti_dir}",
+                    "NVIDIA_VISIBLE_DEVICES": "none", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+                }.items()],
+                "resources": {"limits": w["limits"], "requests": {k: v for k, v in w["limits"].items()
+                                                                   if not k.startswith("furiosa")}},
+                "volumeMounts": [{"name": n, "mountPath": p, "readOnly": True} for n, p in mounts_ro]
+                              + [{"name": n, "mountPath": p} for n, p in mounts_rw],
+            }],
+            "volumes": [{"name": n, "hostPath": {"path": p, "type": "Directory"}} for n, p in mounts_ro + mounts_rw],
+        },
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", choices=list(WORKLOADS))
+    ap.add_argument("--model", default="resnet50")
+    ap.add_argument("--iters", type=int, default=200)
+    ap.add_argument("--image", default="ubuntu:24.04")
+    ap.add_argument("--pyenv", default=str(Path.home() / "miniconda3" / "envs" / "edge"))
+    ap.add_argument("--xpuperf", default=str(Path.home() / "Edge" / "xpu_perf"))
+    ap.add_argument("--samples", default=str(ROOT / "outputs" / "samples"))
+    ap.add_argument("--results", default=str(ROOT / "outputs" / "pod_requests"))
+    ap.add_argument("--furiosa-cache", default=str(Path.home() / ".cache" / "furiosa"))
+    ap.add_argument("--server", default=None, help="gRPC 서버 (기본: 노드 IP:50051)")
+    ap.add_argument("--perf-bundle", default=str(Path.home() / ".cache" / "onedgex-perf"))
+    ap.add_argument("--timeout", type=int, default=1200)
+    a = ap.parse_args()
+    a.server = a.server or f"{node_ip()}:50051"
+    a.perf = perf_bundle(Path(a.perf_bundle))
+    a.cupti_dir = next(Path(a.pyenv).glob("lib/python3*/site-packages/nvidia/cuda_cupti/lib")).as_posix()
+    for d in (a.samples, a.results):
+        os.makedirs(d, exist_ok=True)   # hostPath 를 kubelet 이 만들면 root 소유가 됨
+
+    devices = [a.only] if a.only else list(WORKLOADS)
+    for d in devices:
+        name = WORKLOADS[d]["workload_id"]
+        kubectl("delete", "pod", "-n", NS, name, "--ignore-not-found", "--wait=true")
+        kubectl("apply", "-f", "-", inp=json.dumps(manifest(a, d)))
+        print(f"파드 {name} 생성 ({d}, 서버 {a.server})", flush=True)
+
+    t0, left = time.time(), set(WORKLOADS[d]["workload_id"] for d in devices)
+    while left and time.time() - t0 < a.timeout:
+        for name in sorted(left):
+            phase = json.loads(kubectl("get", "pod", "-n", NS, name, "-o", "json"))["status"].get("phase")
+            if phase in ("Succeeded", "Failed"):
+                print(f"\n=== {name}: {phase}\n" + kubectl("logs", "-n", NS, name)[-3000:], flush=True)
+                left.discard(name)
+        time.sleep(3)
+    if left:
+        print(f"시간 초과: {sorted(left)}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

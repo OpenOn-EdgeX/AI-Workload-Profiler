@@ -60,7 +60,9 @@ const PAGES = [[19, "워크로드 통합 상세"], [20, "분석 · 계획"], [22
 const NAV = { "워크로드": 19, "분석·계획": 20, "매칭·계획": 20, "운영·관측": 22, "실시간 운영": 22, "프로파일": 36,
               "분석 요청": 38, "데이터 연결": 48, "세부과제 연계": 28, "프로파일 열기": 37 };
 const W = 1040, H = 720;
-let S = null, ST = null, PROFILES = [], page = 37;
+let S = null, ST = null, PROFILES = [], WLS = [], page = 37;
+// 워크로드: infer1 = 웹이 직접 보낸 예시 요청, 나머지 = k8s 파드가 보낸 요청 (scripts/k8s/pod_requests.py)
+let WID = new URLSearchParams(location.search).get("w") || "infer1";
 
 const $ = (s) => document.querySelector(s);
 const el = (sid) => document.querySelector(`#sl [data-sid="${sid}"]`);
@@ -137,6 +139,10 @@ const memGiB = (d) => [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0
 const LIVE = {
   19: (d) => {
     setText(793, `프로파일 v${d.st.profile_version ?? "?"}`);
+    if (S.pod) {   // deck 의 "공간 1" 자리 = KETI(k8s) 가 실제로 준 자원
+      setText(797, S.partition || `${S.device.toUpperCase()} 4코어`); setBox(797, { width: 104 });
+      emphasize([797], "k8s 할당 (실제)", true);
+    }
     const bw = Math.max(d.need * 30.7, 3);                       // deck 막대 307 px = 10 GiB
     setBox(802, { width: bw }); setText(803, f1(d.need, 2)); setBox(803, { left: 216 + bw + 4 });
     const p2 = d.part("2g");                                     // deck 2안 = 공간 10 GiB = A100 2g
@@ -214,7 +220,7 @@ const LIVE = {
     emphasize([1796], TAG);
   },
   48: (d) => {
-    const c = ST?.calls?.["1-2"];
+    const c = S.pod ? { at: S.ran_at, ok: !S.errors["1-2"] } : ST?.calls?.["1-2"];
     setText(2565, `추론1 v${d.st.profile_version ?? "?"}`);
     setText(2566, hms(c?.at)); setText(2567, c ? (c.ok ? "정상 수신" : "수신 실패") : "—");
     emphasize([2562], TAG);
@@ -226,7 +232,9 @@ const LIVE = {
 
 // p.37 아래: YR-3 상세 분석 차트 (deck 에는 "성능 민감도" 자리만 있고 그래프는 없음)
 function cozSection(d) {
-  if (!d.coz) return "";
+  if (!d.coz) return `<div class="extra"><h3>YR-3 상세 분석 차트 (COZ)<span>${TAG}</span></h3>
+    <div class="note">이 워크로드는 COZ 결과가 없음: ${S.errors["2-2"] || S.errors["3-2"] || "—"}<br>
+    COZ 는 지금 GPU · NPU 파티션 작업이 있는 기록에서만 만든다 (CPU 만 쓴 파드는 2-2 = NOT_FOUND).</div></div>`;
   const rows = d.pts.map((p) => `<tr><td>+${(p.x * 100).toFixed(0)}%</td><td>${f1(p.ms)}</td><td>${p.x ? f1(p.cut) + "%" : "기준"}</td></tr>`).join("");
   return `<div class="extra"><h3>YR-3 상세 분석 차트 — 자원을 더 주면 이 요청이 얼마나 빨라지나 (COZ)<span>${TAG}</span></h3>
     <div class="row"><iframe src="/coz-viewer/index.htm?load=${encodeURIComponent("/api/coz/" + d.rid + ".coz")}" title="COZ"></iframe>
@@ -243,7 +251,9 @@ function fit() {
 }
 function bar() {
   $("#bar").innerHTML = PAGES.map(([n, name]) => `<a href="#${n}" class="${n === page ? "on" : ""}">p.${n} ${name}</a>`).join("")
-    + `<span class="sp"></span><span class="live">● 연세대 칸 = 실제 서비스 응답</span>`
+    + `<span class="sp"></span><select onchange="pick(this.value)" style="font:inherit;font-size:12px">${WLS.map((w) =>
+        `<option value="${w.id}" ${w.id === WID ? "selected" : ""}>${w.id}${w.source === "pod" ? ` · 파드 ${w.device.toUpperCase()}${w.partition ? " " + w.partition : ""}` : " · 웹 예시 요청"}</option>`).join("")}</select>`
+    + `<span class="live">● 연세대 칸 = 실제 서비스 응답</span>`
     + `<span style="color:#595959">${S ? "마지막 실행 " + hms(S.ran_at) : "연세대 서비스에 요청 중…"}</span><button onclick="load(true)">연세대 다시 분석</button>`;
 }
 async function render() {
@@ -266,9 +276,12 @@ async function render() {
   fit();
 }
 const go = (n) => (location.hash = n);
+function pick(w) { WID = w; history.replaceState(null, "", `?w=${w}${location.hash}`); load(false); }
 async function load(run) {
   S = null; bar();
-  S = await (await fetch(run ? "/api/scenario/run" : "/api/scenario", { method: run ? "POST" : "GET" })).json();
+  WLS = await (await fetch("/api/workloads")).json();
+  S = await (await fetch(run && WID === "infer1" ? "/api/scenario/run" : `/api/workload/${WID}`,
+                         { method: run && WID === "infer1" ? "POST" : "GET" })).json();
   PROFILES = await (await fetch("/api/profiles")).json();
   ST = await (await fetch("/api/status")).json();
   render();

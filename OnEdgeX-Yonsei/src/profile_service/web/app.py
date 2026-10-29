@@ -6,6 +6,7 @@
   2-1 -> 2-2   gRPC Sample   (server.py)     요청 단위 COZ (xpu_perf 샘플링 + coupled replay)
   3-1 -> 3-2   HTTP YR-3     (server.py --http-port)
   COZ 그래프   plasma-umass/coz 뷰어를 고치지 않고 그대로 띄우고 3-2 의 coz 를 넘긴다
+k8s 워크로드 파드(scripts/k8s/pod_requests.py)가 보낸 요청도 고를 수 있다 (/api/workloads).
 나머지 기관 칸(성균관대 계획안, KETI 승인, 위즈온텍 실측)은 deck 의 설계 예시 값이다.
 
     python src/profile_service/server.py --port 50051 --http-port 8061 &
@@ -43,8 +44,9 @@ EXAMPLES = SERVICE / "examples"
 class Scenario:
     """추론1 (resnet50) 한 건: 1-1 / 2-1 을 보내고 YR-3 로 3-2 를 받는다. 마지막 결과를 들고 있다."""
 
-    def __init__(self, grpc_target: str, yr3_url: str, store: ProfileStore):
+    def __init__(self, grpc_target: str, yr3_url: str, store: ProfileStore, pod_results: Path):
         self.grpc_target, self.yr3_url, self.store = grpc_target, yr3_url.rstrip("/"), store
+        self.pod_results = pod_results
         self.profile_request = json.loads((EXAMPLES / "resnet50_infer1.json").read_text())
         self.sample_request = json.loads((EXAMPLES / "resnet50_sample1.json").read_text())
         self.result: dict | None = None
@@ -79,18 +81,45 @@ class Scenario:
                     out["responses"][name] = self._call(name, fn)
                 except Exception as exc:
                     out["errors"][name] = _reason(exc)
-            w = self.profile_request["workload"]
-            try:
-                parts = graph_profile.memory_parts(
-                    model_id=self.profile_request["model_id"], model_type=self.profile_request["model_type"],
-                    kind=w["kind"], input_shape=w["input_shape"], precision=w["precision"])
-                out["memory_mib"] = parts["memory_mib"]
-            except Exception as exc:
-                out["errors"]["memory"] = _reason(exc)
-            out["stored"] = self.store.latest(w["workload_id"])
+            self._fill(out, self.profile_request)
             out["ran_at"] = _now()
             self.result = out
             return out
+
+    def _fill(self, out: dict, profile_request: dict) -> None:
+        """메모리 구성 (graph_profile.memory_parts) + 저장된 프로파일 (YR-2 저장소)."""
+        w = profile_request["workload"]
+        try:
+            out["memory_mib"] = graph_profile.memory_parts(
+                model_id=profile_request["model_id"], model_type=profile_request["model_type"],
+                kind=w["kind"], input_shape=w["input_shape"], precision=w["precision"])["memory_mib"]
+        except Exception as exc:
+            out["errors"]["memory"] = _reason(exc)
+        out["stored"] = self.store.latest(w["workload_id"])
+
+    def workloads(self) -> list[dict]:
+        """k8s 워크로드 파드가 보낸 요청 (scripts/k8s/pod_requests.py -> <pod-results>/<workload_id>.json)."""
+        items = [{"id": "infer1", "source": "web", "device": "—", "partition": None, "pod": None,
+                  "sent_at": (self.result or {}).get("ran_at")}]
+        for f in sorted(self.pod_results.glob("*.json")):
+            d = json.loads(f.read_text())
+            items.append({"id": d["workload_id"], "source": "pod", "device": d["device"],
+                          "partition": d.get("partition"), "pod": d.get("pod"), "sent_at": d.get("sent_at")})
+        return items
+
+    def pod(self, workload_id: str) -> dict:
+        """파드가 보낸 1-1 · 2-1 과 받은 1-2 · 2-2 (+ 지금 YR-3 로 받는 3-2) 를 run() 과 같은 꼴로."""
+        d = json.loads((self.pod_results / f"{workload_id}.json").read_text())
+        out = {"requests": d["requests"], "responses": dict(d["responses"]), "errors": dict(d["errors"]),
+               "ran_at": d.get("sent_at"), "pod": d.get("pod"), "device": d["device"],
+               "partition": d.get("partition")}
+        if "2-2" in out["responses"]:
+            try:
+                out["responses"]["3-2"] = self.yr3(d["requests"]["2-1"]["request_id"])
+            except Exception as exc:
+                out["errors"]["3-2"] = _reason(exc)
+        self._fill(out, d["requests"]["1-1"])
+        return out
 
     def status(self) -> dict:
         try:
@@ -131,6 +160,16 @@ def make_handler(scenario: Scenario, coz_viewer: Path):
                 return self._file(coz_viewer / path[len("/coz-viewer/"):], root=coz_viewer)
             if path == "/api/scenario":
                 return self._json(scenario.result or scenario.run())
+            if path == "/api/workloads":
+                return self._json(scenario.workloads())
+            if path.startswith("/api/workload/"):
+                wid = path[len("/api/workload/"):]
+                if wid == "infer1":
+                    return self._json(scenario.result or scenario.run())
+                try:
+                    return self._json(scenario.pod(wid))
+                except FileNotFoundError:
+                    return self._send(404, b"no such workload", "text/plain")
             if path == "/api/status":
                 return self._json(scenario.status())
             if path == "/api/profiles":
@@ -179,6 +218,8 @@ def main() -> int:
     ap.add_argument("--grpc", default="localhost:50051", help="server.py gRPC 주소")
     ap.add_argument("--yr3", default="http://localhost:8061", help="server.py --http-port 주소")
     ap.add_argument("--store", default=str(ROOT / "outputs" / "profile_store" / "profiles.jsonl"))
+    ap.add_argument("--pod-results", default=str(ROOT / "outputs" / "pod_requests"),
+                    help="scripts/k8s/pod_requests.py 의 파드 요청 결과")
     ap.add_argument("--coz-viewer", default=str(Path.home() / ".cache" / "onedgex-coz" / "coz" / "viewer"),
                     help="plasma-umass/coz 의 viewer/ 폴더 (수정 없이 그대로)")
     args = ap.parse_args()
@@ -186,7 +227,7 @@ def main() -> int:
     if not (viewer / "index.htm").is_file():
         print(f"COZ 뷰어 없음: {viewer} (git clone https://github.com/plasma-umass/coz)", file=sys.stderr)
         return 1
-    scenario = Scenario(args.grpc, args.yr3, ProfileStore(args.store))
+    scenario = Scenario(args.grpc, args.yr3, ProfileStore(args.store), Path(args.pod_results))
     httpd = ThreadingHTTPServer(("", args.port), make_handler(scenario, viewer))
     print(f"통합 화면 데모 http://localhost:{args.port}  (gRPC {args.grpc}, YR-3 {args.yr3})", flush=True)
     httpd.serve_forever()
