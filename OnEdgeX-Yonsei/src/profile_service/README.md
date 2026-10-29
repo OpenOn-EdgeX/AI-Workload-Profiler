@@ -120,6 +120,12 @@ python src/profile_service/web/app.py --port 8090     # http://localhost:8090
 python src/profile_service/web/slides.py "<KETI deck>.pptx" 19 20 22 28 36 37 38 48
 ```
 
+**실제 실행** (화면 위 패널, `web/pipeline.py`): 이미지 한 장을 올리면 한 요청이 실제로 끝까지 돈다.
+KETI 대기열 → 1-1 → 1-2 (그래프 분석) → 성균관대 1-1 (`skku_request.build_plan_request`) → 성균관대 1-2 계획안 →
+KETI 승인 → k8s 파드 (HAMi 가 계획안의 MIG 를 만들어 붙임) → ImageNet 사전학습 resnet50 으로 분류 (xpu_perf 기록) →
+파드가 2-1 → 2-2 (COZ). 대기열 (Kueue 없음) 과 성균관대 planner (규칙 기반: fit_mem · SLO 를 지키는 가장 작은 MIG) 는
+대체이고 화면에 "대체" 로 표시한다. 끝나면 결과가 워크로드 하나로 남아 모든 화면이 그 값으로 바뀐다.
+
 메모리 구성(모델 가중치 / 실행 데이터 / torch 기본)은 `graph_profile.memory_parts` — `required_memory_mb` 와 같은 계산의 항목별 값.
 
 ## partition_predictions (성균관대 통합)

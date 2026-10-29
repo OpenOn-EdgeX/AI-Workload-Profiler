@@ -82,16 +82,22 @@ def cross_toolchain(bundle: Path) -> list[str]:
     return bins
 
 
-def manifest(a, device: str) -> dict:
+def manifest(a, device: str, wid: str | None = None, gpumem: int | None = None,
+             run_args: str = "", request_args: str = "") -> dict:
+    """워크로드 파드. wid / gpumem / 추가 인자는 웹 실제 실행 흐름(web/pipeline.py)이 바꿔 쓴다."""
     w = WORKLOADS[device]
-    wid, py = w["workload_id"], f"{a.pyenv}/bin/python"
+    wid, py = wid or w["workload_id"], f"{a.pyenv}/bin/python"
+    limits = dict(w["limits"])
+    if gpumem:   # HAMi 는 이 크기를 담는 가장 작은 MIG 프로파일을 만든다 (성균관대 계획안의 파티션)
+        limits["nvidia.com/gpumem"] = str(gpumem)
     script = f"{ROOT}/scripts/k8s/pod_workload.py"
     common = f"--device {device} --model {a.model} --workload-id {wid}"
     cmd = (f"rm -rf {a.samples}/{wid} && "
            f"{a.xpuperf}/bin/xpuperf record -o {a.samples}/{wid} -- {py} {script} run {common} --iters {a.iters} "
-           f"--out {a.results}/{wid}.json && "
-           f"{py} {script} request {common} --server {a.server} --out {a.results}/{wid}.json")
-    mounts_ro = [("pyenv", a.pyenv), ("repo", str(ROOT)), ("xpuperf", a.xpuperf), ("perf", str(a.perf))]
+           f"--out {a.results}/{wid}.json {run_args} && "
+           f"{py} {script} request {common} --server {a.server} --out {a.results}/{wid}.json {request_args}")
+    mounts_ro = [("pyenv", a.pyenv), ("repo", str(ROOT)), ("xpuperf", a.xpuperf), ("perf", str(a.perf)),
+                 ("torchhome", a.torch_home)]   # torchvision 사전학습 가중치 (hub/checkpoints)
     mounts_rw = [("samples", a.samples), ("results", a.results), ("fcache", a.furiosa_cache)]
     files_ro = []
     if device == "npu":   # NPU 컴파일러가 쓰는 aarch64 크로스 컴파일러
@@ -113,7 +119,7 @@ def manifest(a, device: str) -> dict:
                     "HOME": "/tmp", "USER": os.environ.get("USER", "user"), "LOGNAME": os.environ.get("USER", "user"),
                     "PYTHONUNBUFFERED": "1", "OMP_NUM_THREADS": "4",
                     # furiosa 컴파일 캐시는 호스트 것을 같이 쓴다 (resnet50 재컴파일 생략)
-                    "XDG_CACHE_HOME": str(Path(a.furiosa_cache).parent),
+                    "XDG_CACHE_HOME": str(Path(a.furiosa_cache).parent), "TORCH_HOME": a.torch_home,
                     # xpuperf: CPU 샘플은 perf (perf_bundle), GPU 트레이서는 edge env 의 libcupti
                     "PATH": f"{a.perf}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                     "LD_LIBRARY_PATH": f"{a.perf}/lib:{a.cupti_dir}",
@@ -121,8 +127,7 @@ def manifest(a, device: str) -> dict:
                     # GPU 파드는 HAMi 가 MIG 장치를 정하고, 나머지는 드라이버 라이브러리만 (GPU 안 줌)
                     **({} if device == "gpu" else {"NVIDIA_VISIBLE_DEVICES": "none"}),
                 }.items()],
-                "resources": {"limits": w["limits"], "requests": {k: v for k, v in w["limits"].items()
-                                                                   if k in ("cpu", "memory")}},
+                "resources": {"limits": limits, "requests": {k: v for k, v in limits.items() if k in ("cpu", "memory")}},
                 "volumeMounts": [{"name": n, "mountPath": p, "readOnly": True} for n, p in mounts_ro + files_ro]
                               + [{"name": n, "mountPath": p} for n, p in mounts_rw],
             }],
@@ -132,7 +137,7 @@ def manifest(a, device: str) -> dict:
     }
 
 
-def main() -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", choices=list(WORKLOADS))
     ap.add_argument("--model", default="resnet50")
@@ -143,16 +148,26 @@ def main() -> int:
     ap.add_argument("--samples", default=str(ROOT / "outputs" / "samples"))
     ap.add_argument("--results", default=str(ROOT / "outputs" / "pod_requests"))
     ap.add_argument("--furiosa-cache", default=str(Path.home() / ".cache" / "furiosa"))
+    ap.add_argument("--torch-home", default=str(Path.home() / ".cache" / "torch"))
     ap.add_argument("--server", default=None, help="gRPC 서버 (기본: 노드 IP:50051)")
     ap.add_argument("--perf-bundle", default=str(Path.home() / ".cache" / "onedgex-perf"))
     ap.add_argument("--timeout", type=int, default=1200)
-    a = ap.parse_args()
+    return ap
+
+
+def prepare(a: argparse.Namespace) -> argparse.Namespace:
+    """파드에 넣을 것 준비: 서버 주소, perf · 크로스 컴파일러 번들, libcupti, 출력 폴더."""
     a.server = a.server or f"{node_ip()}:50051"
     a.perf = perf_bundle(Path(a.perf_bundle))
     a.cross_bins = cross_toolchain(a.perf)
     a.cupti_dir = next(Path(a.pyenv).glob("lib/python3*/site-packages/nvidia/cuda_cupti/lib")).as_posix()
     for d in (a.samples, a.results):
         os.makedirs(d, exist_ok=True)   # hostPath 를 kubelet 이 만들면 root 소유가 됨
+    return a
+
+
+def main() -> int:
+    a = prepare(parser().parse_args())
 
     devices = [a.only] if a.only else list(WORKLOADS)
     for d in devices:

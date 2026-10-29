@@ -36,6 +36,7 @@ import grpc  # noqa: E402
 
 import client  # noqa: E402  send() = client.py 와 같은 요청 · 응답 변환
 import graph_profile  # noqa: E402
+import pipeline  # noqa: E402  웹 실제 실행 (이미지 -> KETI · 연세대 · 성균관대 -> k8s 파드)
 from profile_store import ProfileStore  # noqa: E402
 
 EXAMPLES = SERVICE / "examples"
@@ -115,7 +116,8 @@ class Scenario:
             d = json.loads(f.read_text())
             items.append({"id": d["workload_id"], "source": "pod", "device": d["device"],
                           "partition": d.get("partition"), "pod": d.get("pod"), "sent_at": d.get("sent_at"),
-                          "run": d.get("run"), "model_id": d["requests"]["1-1"]["model_id"]})
+                          "run": d.get("run"), "model_id": d["requests"]["1-1"]["model_id"],
+                          "image": d.get("image"), "top5": d.get("top5")})
         return items
 
     def pod(self, workload_id: str) -> dict:
@@ -123,7 +125,10 @@ class Scenario:
         d = json.loads((self.pod_results / f"{workload_id}.json").read_text())
         out = {"requests": d["requests"], "responses": dict(d["responses"]), "errors": dict(d["errors"]),
                "ran_at": d.get("sent_at"), "pod": d.get("pod"), "device": d["device"],
-               "partition": d.get("partition")}
+               "partition": d.get("partition"), "plan": d.get("plan"), "plan_request": d.get("plan_request"),
+               "image": d.get("image"), "top5": d.get("top5")}
+        if "1-2" not in out["responses"]:
+            out["errors"].pop("1-2", None)
         if "2-2" in out["responses"]:
             try:
                 out["responses"]["3-2"] = self.yr3(d["requests"]["2-1"]["request_id"])
@@ -176,12 +181,19 @@ def _reason(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def make_handler(scenario: Scenario, coz_viewer: Path):
+def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = unquote(self.path.split("?")[0])
             if path in ("/", "/index.html"):
                 return self._file(HERE / "index.html")
+            if path.startswith("/uploads/"):
+                return self._file(pipeline.UPLOADS / path[len("/uploads/"):], root=pipeline.UPLOADS)
+            if path == "/api/images":
+                return self._json([r.view() for r in runner.runs.values()])
+            if path.startswith("/api/image/"):
+                r = runner.runs.get(path[len("/api/image/"):])
+                return self._json(r.view()) if r else self._send(404, b"no such run", "text/plain")
             if path.startswith("/slides/"):
                 return self._file(HERE / path.lstrip("/"))
             if path.startswith("/coz-viewer/"):
@@ -218,6 +230,15 @@ def make_handler(scenario: Scenario, coz_viewer: Path):
             self._send(404, b"not found", "text/plain")
 
         def do_POST(self):
+            if self.path.startswith("/api/image"):   # 본문 = 이미지 파일, ?model=&name=
+                from urllib.parse import parse_qs, urlsplit
+                q = parse_qs(urlsplit(self.path).query)
+                data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                try:
+                    run = runner.start(data, (q.get("name") or ["image.jpg"])[0], (q.get("model") or ["resnet50"])[0])
+                except RuntimeError as exc:
+                    return self._send(409, str(exc).encode(), "text/plain; charset=utf-8")
+                return self._json(run.view())
             if self.path == "/api/scenario/run":
                 return self._json(scenario.run())
             self._send(404, b"not found", "text/plain")
@@ -262,7 +283,8 @@ def main() -> int:
         print(f"COZ 뷰어 없음: {viewer} (git clone https://github.com/plasma-umass/coz)", file=sys.stderr)
         return 1
     scenario = Scenario(args.grpc, args.yr3, ProfileStore(args.store), Path(args.pod_results))
-    httpd = ThreadingHTTPServer(("", args.port), make_handler(scenario, viewer))
+    runner = pipeline.Runner(args.grpc, scenario.store)
+    httpd = ThreadingHTTPServer(("", args.port), make_handler(scenario, viewer, runner))
     print(f"통합 화면 데모 http://localhost:{args.port}  (gRPC {args.grpc}, YR-3 {args.yr3})", flush=True)
     httpd.serve_forever()
     return 0
