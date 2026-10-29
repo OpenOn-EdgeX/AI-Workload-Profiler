@@ -211,18 +211,31 @@ const LIVE = {
     emphasize([1052], TAG);
   },
   36: (d) => {
-    const latest = new Map(); PROFILES.forEach((e) => latest.set(JSON.stringify(e.conditions), e));
-    const rows = [...latest.values()], kinds = rows.map((e) => e.conditions.kind);
+    // 저장소(YR-2)의 워크로드별 최신 프로파일 = 추론 행 4 개 자리 (웹 예시 · GPU MIG · NPU 파티션 · CPU 파드)
+    const latest = new Map(); PROFILES.forEach((e) => latest.set(e.workload_id, e));
+    const order = ["infer1", "infer-gpu", "infer-npu", "infer-cpu"];
+    const rows = [...latest.values()].sort((x, y) => (order.indexOf(x.workload_id) + 1 || 99) - (order.indexOf(y.workload_id) + 1 || 99));
+    const kinds = rows.map((e) => e.conditions.kind);
     setText(1574, `${new Set(rows.map((e) => e.conditions.model_id)).size}종`);
     setText(1575, `${kinds.filter((k) => k === "TRAIN").length} TRAIN · ${kinds.filter((k) => k === "INFER").length} INFER`);
     setText(1579, `${rows.length}건`);
-    const c = d.st.conditions || {};
-    setText(1618, `추론1 v${d.st.profile_version ?? "?"}`); setText(1619, c.model_id || "—");
-    setText(1620, c.kind || "—"); setText(1621, `${(c.precision || "").toUpperCase()} / ${c.input_shape?.[0] ?? "—"}`);
-    setText(1623, hhmm(d.st.created_at));
-    [1618, 1619, 1620, 1621, 1622, 1623].forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => go(37); } });
+    const where = (wid) => {                                      // 워크로드가 실제로 돈 장치 · 파티션
+      const w = WLS.find((x) => x.id === wid) || {};
+      if (w.source === "web") return "GPU (L40S)";
+      return { gpu: w.partition || "GPU", npu: `RNGD ${w.partition || ""}`, cpu: "CPU 4코어" }[w.device] || "—";
+    };
+    // deck 의 추론1 ~ 추론4 행 (배경, ID, 모델, 종류, 정밀도 / Batch, 디바이스, 생성 시각)
+    const slots = [[1617, 1618], [1625, 1626], [1633, 1634], [1641, 1642]];
+    slots.forEach(([bg, id0], i) => {
+      const e = rows[i]; if (!e) return;
+      const c = e.conditions, ids = [0, 1, 2, 3, 4, 5].map((k) => id0 + k);
+      setText(ids[0], `${e.workload_id} v${e.profile_version}`); setText(ids[1], c.model_id);
+      setText(ids[2], c.kind); setText(ids[3], `${c.precision.toUpperCase()} / ${c.input_shape[0]}`);
+      setText(ids[4], where(e.workload_id)); setText(ids[5], hhmm(e.created_at));
+      ids.forEach((sid) => { const x = el(sid); if (x) { x.classList.add("nav"); x.onclick = () => pick(e.workload_id, 37); } });
+    });
+    emphasize(slots.slice(0, rows.length).map(([bg]) => bg), TAG, "none");   // 채운 행 전체를 한 테두리로
     emphasize([1571, 1576], TAG);
-    emphasize([1617], TAG, "none");
   },
   37: (d) => {
     const v = `v${d.st.profile_version ?? "?"}`;
@@ -370,7 +383,9 @@ async function render() {
   fit();
 }
 const go = (n) => (location.hash = n);
-function pick(w) { WID = w; history.replaceState(null, "", `?w=${w}${location.hash}`); load(false); }
+function pick(w, toPage) {
+  WID = w; history.replaceState(null, "", `?w=${w}${toPage ? "#" + toPage : location.hash}`); load(false);
+}
 async function load(run) {
   S = null; bar();
   WLS = await (await fetch("/api/workloads")).json();
