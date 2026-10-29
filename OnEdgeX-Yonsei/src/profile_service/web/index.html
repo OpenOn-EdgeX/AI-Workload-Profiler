@@ -227,11 +227,17 @@ const LIVE = {
       setBox(bar, { width: Math.max((val / mx) * 171, 2) }); setBox(lab, { width: 46 }); setText(lab, f1(val, 2));
     });
     setText(1696, `필요 메모리 ${f1(d.need, 2)} GiB`);
-    const ch = el(1699), pick = ["2g", "3g", "7g"].map(d.part);  // deck 10 / 20 / 40 GiB
-    if (ch && pick.every(Boolean)) {
+    // 공간 구성별 p95 자리 = COZ (2-2 · 3-2 coz): 자원을 더 주면 이 요청의 실행 시간이 몇 % 줄어드나
+    setText(1698, "자원 추가 시 실행 개선율 (COZ, %)");
+    const ch = el(1699);
+    if (ch && d.pts.length) {
       const c = JSON.parse(ch.dataset.chart);
-      c.vals = pick.map((r) => r.latency_p95); c.labels = c.vals.map((x) => f1(x));
+      c.cats = d.pts.map((p) => `+${(p.x * 100).toFixed(0)}%`);
+      c.vals = d.pts.map((p) => p.cut); c.labels = c.vals.map((v) => f1(v));
+      c.min = 0; c.max = Math.max(10, Math.ceil(Math.max(...c.vals) * 1.5 / 5) * 5);
       ch.dataset.chart = JSON.stringify(c); drawChart(ch);
+    } else if (ch) {
+      ch.innerHTML = `<div style="padding:40px 10px;text-align:center;color:#595959;font-size:13px">COZ 결과 없음 — ${S.errors["2-2"] || ""}</div>`;
     }
     setText(1709, "torch (CUDA · cuBLAS · cuDNN)");
     setText(1715, `${hhmm(d.st.created_at)} / 조건 일치`);
