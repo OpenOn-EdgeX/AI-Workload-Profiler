@@ -239,3 +239,16 @@ def memory_parts(*, model_id: str, model_type: str, kind: str, input_shape: list
     return {"memory_mib": {"model": model_mib, "runtime_data": runtime_data_mib,
                            "train_state": train_state_mib, "runtime_base": RUNTIME_BASE_MIB[RUNTIME]},
             "flops_per_request": flops_per_request}
+
+
+def partition_times(*, model_id: str, model_type: str, input_shape: list[int], precision: str,
+                    device: str) -> list[dict]:
+    """파티션별 요청 1건 예상 실행 시간 (그래프 분석 x 자원 스펙 매핑, src/onnx/device_map.py). cv 만."""
+    if model_type != "cv" or len(input_shape) != 4:
+        raise ProfileError("파티션별 예상 실행 시간은 cv [배치, 채널, 높이, 너비] 만")
+    _analyzer()
+    import device_map
+    batch, _, height, width = input_shape
+    costs = device_map.node_costs(_cv_graph_path(model_id, height, width), "cv", batch=batch,
+                                  img_height=height, img_width=width, dtype=precision)
+    return [device_map.partition_time_ms(costs, device, p, precision) for p in device_map.DEVICES[device]["partitions"]]

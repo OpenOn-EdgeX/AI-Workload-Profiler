@@ -98,6 +98,14 @@ class Scenario:
             out["errors"]["memory"] = _reason(exc)
         out["stored"] = self.store.latest(w["workload_id"])
         out["measured"] = measured(self.sample_root / w["workload_id"])
+        # 파티션별 예상 실행 시간 (그래프 분석 x 자원 스펙 매핑): NPU 파드 = RNGD PE, 그 외 = PRO 6000 MIG
+        device = "RNGD" if out.get("device") == "npu" else "PRO6000"
+        try:
+            out["partition_times"] = graph_profile.partition_times(
+                model_id=profile_request["model_id"], model_type=profile_request["model_type"],
+                input_shape=w["input_shape"], precision=w["precision"], device=device)
+        except Exception as exc:
+            out["errors"]["partition_times"] = _reason(exc)
 
     def workloads(self) -> list[dict]:
         """k8s 워크로드 파드가 보낸 요청 (scripts/k8s/pod_requests.py -> <pod-results>/<workload_id>.json)."""
