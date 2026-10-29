@@ -63,8 +63,12 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_sampl
 
 - 요청 2-1: `request_id`, `model_id`, `model_type`, `workload` (1-1 과 같은 워크로드 정보).
 - 응답 2-2: `request_id`, `model_id`, `model_type`, `coz`, `plans` (`plans` 는 아직 빈 배열).
-- 위즈온텍 YR-3 (`--http-port`): `GET /profiles/{request_id}/coz` → `{request_id, model_id, model_type, coz}`,
-  2-2 와 같은 파일. 없는 request_id 는 404.
+- 위즈온텍 HTTP (`--http-port`, 명세 v8 위즈온텍 ↔ 연세대):
+  - YR-1 `GET /models` → `{items: [{model_id}]}` (결과가 저장된 모델)
+  - YR-2 `GET /profiles?model_id=<id>` → `{items: [{profile_id, condition, summary {flops_g, memory_mb, note}, created_at}]}`,
+    분석 조건(종류 · 정밀도 · 입력)마다 최신 1 건. 저장소의 결과만 돌려준다 (새로 분석하지 않음).
+    `memory_mb` 는 명세대로 10^6 bytes (1-2 의 `required_memory_mb` 는 MiB). `model_id` 가 없으면 400.
+  - YR-3 `GET /profiles/{request_id}/coz` → `{request_id, model_id, model_type, coz}`, 2-2 와 같은 파일. 없는 request_id 는 404.
 
 `coz` = 이 요청(request_id, pod 워크로드 하나)의 `.coz` 파일 내용 그대로 (libcoz 텍스트, `coz_request.py`).
 COZ 뷰어 ([plasma-umass/coz](https://github.com/plasma-umass/coz) `viewer/`) 를 고치지 않고 그대로 그린다:

@@ -7,6 +7,7 @@
 #   1-1 → 1-2  KETI      gRPC Profile
 #   2-1 → 2-2  KETI      gRPC Sample    coz = COZ 형식, selected = request_id
 #   3-1 → 3-2  위즈온텍  HTTP YR-3      GET /profiles/{request_id}/coz 의 coz == 2-2 coz, 없는 id 는 404
+#   YR-1 · YR-2 위즈온텍  HTTP          GET /models, GET /profiles?model_id= (1-2 와 같은 값)
 # 요청(입력)과 응답(출력) JSON 을 모두 출력하고, src/profile_service/spec_check.py 로
 # 명세 v8 표와 필드 하나씩 대조한다 (명세에 없는 필드 · 빠진 필드 · 형식이 다른 필드 = FAIL).
 #
@@ -126,6 +127,27 @@ else
 fi
 code=$(curl -s -o /dev/null -w '%{http_code}' "localhost:$HTTP_PORT/profiles/no-such-request/coz")
 [[ $code == 404 ]] && ok "없는 request_id → 404" || bad "없는 request_id → $code"
+
+# 6. YR-1 · YR-2 (위즈온텍, HTTP): 저장소에 있는 결과만 (1-1 이 위에서 저장함)
+MODEL=$(python -c "import json; print(json.load(open('$EX/resnet50_infer1.json'))['model_id'])")
+echo; echo "=================== YR-1  GET /models"
+code=$(curl -s -o "$OUT/yr1.json" -w '%{http_code}' "localhost:$HTTP_PORT/models")
+echo "  HTTP $code"
+[[ $code == 200 ]] && spec YR-1 "$OUT/yr1.json" || bad "YR-1 (HTTP $code)"
+python -c "import json, sys; assert {'model_id': sys.argv[2]} in json.load(open(sys.argv[1]))['items']" "$OUT/yr1.json" "$MODEL" \
+  && ok "YR-1 에 $MODEL 있음" || bad "YR-1 에 $MODEL 없음"
+echo; echo "=================== YR-2  GET /profiles?model_id=$MODEL"
+code=$(curl -s -o "$OUT/yr2.json" -w '%{http_code}' "localhost:$HTTP_PORT/profiles?model_id=$MODEL")
+echo "  HTTP $code"
+[[ $code == 200 ]] && spec YR-2 "$OUT/yr2.json" || bad "YR-2 (HTTP $code)"
+python - "$OUT/yr2.json" "$OUT/r12.json" <<'EOF2' && ok "YR-2 = 1-2 (연산량 · 메모리 같은 값, MB = 10^6 bytes)" || bad "YR-2 값 != 1-2"
+import json, sys
+items, rp = json.load(open(sys.argv[1]))["items"], json.load(open(sys.argv[2]))["profile"]["resource_profile"]
+assert any(abs(i["summary"]["flops_g"] - rp["flops_per_request"] / 1e9) < 1e-3
+           and abs(i["summary"]["memory_mb"] - rp["required_memory_mb"] * 2 ** 20 / 1e6) < 0.01 for i in items)
+EOF2
+code=$(curl -s -o /dev/null -w '%{http_code}' "localhost:$HTTP_PORT/profiles")
+[[ $code == 400 ]] && ok "model_id 없음 → 400" || bad "model_id 없음 → $code"
 
 echo
 [[ $fail == 0 ]] && echo "ALL PASS  (응답: $OUT/)" || { echo "FAILED  (서버 로그: $OUT/server.log)"; exit 1; }

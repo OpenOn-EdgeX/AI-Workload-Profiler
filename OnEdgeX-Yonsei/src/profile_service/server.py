@@ -14,7 +14,8 @@ Sample: 2-1 요청 -> 2-2 응답 {request_id, model_id, model_type, coz, plans}.
 기록으로 "자원을 더 주면 이 요청이 얼마나 빨라지나" 를 만든다. 기록이 없으면 NOT_FOUND.
 plans (민감도 & 성능 향상 예측)는 아직 빈 배열. 결과는 <--coz-dir>/<request_id>.coz (+ .meta.json) 에 남는다.
 
-YR-3 (위즈온텍, --http-port): GET /profiles/{request_id}/coz -> 그 JSON (2-2 와 같은 coz). 없으면 404.
+위즈온텍 (--http-port): YR-1 GET /models, YR-2 GET /profiles?model_id=, YR-3 GET /profiles/{request_id}/coz
+(2-2 와 같은 coz). YR-1 / YR-2 는 저장소에 있는 결과만 돌려준다.
 """
 from __future__ import annotations
 
@@ -115,24 +116,70 @@ def _coz_paths(coz_dir: Path, request_id: str) -> tuple[Path, Path]:
     return coz_dir / f"{stem}.coz", coz_dir / f"{stem}.meta.json"
 
 
-def serve_yr3(port: int, coz_dir: Path) -> None:
-    """위즈온텍 YR-3: GET /profiles/{request_id}/coz -> 2-2 와 같은 {request_id, model_id, model_type, coz}.
-    저장된 .coz 원본과 .meta.json 을 합쳐 명세 3-2 JSON 으로 보낸다."""
+def wizontech_models(store: ProfileStore) -> dict:
+    """YR-1 응답: 결과가 저장된 모델 목록."""
+    return {"items": [{"model_id": m} for m in sorted({e["conditions"]["model_id"] for e in store._entries()})]}
+
+
+def wizontech_profiles(store: ProfileStore, model_id: str) -> dict:
+    """YR-2 응답: 그 모델의 결과를 분석 조건마다 1 건 (조건별 최신). 저장된 결과만, 새로 분석하지 않는다."""
+    latest: dict = {}
+    for e in store._entries():
+        c = e["conditions"]
+        if c["model_id"] == model_id:
+            key = (c["kind"], c["precision"], tuple(c["input_shape"]))
+            if key not in latest or e["created_at"] >= latest[key]["created_at"]:
+                latest[key] = e
+    items = []
+    for (kind, precision, shape), e in sorted(latest.items()):
+        rp = e["profile"]["resource_profile"]
+        mib = rp["required_memory_mb"]
+        items.append({
+            "profile_id": e["profile_id"],
+            # 그래프 분석은 GPU 실행 모델 (torch) 기준
+            "condition": f"{'추론' if kind == 'INFER' else '학습'} / GPU / {precision.upper()} / "
+                         f"batch {shape[0]} / 입력 {json.dumps(list(shape), separators=(',', ':'))}",
+            "summary": {
+                "flops_g": round(rp["flops_per_request"] / 1e9, 3),
+                "memory_mb": round(mib * 2 ** 20 / 1e6, 2),
+                "note": f"배치 전체 연산량. 메모리는 그래프 분석 필요 메모리 합계({mib / 1024:.2f} GiB)를 "
+                        f"MB(10^6 bytes)로 환산.",
+            },
+            "created_at": e["created_at"],
+        })
+    return {"items": items}
+
+
+def serve_wizontech(port: int, coz_dir: Path, store: ProfileStore) -> None:
+    """위즈온텍 HTTP (명세 v8 위즈온텍 ↔ 연세대, URL 로 요청 구분):
+      YR-1  GET /models                        -> {items: [{model_id}]}
+      YR-2  GET /profiles?model_id=<id>        -> {items: [{profile_id, condition, summary, created_at}]}
+      YR-3  GET /profiles/{request_id}/coz     -> {request_id, model_id, model_type, coz} (2-2 와 같은 coz)
+    YR-3 은 저장된 .coz 원본과 .meta.json 을 합쳐 보낸다. 없는 request_id 는 404."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from urllib.parse import unquote
+    from urllib.parse import parse_qs, unquote, urlsplit
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            parts = self.path.split("?")[0].strip("/").split("/")
-            if len(parts) != 3 or parts[0] != "profiles" or parts[2] != "coz":
-                return self._send(404, b'{"error": "GET /profiles/{request_id}/coz"}')
-            coz_path, meta_path = _coz_paths(coz_dir, unquote(parts[1]))
-            if not coz_path.is_file():
-                return self._send(404, json.dumps({"error": f"없는 request_id: {unquote(parts[1])}"},
-                                                  ensure_ascii=False).encode())
-            body = {**json.loads(meta_path.read_text(encoding="utf-8")),
-                    "coz": coz_path.read_text(encoding="utf-8")}
-            self._send(200, json.dumps(body, ensure_ascii=False, indent=2).encode())
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path.strip("/").split("/")]
+            if parts == ["models"]:
+                return self._json(200, wizontech_models(store))
+            if parts == ["profiles"]:
+                model_id = (parse_qs(url.query).get("model_id") or [""])[0]
+                if not model_id:
+                    return self._json(400, {"error": "GET /profiles?model_id=<model_id>"})
+                return self._json(200, wizontech_profiles(store, model_id))
+            if len(parts) == 3 and parts[0] == "profiles" and parts[2] == "coz":
+                coz_path, meta_path = _coz_paths(coz_dir, parts[1])
+                if not coz_path.is_file():
+                    return self._json(404, {"error": f"없는 request_id: {parts[1]}"})
+                return self._json(200, {**json.loads(meta_path.read_text(encoding="utf-8")),
+                                        "coz": coz_path.read_text(encoding="utf-8")})
+            self._json(404, {"error": "GET /models | /profiles?model_id= | /profiles/{request_id}/coz"})
+
+        def _json(self, code, body):
+            self._send(code, json.dumps(body, ensure_ascii=False, indent=2).encode())
 
         def _send(self, code, data):
             self.send_response(code)
@@ -146,7 +193,7 @@ def serve_yr3(port: int, coz_dir: Path) -> None:
 
     httpd = ThreadingHTTPServer(("", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    print(f"YR-3 HTTP on :{port}, coz {coz_dir}", flush=True)
+    print(f"위즈온텍 HTTP (YR-1 / YR-2 / YR-3) on :{port}, coz {coz_dir}", flush=True)
 
 
 def main() -> int:
@@ -160,13 +207,13 @@ def main() -> int:
     ap.add_argument("--coz-dir", default=os.environ.get("ONEDGEX_COZ_DIR", str(DEFAULT_COZ_DIR)),
                     help="request_id 마다 <dir>/<request_id>.coz + .meta.json (기본: outputs/coz)")
     ap.add_argument("--http-port", type=int, default=None,
-                    help="위즈온텍 YR-3 HTTP (GET /profiles/{request_id}/coz), 없으면 끔")
+                    help="위즈온텍 HTTP: YR-1 /models, YR-2 /profiles?model_id=, YR-3 /profiles/{request_id}/coz (없으면 끔)")
     args = ap.parse_args()
 
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=args.workers))
     service = ProfileService(ProfileStore(args.store), args.sample_root, args.coz_dir)
     if args.http_port:
-        serve_yr3(args.http_port, Path(args.coz_dir))
+        serve_wizontech(args.http_port, Path(args.coz_dir), service.store)
     pb_grpc.add_ProfileServiceServicer_to_server(service, server)
     server.add_insecure_port(f"[::]:{args.port}")
     server.start()

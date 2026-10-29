@@ -52,6 +52,11 @@ SPEC = {
     "2-2": {"request_id": "string", "model_id": "string", "model_type": "string", "coz": "coz",
             "plans": [PLAN]},
     "3-2": {"request_id": "string", "model_id": "string", "model_type": "string", "coz": "coz"},
+    # 위즈온텍 ↔ 연세대 1-2 (YR-1), 2-2 (YR-2)
+    "YR-1": {"items": [{"model_id": "string"}]},
+    "YR-2": {"items": [{"profile_id": "string", "condition": "string",
+                        "summary": {"flops_g": "float (null 가능)", "memory_mb": "float (null 가능)", "note": "string"},
+                        "created_at": "string"}]},
 }
 # coz = .coz 파일 내용 (libcoz 텍스트): 줄마다 type 과 그 type 의 key=value
 COZ_KEYS = {
@@ -77,6 +82,8 @@ TITLE = {
     "2-1": "2-1) 샘플링 기반 성능 향상 예측 프로파일링 요청 (Keti -> 연세대)",
     "2-2": "2-2) 샘플링 기반 성능 향상 예측 프로파일링 응답 (연세대 -> Keti)",
     "3-2": "3-2) 상세 분석 차트 응답 (YR-3, 연세대 -> 위즈온텍)",
+    "YR-1": "위즈온텍 1-2) 모델 목록 응답 (YR-1, 연세대 -> 위즈온텍)",
+    "YR-2": "위즈온텍 2-2) 프로파일 결과 응답 (YR-2, 연세대 -> 위즈온텍)",
 }
 
 
