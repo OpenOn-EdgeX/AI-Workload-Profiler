@@ -242,7 +242,7 @@ const LIVE = {
       c.xs = d.pts.map((p) => p.x); c.xmax = 1; c.xticks = [0, 0.25, 0.5, 0.75, 1];
       c.vals = d.pts.map((p) => p.cut); c.labels = c.vals.map((v) => f1(v) + "%");
       c.min = 0; c.max = Math.max(10, Math.ceil(Math.max(...c.vals) * 1.5 / 5) * 5);
-      c.xtitle = "더 주는 자원 (장치 전체 대비)"; c.ytitle = "실행 시간 단축 (%)";
+      c.xtitle = "Resource"; c.ytitle = "Virtual speedup (%)";
       ch.dataset.chart = JSON.stringify(c); drawChart(ch);
     } else if (ch) {
       ch.innerHTML = `<div style="padding:40px 10px;text-align:center;color:#595959;font-size:13px">COZ 결과 없음 — ${S.errors["2-2"] || ""}</div>`;
