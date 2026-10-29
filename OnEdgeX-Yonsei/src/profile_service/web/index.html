@@ -488,16 +488,22 @@ function renderLive() {
       <td class="who">${st.who}</td><td><b>${st.title}</b><br>${stepSummary(st)}</td><td class="ms">${st.ms != null ? (st.ms / 1000).toFixed(1) + " s" : ""}</td></tr>`).join("") : "";
   const res = RUN?.result?.top5 ? `<ol>${RUN.result.top5.map(([c, p]) => `<li>${c} — ${(p * 100).toFixed(1)}%</li>`).join("")}</ol>` : "";
   $("#live").innerHTML = `<h3>실제 실행 <span class="sub">이미지 한 장 → KETI 대기열 → 연세대 1-1 → 성균관대 계획안 → KETI 승인 · HAMi MIG → 파드 추론 (xpu_perf) → 2-1 COZ</span></h3>
-    <div class="ctl"><input type="file" id="imgfile" accept="image/*"> 추론 모델 <select id="imgmodel">${opts}</select>
+    <div class="ctl"><input type="file" id="imgfile" accept="image/*" onchange="preview(this)">
+      <span style="color:#595959">(안 고르면 샘플 사진)</span> 추론 모델 <select id="imgmodel">${opts}</select>
       <button id="imgrun" ${busy ? "disabled" : ""} onclick="startRun()">${busy ? "실행 중…" : "실행"}</button>
       ${RUN ? `<span style="color:#595959">${RUN.id}${RUN.error ? ` · <b style="color:#C5221F">실패</b>` : RUN.result ? " · 완료 → 아래 화면이 이 요청 값" : ""}</span>` : ""}</div>
-    ${RUN ? `<div class="row"><table>${steps}</table><div><img src="${RUN.image}" alt="">${res}</div></div>` : ""}`;
+    ${RUN ? `<div class="row"><table>${steps}</table><div><img src="${RUN.image}" alt="">${res}</div></div>`
+          : `<div class="row"><div style="color:#595959;align-self:center">실행을 누르면 오른쪽 사진으로 7 단계가 실제로 돈다</div>
+             <div><img id="imgprev" src="/sample.jpg" alt="샘플"></div></div>`}`;
   $("#live").style.width = $("#frame").style.width;
 }
+function preview(input) {   // 고른 파일을 실행 전에 보여 줌
+  const img = $("#imgprev"); if (img && input.files[0]) img.src = URL.createObjectURL(input.files[0]);
+}
 async function startRun() {
-  const f = $("#imgfile").files[0];
-  if (!f) return alert("이미지를 고르세요");
-  const r = await fetch(`/api/image?model=${$("#imgmodel").value}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+  const f = $("#imgfile").files[0];   // 안 고르면 기본 샘플 (서버의 web/sample.jpg)
+  const r = await fetch(`/api/image?model=${$("#imgmodel").value}&name=${encodeURIComponent(f ? f.name : "sample.jpg")}`,
+                        { method: "POST", body: f || "" });
   if (!r.ok) return alert(await r.text());
   RUN = await r.json(); renderLive(); poll();
 }

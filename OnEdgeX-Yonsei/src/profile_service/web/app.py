@@ -187,6 +187,8 @@ def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"
             path = unquote(self.path.split("?")[0])
             if path in ("/", "/index.html"):
                 return self._file(HERE / "index.html")
+            if path == "/sample.jpg":
+                return self._file(HERE / "sample.jpg")
             if path.startswith("/uploads/"):
                 return self._file(pipeline.UPLOADS / path[len("/uploads/"):], root=pipeline.UPLOADS)
             if path == "/api/images":
@@ -234,8 +236,11 @@ def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"
                 from urllib.parse import parse_qs, urlsplit
                 q = parse_qs(urlsplit(self.path).query)
                 data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                name = (q.get("name") or ["image.jpg"])[0]
+                if not data:   # 파일을 안 고르면 기본 샘플 (web/sample.jpg, 기타 사진)
+                    data, name = (HERE / "sample.jpg").read_bytes(), "sample.jpg"
                 try:
-                    run = runner.start(data, (q.get("name") or ["image.jpg"])[0], (q.get("model") or ["resnet50"])[0])
+                    run = runner.start(data, name, (q.get("model") or ["resnet50"])[0])
                 except RuntimeError as exc:
                     return self._send(409, str(exc).encode(), "text/plain; charset=utf-8")
                 return self._json(run.view())
