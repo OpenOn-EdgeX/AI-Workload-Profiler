@@ -10,8 +10,8 @@
 # 요청(입력)과 응답(출력) JSON 을 모두 출력하고, src/profile_service/spec_check.py 로
 # 명세 v8 표와 필드 하나씩 대조한다 (명세에 없는 필드 · 빠진 필드 · 형식이 다른 필드 = FAIL).
 #
-# 결과: r12.json (1-2), r22.json (2-2), r32.json (3-2), r22.coz (2-2 coz 원본, COZ 뷰어용),
-#       coz/<request_id>.json (서버가 YR-3 로 내주는 파일)
+# 결과: r12.json (1-2), r22.json (2-2), r32.json (3-2) = 주고받은 JSON,
+#       coz/<request_id>.coz = 서버가 저장한 COZ 원본 (COZ 뷰어 Load Profile 로 바로 열림)
 # 워크로드 기록: L40S 에서 resnet50 [1,3,224,224] fp32 추론 100 번을 xpuperf 로 돌린 것
 #   → outputs/samples/infer1 (2-1 의 workload_id). 응답은 outputs/test_profile_service/ 에 남는다.
 #
@@ -103,12 +103,14 @@ EOF2
 else
   bad "Sample 호출"
 fi
-# COZ 뷰어에 바로 올리는 원본 파일 (2-2 coz 문자열 그대로)
-python -c "import json, sys; r = json.load(open(sys.argv[1])); open(sys.argv[2], 'w').write(r['coz'])" \
-  "$OUT/r22.json" "$OUT/r22.coz" && echo "--- COZ 원본: $OUT/r22.coz (https://plasma-umass.org/coz 에서 Load Profile)"
+RID=$(python -c "import json; print(json.load(open('$EX/resnet50_sample1.json'))['request_id'])")
+if [[ -f $OUT/coz/$RID.coz ]] && python -c "import json, sys; assert json.load(open(sys.argv[1]))['coz'] == open(sys.argv[2]).read()" "$OUT/r22.json" "$OUT/coz/$RID.coz"; then
+  ok "COZ 원본 저장: $OUT/coz/$RID.coz (= 2-2 coz, COZ 뷰어 Load Profile 로 바로 열림)"
+else
+  bad "COZ 원본 $OUT/coz/$RID.coz"
+fi
 
 # 5. 3-1 → 3-2 (위즈온텍 YR-3, HTTP)
-RID=$(python -c "import json; print(json.load(open('$EX/resnet50_sample1.json'))['request_id'])")
 echo; echo "=================== 3-1 → 3-2  HTTP YR-3"
 echo "--- 3-1) GET http://localhost:$HTTP_PORT/profiles/$RID/coz"
 code=$(curl -s -o "$OUT/r32.json" -w '%{http_code}' "localhost:$HTTP_PORT/profiles/$RID/coz")

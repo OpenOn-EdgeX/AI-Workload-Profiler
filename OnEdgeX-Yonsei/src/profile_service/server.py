@@ -99,20 +99,25 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
             coz = request_coz(recording, request.request_id)
         except ValueError as exc:
             context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
-        # YR-3 응답 본문 그대로 저장 (request_id 하나 = 파일 하나)
-        body = {"request_id": request.request_id, "model_id": request.model_id,
-                "model_type": request.model_type, "coz": coz}
+        # 저장 = COZ 원본 <request_id>.coz (뷰어에 그대로 올리는 파일) + 모델 정보 <request_id>.meta.json.
+        # COZ 뷰어는 모르는 줄이 있으면 Invalid Profile 이라 모델 정보는 .coz 에 넣지 않는다
+        meta = {"request_id": request.request_id, "model_id": request.model_id,
+                "model_type": request.model_type}
+        coz_path, meta_path = _coz_paths(self.coz_dir, request.request_id)
         self.coz_dir.mkdir(parents=True, exist_ok=True)
-        _coz_path(self.coz_dir, request.request_id).write_text(json.dumps(body, ensure_ascii=False))
-        return pb.SampleResponse(**body)
+        coz_path.write_text(coz, encoding="utf-8")
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return pb.SampleResponse(**meta, coz=coz)
 
 
-def _coz_path(coz_dir: Path, request_id: str) -> Path:
-    return coz_dir / (request_id.replace("/", "_") + ".json")
+def _coz_paths(coz_dir: Path, request_id: str) -> tuple[Path, Path]:
+    stem = request_id.replace("/", "_")
+    return coz_dir / f"{stem}.coz", coz_dir / f"{stem}.meta.json"
 
 
 def serve_yr3(port: int, coz_dir: Path) -> None:
-    """위즈온텍 YR-3: GET /profiles/{request_id}/coz -> 2-2 와 같은 {request_id, model_id, model_type, coz}."""
+    """위즈온텍 YR-3: GET /profiles/{request_id}/coz -> 2-2 와 같은 {request_id, model_id, model_type, coz}.
+    저장된 .coz 원본과 .meta.json 을 합쳐 명세 3-2 JSON 으로 보낸다."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import unquote
 
@@ -121,11 +126,13 @@ def serve_yr3(port: int, coz_dir: Path) -> None:
             parts = self.path.split("?")[0].strip("/").split("/")
             if len(parts) != 3 or parts[0] != "profiles" or parts[2] != "coz":
                 return self._send(404, b'{"error": "GET /profiles/{request_id}/coz"}')
-            path = _coz_path(coz_dir, unquote(parts[1]))
-            if not path.is_file():
+            coz_path, meta_path = _coz_paths(coz_dir, unquote(parts[1]))
+            if not coz_path.is_file():
                 return self._send(404, json.dumps({"error": f"없는 request_id: {unquote(parts[1])}"},
                                                   ensure_ascii=False).encode())
-            self._send(200, path.read_bytes())
+            body = {**json.loads(meta_path.read_text(encoding="utf-8")),
+                    "coz": coz_path.read_text(encoding="utf-8")}
+            self._send(200, json.dumps(body, ensure_ascii=False).encode())
 
         def _send(self, code, data):
             self.send_response(code)

@@ -70,7 +70,8 @@ python src/profile_service/client.py src/profile_service/examples/resnet50_sampl
 `XPUPERF_OUT=<--sample-root>/<workload_id>` 로 돌린 기록에서, 바쁜 쪽 장치(GPU / NPU) 작업을
 coupled replay (`scripts/k8s/causal.py`) 로 다시 돌려 파티션을 k 배로 주면 요청 처리 시간이 얼마나
 줄어드나를 잰다. `speedup` = 더 주는 자원 (장치 전체 대비: MIG 슬라이스 1개 = 0.25, NPU PE 1개 = 0.125),
-`selected` = request_id. 결과는 `<--coz-dir>/<request_id>.json` (YR-3 응답 본문). 기록이 없으면 `NOT_FOUND`.
+`selected` = request_id. 저장은 `<--coz-dir>/<request_id>.coz` (COZ 원본, 뷰어에 그대로 올림) +
+`<request_id>.meta.json` (model_id, model_type). YR-3 는 둘을 합쳐 3-2 JSON 으로 보낸다. 기록이 없으면 `NOT_FOUND`.
 COZ 뷰어는 delta 합이 5 미만인 점을 버리므로 점마다 같은 experiment 를 5 줄 쓴다 (줄마다 delta=1,
 duration = 요청 처리 시간). Minimum Points 는 뷰어가 점 개수(GPU 4, NPU 2 등)에 맞춰 자동으로 낮춘다.
 
