@@ -77,22 +77,11 @@ message SampleResponse {
   string request_id = 1;
   string model_id = 2;
   string model_type = 3;
-  // 이 요청의 COZ 결과 = COZ 레코드 배열. 한 줄에 하나씩 쓰면 그대로 .coz 파일
-  // (https://github.com/plasma-umass/coz 뷰어로 그림): x = 더 주는 자원 (장치 전체 대비),
-  // y = 이 요청의 처리 시간 단축. 위즈온텍 YR-3 와 같은 내용
-  repeated CozRecord coz = 4;
+  // 이 요청의 .coz 파일 내용 그대로 (libcoz 텍스트). 그대로 파일로 쓰면 COZ 뷰어
+  // (https://github.com/plasma-umass/coz) 로 그려진다: x = 더 주는 자원 (장치 전체 대비),
+  // y = 이 요청의 처리 시간 단축. 위즈온텍 YR-3 와 같은 파일
+  string coz = 4;
   repeated Plan plans = 5;          // 민감도 & 성능 향상 예측 (아직 빈 배열)
-}
-
-// COZ 레코드 하나 (type 마다 쓰는 필드가 다르다)
-message CozRecord {
-  string type = 1;                  // "startup" | "experiment" | "progress-point"
-  optional int64 time = 2;          // startup: 시작 시각, ns
-  optional string selected = 3;     // experiment: request_id
-  optional double speedup = 4;      // experiment: 더 주는 자원 (장치 전체 대비)
-  optional int64 duration = 5;      // experiment: 요청 처리 시간 합, ns
-  optional string name = 6;         // progress-point: "request_latency"
-  optional int64 delta = 7;         // progress-point: 처리한 요청 수
 }
 
 // plans(계획안) - 민감도 & 성능 향상 예측 정보

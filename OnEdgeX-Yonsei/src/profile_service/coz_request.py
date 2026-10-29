@@ -10,13 +10,13 @@ x (COZ speedup) = 추가로 주는 자원, 장치 전체 대비:
   NPU  PE 1개 = 1/8, 기록의 PE 묶음(npu_counters 의 pe ~ pe_end) 의 배수
 장치 전체를 넘는 점은 넣지 않는다. y 는 COZ 뷰어가 duration / delta 를 x=0 과 비교해 낸다.
 
-형식: COZ 레코드 객체 배열 (JSON 응답의 coz). .coz 파일은 한 줄에 객체 하나 (JSON lines) 로 쓰고,
-COZ 뷰어가 { 로 시작하는 줄을 JSON 레코드로 읽으므로 그대로 그려진다.
-  {"type": "startup", "time": ns}
-  {"type": "experiment", "selected": request_id, "speedup": x, "duration": ns}
-  {"type": "progress-point", "name": "request_latency", "delta": 5}
+형식: coz = .coz 파일 내용 그대로 (libcoz 텍스트, 한 줄에 레코드 하나, 탭 구분). JSON 응답의 coz 문자열을
+그대로 파일로 쓰면 COZ 뷰어 Load Profile 로 열린다 (뷰어 수정 없이).
+  startup         time=<ns>
+  experiment      selected=<request_id>  speedup=<x>  duration=<ns>  selected-samples=<n>
+  progress-point  name=request_latency  type=source  delta=<n>
 COZ 뷰어는 delta 가 5 미만인 점을 버리므로 (viewer/ts/profile.ts MIN_DELTA) 점마다 replay 결과로
-요청 5 번을 처리한 것으로 쓴다: duration = 요청 처리 시간 x 5, delta = 5 (뷰어의 y = duration / delta).
+요청 5 건을 처리한 것으로 쓴다: duration = 요청 처리 시간 x 5, delta = 5 (뷰어의 y = duration / delta).
 """
 from __future__ import annotations
 
@@ -43,8 +43,8 @@ def _npu_pes(recording: Path) -> int:
     return NPU_PES
 
 
-def request_coz(recording: Path, request_id: str, gpu_slices: int = 4) -> list[dict]:
-    """이 요청의 COZ 레코드 배열 (selected = request_id)."""
+def request_coz(recording: Path, request_id: str, gpu_slices: int = 4) -> str:
+    """이 요청의 .coz 파일 내용 (selected = request_id)."""
     gpu, npu = causal.load_trace(str(recording), npu=False), causal.load_trace(str(recording), npu=True)
     busy = lambda recs: sum(r[2] - r[1] for r in recs)
     use_npu = busy(npu) > busy(gpu)
@@ -61,19 +61,11 @@ def request_coz(recording: Path, request_id: str, gpu_slices: int = 4) -> list[d
     cuts = sorted({round(1 - 1 / k, 4) for k in steps})
     saved, _info = causal.coupled_replay(recs, cuts)
     span_ns = max(r[2] for r in recs) - min(r[0] for r in recs)
-    records = [{"type": "startup", "time": min(r[0] for r in recs)}]
+    n = VIEWER_MIN_DELTA
+    lines = [f"startup\ttime={min(r[0] for r in recs)}"]
     for k in steps:
         save_ns = saved[round(1 - 1 / k, 4)] - saved[0.0]
-        records += [{"type": "experiment", "selected": request_id, "speedup": round((k - 1) * share, 4),
-                     "duration": int(span_ns - save_ns) * VIEWER_MIN_DELTA},
-                    {"type": "progress-point", "name": PROGRESS_POINT, "delta": VIEWER_MIN_DELTA}]
-    return records
-
-
-def coz_text(records: list[dict]) -> str:
-    """.coz 파일 (한 줄에 레코드 하나, COZ 뷰어 Load Profile 로 그대로 열림)."""
-    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
-
-
-def read_coz(text: str) -> list[dict]:
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+        lines += [f"experiment\tselected={request_id}\tspeedup={(k - 1) * share:.4f}"
+                  f"\tduration={int(span_ns - save_ns) * n}\tselected-samples={n}",
+                  f"progress-point\tname={PROGRESS_POINT}\ttype=source\tdelta={n}"]
+    return "\n".join(lines) + "\n"

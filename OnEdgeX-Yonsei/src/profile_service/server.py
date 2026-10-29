@@ -29,7 +29,7 @@ import grpc
 
 import onedgex_profile_pb2 as pb
 import onedgex_profile_pb2_grpc as pb_grpc
-from coz_request import coz_text, read_coz, request_coz
+from coz_request import request_coz
 from graph_profile import ProfileError, resource_profile
 from partition_predictions import partition_predictions
 from profile_store import ProfileStore
@@ -105,9 +105,9 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
                 "model_type": request.model_type}
         coz_path, meta_path = _coz_paths(self.coz_dir, request.request_id)
         self.coz_dir.mkdir(parents=True, exist_ok=True)
-        coz_path.write_text(coz_text(coz), encoding="utf-8")
+        coz_path.write_text(coz, encoding="utf-8")
         meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        return pb.SampleResponse(**meta, coz=[pb.CozRecord(**r) for r in coz])
+        return pb.SampleResponse(**meta, coz=coz)
 
 
 def _coz_paths(coz_dir: Path, request_id: str) -> tuple[Path, Path]:
@@ -131,7 +131,7 @@ def serve_yr3(port: int, coz_dir: Path) -> None:
                 return self._send(404, json.dumps({"error": f"없는 request_id: {unquote(parts[1])}"},
                                                   ensure_ascii=False).encode())
             body = {**json.loads(meta_path.read_text(encoding="utf-8")),
-                    "coz": read_coz(coz_path.read_text(encoding="utf-8"))}
+                    "coz": coz_path.read_text(encoding="utf-8")}
             self._send(200, json.dumps(body, ensure_ascii=False, indent=2).encode())
 
         def _send(self, code, data):
