@@ -15,6 +15,7 @@ Kueue 대기열이나 실행 중인 워크로드의 Pod 가 요청하면, 그래
 | `server.py` / `client.py` | 서버 / 요청 JSON 을 보내는 클라이언트 |
 | `spec_check.py` | 요청 / 응답 JSON 을 명세 v8 표와 필드 하나씩 대조 (`scripts/test_profile_service.sh` 가 씀) |
 | `examples/` | 1-1 요청 예시 (cv 추론, cv 학습, llm) |
+| `web/` | 통합 화면 데모 (KETI 9월 deck 의 위즈온텍 화면을 localhost 웹으로, 연세대 칸만 실제 서비스 연결) |
 | `gen_proto.sh` | proto 수정 뒤 `*_pb2*.py` 재생성 |
 
 ## 실행
@@ -99,6 +100,20 @@ Minimum Points 는 뷰어가 점 개수(GPU 4, NPU 2 등)에 맞춰 자동으로
 
 저장: `<--coz-dir>/<request_id>.coz` (= `coz` 값 그대로) + `<request_id>.meta.json` (model_id, model_type;
 뷰어는 모르는 줄이 있으면 Invalid Profile 이라 분리). YR-3 는 둘을 합쳐 3-2 JSON 으로 보낸다.
+
+## 통합 화면 데모 (`web/`)
+
+KETI 9월 deck 의 위즈온텍 통합 화면(p.19 통합 상세, p.20 분석 · 계획, p.22 운영 · 관측, p.36 모델 프로파일,
+p.37 분석 결과, p.38 특화 분석 요청, p.48 데이터 연결, p.28 연계표)을 같은 구성으로 그린 웹.
+연세대 칸(주황 테두리)은 위 서버에 실제로 1-1 · 2-1 을 보내고 YR-3 로 받은 값이고, 다른 기관 칸은 deck 의 설계 예시 값이다.
+COZ 그래프는 plasma-umass/coz 뷰어를 고치지 않고 띄워 3-2 의 `coz` 를 그대로 넘긴다.
+
+```bash
+python src/profile_service/server.py --port 50051 --http-port 8061 &
+python src/profile_service/web/app.py --port 8090     # http://localhost:8090
+```
+
+메모리 구성(모델 가중치 / 실행 데이터 / torch 기본)은 `graph_profile.memory_parts` — `required_memory_mb` 와 같은 계산의 항목별 값.
 
 ## partition_predictions (성균관대 통합)
 

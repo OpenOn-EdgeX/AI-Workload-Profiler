@@ -196,6 +196,15 @@ def _llm_profile(graph_path: str, input_shape: list[int], precision: str) -> tup
 def resource_profile(*, model_id: str, model_type: str, kind: str, input_shape: list[int],
                      precision: str) -> dict[str, int]:
     """1-2 profile.resource_profile {required_memory_mb, flops_per_request}. 분석할 수 없으면 ProfileError."""
+    parts = memory_parts(model_id=model_id, model_type=model_type, kind=kind,
+                         input_shape=input_shape, precision=precision)
+    return {"required_memory_mb": int(round(sum(parts["memory_mib"].values()))),
+            "flops_per_request": int(round(parts["flops_per_request"]))}
+
+
+def memory_parts(*, model_id: str, model_type: str, kind: str, input_shape: list[int],
+                 precision: str) -> dict:
+    """필요 메모리 구성 (MiB): {memory_mib: {model, runtime_data, train_state, runtime_base}, flops_per_request}."""
     if kind not in KINDS:
         raise ProfileError(f"workload.kind={kind}: INFER / TRAIN 중 하나")
     if precision not in PRECISIONS:
@@ -227,6 +236,6 @@ def resource_profile(*, model_id: str, model_type: str, kind: str, input_shape: 
     else:
         raise ProfileError(f"model_type={model_type}: 그래프 분석은 cv / llm 만 지원")
 
-    required_memory_mib = model_mib + runtime_data_mib + train_state_mib + RUNTIME_BASE_MIB[RUNTIME]
-    return {"required_memory_mb": int(round(required_memory_mib)),
-            "flops_per_request": int(round(flops_per_request))}
+    return {"memory_mib": {"model": model_mib, "runtime_data": runtime_data_mib,
+                           "train_state": train_state_mib, "runtime_base": RUNTIME_BASE_MIB[RUNTIME]},
+            "flops_per_request": flops_per_request}

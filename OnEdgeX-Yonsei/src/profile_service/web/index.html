@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>통합 관리 플랫폼</title>
+<style>
+  :root {
+    --navy: #151F6A; --blue: #0057BF; --blue-l: #E1EFFF; --bg: #F3F7FD; --line: #C9DDF7;
+    --ink: #262626; --sub: #595959; --mute: #9AA3B5;
+    --ours: #E8710A; --ours-l: #FFF3E8; --ok: #1E8E3E; --warn: #C5221F;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 Pretendard, "Malgun Gothic", "Noto Sans KR", "Apple SD Gothic Neo", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 20px;
+           background: #fff; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header .logo { font-weight: 800; color: var(--blue); letter-spacing: .5px; }
+  header h1 { margin: 0; font-size: 17px; font-weight: 700; color: var(--navy); }
+  header .sp { flex: 1; }
+  .badge { font-size: 12px; padding: 3px 10px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--sub); }
+  .badge.ours { border-color: var(--ours); color: var(--ours); background: var(--ours-l); font-weight: 700; }
+  .wrap { display: flex; min-height: calc(100vh - 52px); }
+  nav { width: 168px; flex: none; background: #fff; border-right: 1px solid var(--line); padding: 14px 6px; }
+  nav a { display: block; padding: 6px 12px; margin: 2px 0; border-radius: 4px; color: var(--ink);
+          text-decoration: none; border-left: 3px solid transparent; }
+  nav a.on { background: var(--blue-l); border-left-color: var(--blue); font-weight: 700; }
+  nav a.off { color: var(--mute); pointer-events: none; }
+  nav a .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ours); margin-left: 6px; vertical-align: middle; }
+  nav .foot { margin: 22px 12px 0; font-size: 12px; color: var(--sub); }
+  main { flex: 1; padding: 18px 22px 40px; min-width: 0; }
+  .crumb { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .crumb h2 { margin: 0; font-size: 18px; font-weight: 700; }
+  .crumb .sp { flex: 1; }
+  .pill { background: var(--blue-l); color: var(--blue); padding: 3px 12px; border-radius: 4px; font-size: 13px; font-weight: 600; }
+  button { font: inherit; border: 1px solid var(--blue); background: #fff; color: var(--blue); border-radius: 4px; padding: 4px 12px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .grid { display: grid; gap: 14px; }
+  .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; min-width: 0; }
+  .card h3 { margin: 0 0 10px; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .card h3 .sp { flex: 1; }
+  .card.ours { border: 2px solid var(--ours); box-shadow: 0 0 0 4px var(--ours-l); position: relative; }
+  .tag { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
+  .tag.ours { background: var(--ours); color: #fff; }
+  .tag.ex { background: #EEF1F6; color: var(--sub); font-weight: 500; }
+  .tag.live::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #fff; margin-right: 5px; vertical-align: 1px; animation: blink 1.6s infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .how { margin-top: 10px; padding: 7px 10px; background: var(--ours-l); border-radius: 4px; font-size: 12.5px; color: #8A4200; }
+  .how b { color: var(--ours); }
+  .big { font-size: 26px; font-weight: 800; color: var(--navy); }
+  .big small { font-size: 14px; font-weight: 600; color: var(--sub); margin-left: 4px; }
+  .ours .big { color: var(--ours); }
+  .muted { color: var(--sub); font-size: 12.5px; }
+  .bar { display: grid; grid-template-columns: 124px 1fr 76px; align-items: center; gap: 10px; margin: 8px 0; }
+  .bar .t { height: 16px; background: var(--bg); border-radius: 2px; overflow: hidden; }
+  .bar .f { height: 100%; background: var(--blue); }
+  .ours .bar .f { background: var(--ours); }
+  .bar .v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { background: var(--blue-l); text-align: left; padding: 6px 8px; font-weight: 600; }
+  td { padding: 6px 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  tr.ours td { background: var(--ours-l); }
+  tr.ours td:first-child { box-shadow: inset 3px 0 0 var(--ours); }
+  td.num, th.num { text-align: right; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--blue); font-size: 12.5px; }
+  pre { margin: 6px 0 0; padding: 10px; background: #0F1530; color: #DDE6FF; border-radius: 4px; font-size: 12px;
+        max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+  iframe { width: 100%; height: 470px; border: 1px solid var(--line); border-radius: 4px; background: #0d1117; }
+  .flow { display: flex; gap: 8px; align-items: stretch; }
+  .flow .st { flex: 1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; }
+  .flow .st.ours { border: 2px solid var(--ours); background: var(--ours-l); }
+  .flow .ar { align-self: center; color: var(--mute); }
+  .st .who { font-size: 12px; color: var(--sub); }
+  .st .val { font-size: 20px; font-weight: 800; color: var(--navy); }
+  .st.ours .val { color: var(--ours); }
+  .ok { color: var(--ok); font-weight: 700; }
+  .bad { color: var(--warn); font-weight: 700; }
+  .legend { display: flex; gap: 16px; font-size: 12.5px; color: var(--sub); margin: -4px 0 12px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+  .err { padding: 10px 12px; border: 1px solid var(--warn); background: #FDECEA; color: var(--warn); border-radius: 4px; margin-bottom: 12px; }
+  .loading { padding: 60px; text-align: center; color: var(--sub); }
+  svg text { font-family: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">KETRIS</span>
+  <h1 id="title">통합 관리 플랫폼</h1>
+  <span class="sp"></span>
+  <span class="badge ours">● 연세대 칸 = 실제 서비스 연결</span>
+  <span class="badge">그 외 = 설계 예시 · 실측 아님</span>
+</header>
+<div class="wrap">
+  <nav id="nav"></nav>
+  <main id="main"><div class="loading">연세대 서비스에 1-1 · 2-1 요청을 보내는 중…</div></main>
+</div>
+
+<script>
+const PAGES = [
+  ["현황", null], ["워크로드", "workload"], ["프로파일", "profiles"], ["분석 요청", "request"],
+  ["매칭·계획", "plan"], ["스케줄링", null], ["자원·KETRIS", null], ["실시간 운영", "ops"],
+  ["체크포인트", null], ["전처리", null], ["데이터 연결", "links"], ["세부과제 연계", "org"],
+];
+const OURS = new Set(["workload", "profiles", "detail", "request", "plan", "ops", "links", "org"]);
+let S = null, ST = null;
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (v, d = 1) => v == null ? "—" : Number(v).toLocaleString("ko-KR", { maximumFractionDigits: d, minimumFractionDigits: d });
+const hhmm = (iso) => iso ? iso.slice(11, 19) : "—";
+const json = (o) => esc(JSON.stringify(o, null, 2));
+
+function specBlock(label, req, res) {
+  let h = `<details><summary>${esc(label)} — 실제로 주고받은 명세 JSON</summary>`;
+  if (req) h += `<pre>${json(req)}</pre>`;
+  if (res) h += `<pre>${json(res)}</pre>`;
+  return h + `</details>`;
+}
+const oursTag = (spec) => `<span class="tag ours live">연세대 기법 · ${esc(spec)}</span>`;
+const exTag = (who) => `<span class="tag ex">${who ? esc(who) + " · " : ""}설계 예시</span>`;
+
+// ---- 데이터 ----
+function cozPoints(text) {
+  const recs = text.trim().split("\n").map((l) => {
+    const [type, ...kv] = l.split("\t");
+    // progress-point 의 type=source 가 레코드 종류를 덮지 않게 kind 로 따로 둔다
+    return Object.assign(Object.fromEntries(kv.map((x) => x.split(/=(.*)/s).slice(0, 2))), { kind: type });
+  });
+  const pts = [];
+  for (let i = 0; i < recs.length; i++) {
+    if (recs[i].kind === "experiment" && recs[i + 1]?.kind === "progress-point")
+      pts.push({ x: +recs[i].speedup, ms: +recs[i].duration / +recs[i + 1].delta / 1e6 });
+  }
+  return pts.map((p) => ({ ...p, cut: (1 - p.ms / pts[0].ms) * 100 }));
+}
+function data() {
+  const r = S.responses, rp = r["1-2"]?.profile?.resource_profile, pp = r["1-2"]?.profile?.partition_predictions || [];
+  const mem = S.memory_mib || {};
+  const coz = r["3-2"]?.coz || r["2-2"]?.coz;
+  return { rp, pp, mem, coz, pts: coz ? cozPoints(coz) : [], rid: S.requests["2-1"].request_id,
+           w: S.requests["1-1"].workload, stored: S.stored };
+}
+const byPart = (pp, p) => pp.find((x) => x.partition === p);
+
+// ---- 공통 조각 ----
+function memoryCard(d, title = "메모리 요구량 구성 (MB)") {
+  const rows = [["모델 가중치", d.mem.model], ["실행 데이터", d.mem.runtime_data], ["추가 (torch 기본)", d.mem.runtime_base]];
+  if (d.mem.train_state) rows.splice(2, 0, ["학습 상태", d.mem.train_state]);
+  const max = Math.max(...rows.map((x) => x[1] || 0));
+  return `<div class="card ours"><h3>${title}<span class="sp"></span>${oursTag("1-2 resource_profile")}</h3>
+    ${rows.map(([k, v]) => `<div class="bar"><span>${k}</span><div class="t"><div class="f" style="width:${(v / max) * 100}%"></div></div><span class="v">${fmt(v)}</span></div>`).join("")}
+    <div style="display:flex;gap:28px;margin-top:10px">
+      <div><div class="muted">필요 메모리 (required_memory_mb)</div><div class="big">${d.rp?.required_memory_mb ?? "—"}<small>MB</small></div></div>
+      <div><div class="muted">요청당 연산량 (flops_per_request)</div><div class="big">${fmt((d.rp?.flops_per_request || 0) / 1e9, 2)}<small>GFLOPs</small></div></div>
+    </div>
+    <div class="how"><b>그래프 정적 분석</b> — ONNX 그래프의 연산자마다 가중치 · activation · 연산량을 세고, GPU 실행 모델(커널 단위 버퍼 재사용, 작업 공간)로 합침. 실행하지 않고 나옴. (GPU 10모델 ±8.7%)</div>
+    ${specBlock("1-1 → 1-2", S.requests["1-1"], S.responses["1-2"])}</div>`;
+}
+function p95Svg(pp, hi) {
+  const W = 420, H = 190, L = 36, B = 26, max = Math.max(...pp.map((x) => x.latency_p95 || 0)) * 1.15;
+  const bw = (W - L - 10) / pp.length;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%">
+    ${[0, .5, 1].map((t) => `<line x1="${L}" x2="${W - 6}" y1="${H - B - t * (H - B - 12)}" y2="${H - B - t * (H - B - 12)}" stroke="#E3ECF8"/>
+      <text x="${L - 6}" y="${H - B - t * (H - B - 12) + 4}" font-size="11" text-anchor="end" fill="#595959">${fmt(max * t, 0)}</text>`).join("")}
+    ${pp.map((x, i) => { const h = (x.latency_p95 / max) * (H - B - 12), X = L + i * bw + bw * .2;
+      return `<rect x="${X}" y="${H - B - h}" width="${bw * .6}" height="${h}" rx="2" fill="${hi.includes(x.partition) ? "#E8710A" : "#0057BF"}"/>
+      <text x="${X + bw * .3}" y="${H - B - h - 5}" font-size="11.5" text-anchor="middle" font-weight="700" fill="#262626">${fmt(x.latency_p95)}</text>
+      <text x="${X + bw * .3}" y="${H - 8}" font-size="11.5" text-anchor="middle" fill="#595959">${x.partition} · ${x.partition_size_mb / 1024}GiB</text>`; }).join("")}
+  </svg>`;
+}
+function p95Card(d, hi = []) {
+  return `<div class="card ours"><h3>공간 구성별 p95 예측 (ms)<span class="sp"></span>${oursTag("1-2 partition_predictions")}</h3>
+    ${d.pp.length ? p95Svg(d.pp, hi) : `<div class="muted">카탈로그에 없는 모델 · 입력</div>`}
+    <div class="muted">${esc(d.pp[0]?.device_model || "")} MIG · batch ${d.w.input_shape[0]} · 처리량 ${d.pp.map((x) => `${x.partition} ${fmt(x.throughput_per_sec, 0)}`).join(" / ")} req/s</div>
+    <div class="how"><b>성균관대 SliceWise 실측 카탈로그 통합</b> — 연세대가 요청의 모델 · 입력 형태 · 배치로 카탈로그 행을 골라 1-2 에 같이 실어 보냄.</div></div>`;
+}
+function cozCard(d, tall = true) {
+  const rows = d.pts.map((p) => `<tr${p.x > 0 ? ' class="ours"' : ""}><td>+${fmt(p.x * 100, 0)}%</td><td class="num">${fmt(p.ms)}</td><td class="num">${p.x ? fmt(p.cut) + "%" : "기준"}</td></tr>`).join("");
+  return `<div class="card ours"><h3>자원 추가 시 이 요청의 성능 향상 (COZ)<span class="sp"></span>${oursTag("2-2 · 3-2 coz")}</h3>
+    <div class="grid" style="grid-template-columns:minmax(0,1fr) 250px;align-items:start">
+      <div>${d.coz ? `<iframe src="/coz-viewer/index.htm?load=${encodeURIComponent("/api/coz/" + d.rid + ".coz")}" style="height:${tall ? 470 : 360}px" title="COZ viewer"></iframe>` : `<div class="err">COZ 없음: ${esc(S.errors["2-2"] || S.errors["3-2"] || "")}</div>`}</div>
+      <div><table><tr><th>더 주는 GPU</th><th class="num">처리 시간 ms</th><th class="num">단축</th></tr>${rows}</table>
+        <div class="muted" style="margin-top:8px">x = 장치 전체 대비 추가 자원 (MIG 슬라이스 1개 = 25%)<br>y = 요청 1건 처리 시간 (duration / delta)</div>
+        ${d.pts.length > 1 ? `<div style="margin-top:10px"><div class="muted">자원 민감도 (마지막 점)</div><div class="big">${fmt(d.pts.at(-1).cut / (d.pts.at(-1).x * 100), 2)}<small>% 단축 / 자원 1%</small></div>
+          <div class="muted">${d.pts.at(-1).cut < 10 ? "→ 자원을 더 줘도 거의 안 빨라짐: 추가 할당보다 회수 후보" : "→ 자원에 민감: 추가 할당 우선 후보"}</div></div>` : ""}
+      </div>
+    </div>
+    <div class="how"><b>xpu_perf 샘플링 + coupled replay</b> — 워크로드 파드를 xpuperf 아래에서 돌린 실행 기록(CPU 샘플 · GPU 커널 · NPU PE 카운터)을, 바쁜 장치에 파티션을 k 배 준 것으로 다시 재생해 요청 처리 시간이 얼마나 줄어드나를 잼. 그래프는 plasma-umass/coz 뷰어(수정 없음)에 3-2 의 coz 를 그대로 넘긴 것.</div>
+    ${specBlock("2-1 → 2-2 / 3-1 → 3-2", S.requests["2-1"], S.responses["2-2"])}</div>`;
+}
+
+// ---- 화면 ----
+const VIEWS = {
+  workload: ["추론1 / 통합 상세", (d) => {
+    const p2 = byPart(d.pp, "2g");
+    return `<div class="crumb"><h2>추론1 · resnet50 · INFER · ${esc(d.w.precision)} · ${esc(JSON.stringify(d.w.input_shape))}</h2><span class="sp"></span><span class="pill">통합 상세</span></div>
+    <div class="card" style="margin-bottom:14px"><h3>단계별 메모리 (GiB)</h3><div class="flow">
+      <div class="st ours"><div class="who">연세대 · 필요량 ${oursTag("1-2")}</div><div class="val">${fmt((d.rp?.required_memory_mb || 0) / 1024, 2)}</div><div class="muted">그래프 분석 ${d.rp?.required_memory_mb} MB</div></div><span class="ar">→</span>
+      <div class="st"><div class="who">성균관대 · 계획안 ${exTag("성균관대")}</div><div class="val">10</div><div class="muted">2안 공간 10 GiB</div></div><span class="ar">→</span>
+      <div class="st"><div class="who">KETI · 적용 ${exTag("KETI")}</div><div class="val">10</div><div class="muted">승인 10:26</div></div><span class="ar">→</span>
+      <div class="st"><div class="who">위즈온텍 · 사용 ${exTag("위즈온텍")}</div><div class="val">6.8</div><div class="muted">실측</div></div></div></div>
+    <div class="grid g2" style="margin-bottom:14px">
+      <div class="card ours"><h3>예측 vs 실측<span class="sp"></span>${oursTag("예측 = 1-2")}</h3>
+        <table><tr><th></th><th class="num">연세대 예측 (2g · 10 GiB)</th><th class="num">위즈온텍 실측</th><th class="num">목표 (SLO)</th></tr>
+        <tr class="ours"><td>p95 지연시간</td><td class="num">${fmt(p2?.latency_p95)} ms</td><td class="num">45 ms <span class="tag ex">예시</span></td><td class="num">${esc(d.w.slo.latency_p95)} ms</td></tr>
+        <tr class="ours"><td>처리량</td><td class="num">${fmt(p2?.throughput_per_sec)} req/s</td><td class="num">264 req/s <span class="tag ex">예시</span></td><td class="num">${esc(d.w.slo.throughput_per_sec)} req/s</td></tr></table>
+        <div class="how">예측은 1-2 partition_predictions 의 2g 행 (deck 의 2안 = 공간 10 GiB).</div></div>
+      <div class="card"><h3>추론1 실행 이력</h3><table>
+        <tr class="ours"><td>프로파일 준비</td><td>${hhmm(d.stored?.created_at)}</td><td>연세대 ${esc(d.stored?.profile_id || "")} v${d.stored?.profile_version ?? ""}</td></tr>
+        <tr class="ours"><td>COZ (샘플링 예측)</td><td>${hhmm(S.ran_at)}</td><td>연세대 ${esc(d.rid)}</td></tr>
+        <tr><td>계획안 생성</td><td>10:25</td><td>성균관대 ${exTag("")}</td></tr>
+        <tr><td>KETI 승인</td><td>10:26</td><td>KETI</td></tr>
+        <tr><td>분할 · 바인딩</td><td>10:27</td><td>KETI · KETRIS</td></tr>
+        <tr><td>실측 수집</td><td>10:31</td><td>위즈온텍</td></tr></table></div></div>
+    ${cozCard(d, false)}`; }],
+
+  profiles: ["모델 프로파일", (d) => {
+    const items = (window.PROFILES || []).slice().reverse();
+    const last = new Map(); items.forEach((e) => { const k = JSON.stringify(e.conditions); if (!last.has(k)) last.set(k, e); });
+    const rows = [...last.values()];
+    return `<div class="crumb"><h2>모델 전체 / 실행조건 전체 / 최신 버전</h2><span class="sp"></span><span class="pill">상세 분석</span></div>
+    <div class="grid g3" style="margin-bottom:14px">
+      <div class="card ours"><div class="muted">프로파일 대상 (YR-1 items)</div><div class="big">${new Set(rows.map((e) => e.conditions.model_id)).size}<small>종</small></div></div>
+      <div class="card ours"><div class="muted">분석 결과 (YR-2 조건별 최신)</div><div class="big">${rows.length}<small>건</small></div></div>
+      <div class="card ours"><div class="muted">COZ 결과 (YR-3)</div><div class="big">${d.coz ? 1 : 0}<small>건</small></div></div></div>
+    <div class="card ours"><h3>프로파일 카탈로그 — 분석 결과를 조건 · 버전으로 조회<span class="sp"></span>${oursTag("profile_store · YR-2")}</h3>
+      <table><tr><th>프로파일 ID</th><th>모델</th><th>종류</th><th>정밀도</th><th class="num">Batch</th><th>입력</th><th class="num">필요 메모리 MB</th><th class="num">GFLOPs</th><th>버전</th><th>생성 시각</th></tr>
+      ${rows.map((e) => `<tr class="ours" style="cursor:pointer" onclick="location.hash='detail'"><td>${esc(e.profile_id)}</td><td>${esc(e.conditions.model_id)}</td><td>${esc(e.conditions.kind)}</td><td>${esc(e.conditions.precision.toUpperCase())}</td><td class="num">${e.conditions.input_shape[0]}</td><td>${esc(JSON.stringify(e.conditions.input_shape))}</td><td class="num">${e.profile.resource_profile.required_memory_mb}</td><td class="num">${fmt(e.profile.resource_profile.flops_per_request / 1e9, 2)}</td><td>v${e.profile_version}</td><td>${esc(e.created_at.replace("T", " ").slice(0, 16))}</td></tr>`).join("")}</table>
+      <div class="how"><b>1-1 요청마다 저장</b> — 같은 워크로드에서 조건 · 값이 바뀌면 profile_version 이 올라감. 위즈온텍 YR-2 는 이 저장소를 읽음 (프로파일링을 새로 하지 않음).</div></div>`; }],
+
+  detail: ["추론1 v" + "? / 분석 결과", (d) => `
+    <div class="crumb"><h2>추론1 ${esc(d.stored?.profile_id || "")} v${d.stored?.profile_version ?? ""} / resnet50 / INFER</h2><span class="sp"></span><span class="pill">분석 결과</span></div>
+    <div class="grid g2" style="margin-bottom:14px">${memoryCard(d)}${p95Card(d, ["2g"])}</div>
+    <div style="margin-bottom:14px">${cozCard(d)}</div>
+    <div class="card"><h3>분석 조건 · 참조 관계</h3><table>
+      <tr><th>항목</th><th>값</th><th>항목</th><th>값</th></tr>
+      <tr class="ours"><td>프레임워크</td><td>torch (CUDA context · cuBLAS · cuDNN 512 MB 포함)</td><td>분석 방식</td><td>그래프 정적 분석 + 샘플링 replay</td></tr>
+      <tr class="ours"><td>생성 / 유효성</td><td>${hhmm(d.stored?.created_at)} / 조건 일치</td><td>요청</td><td>${esc(S.requests["1-1"].request_id)} · ${esc(d.rid)}</td></tr>
+      <tr><td>요청 항목</td><td>추론1 분석 요청 반영 ${exTag("성균관대")}</td><td>사용 계획안</td><td>2안 ${exTag("KETI")}</td></tr></table></div>`],
+
+  request: ["특화 분석 요청", (d) => `
+    <div class="crumb"><h2>요청 관리 / 요청기관: 성균관대</h2><span class="sp"></span><span class="pill">분석 요청</span></div>
+    <div class="grid g2">
+      <div class="card"><h3>분석 요청 조건<span class="sp"></span>${exTag("성균관대")}</h3><table>
+        <tr><td>대상 모델</td><td>추론1 모델 v1 (resnet50)</td></tr><tr><td>입력 / Batch</td><td>224×224 / 1 · 4 · 16</td></tr>
+        <tr><td>정밀도</td><td>${esc(d.w.precision.toUpperCase())}</td></tr><tr><td>비교 구성</td><td>10 / 20 / 40 GiB</td></tr>
+        <tr><td>추가 측정</td><td>p95, 최대 메모리</td></tr></table></div>
+      <div class="card ours"><h3>연세대 처리 결과<span class="sp"></span>${oursTag("성균관대 1-1 partition_predictions")}</h3><table>
+        <tr><th>파티션</th><th class="num">크기 GiB</th><th class="num">필요 메모리 GiB</th><th>fit_mem</th><th class="num">p95 ms</th><th class="num">req/s</th></tr>
+        ${d.pp.map((x) => { const need = (d.rp?.required_memory_mb || 0) / 1024; return `<tr class="ours"><td>${x.partition}</td><td class="num">${x.partition_size_mb / 1024}</td><td class="num">${fmt(need, 2)}</td><td>${need <= x.partition_size_mb / 1024 ? '<span class="ok">true</span>' : '<span class="bad">false</span>'}</td><td class="num">${fmt(x.latency_p95)}</td><td class="num">${fmt(x.throughput_per_sec)}</td></tr>`; }).join("")}</table>
+        <div class="how"><b>fit_mem 은 연세대 그래프 분석이 처음 채움</b> — SliceWise 카탈로그의 peakMemMb 는 CV 에서 0 이라 메모리 적합 판정을 못 했음.</div></div></div>`],
+
+  plan: ["분석 · 계획", (d) => {
+    const pick = ["2g", "3g", "7g"].map((p) => byPart(d.pp, p)).filter(Boolean);
+    return `<div class="crumb"><h2>연세대 → 성균관대 → KETI</h2><span class="sp"></span><span class="pill">분석·계획</span></div>
+    <div class="grid g2">
+      <div class="card ours"><h3>연세대 · 추론1 프로파일 v${d.stored?.profile_version ?? ""}<span class="sp"></span>${oursTag("1-2")}</h3>
+        <div class="muted">필요 메모리</div><div class="big">${fmt((d.rp?.required_memory_mb || 0) / 1024, 2)}<small>GiB</small></div>
+        <div class="muted">모델 ${fmt(d.mem.model / 1024, 2)} · 실행 데이터 ${fmt(d.mem.runtime_data / 1024, 2)} · 추가 ${fmt(d.mem.runtime_base / 1024, 2)}</div>
+        <h3 style="margin-top:14px">공간 크기별 예상 p95 (ms)</h3>
+        ${pick.map((x) => `<div class="bar"><span>${x.partition_size_mb / 1024} GiB</span><div class="t"><div class="f" style="width:${x.latency_p95 / 30 * 100}%"></div></div><span class="v">${fmt(x.latency_p95)}</span></div>`).join("")}
+        <div class="muted">COZ: GPU 75% 더 줘도 ${d.pts.length ? fmt(d.pts.at(-1).cut) : "—"}% 단축 → 작은 공간으로 충분</div></div>
+      <div class="card"><h3>성균관대 · 파티션 계획안 3개<span class="sp"></span>${exTag("성균관대")}</h3>
+        <table><tr><th>안</th><th>공간</th><th class="num">예상 p95</th><th>비고</th></tr>
+          <tr><td>1안</td><td>20 GiB</td><td class="num">33</td><td>재구성 12초</td></tr>
+          <tr><td>2안</td><td>10 GiB</td><td class="num">40</td><td><b>KETI 승인</b></td></tr>
+          <tr><td>3안</td><td>10 GiB</td><td class="num">56</td><td class="bad">SLO 초과</td></tr></table>
+        <div class="muted" style="margin-top:8px">목표 50 ms · 입력: 추론1 프로파일 + 자원 상태</div></div></div>`; }],
+
+  ops: ["운영 · 관측", (d) => {
+    const p2 = byPart(d.pp, "2g");
+    return `<div class="crumb"><h2>위즈온텍 → 연세대 · 성균관대</h2><span class="sp"></span><span class="pill">운영·관측</span></div>
+    <div class="grid g3" style="margin-bottom:14px">
+      <div class="card"><div class="muted">추론1 p95 지연시간 ${exTag("위즈온텍 실측")}</div><div class="big">45<small>ms</small></div><div class="muted">예측 <b style="color:var(--ours)">${fmt(p2?.latency_p95)}</b> (연세대) · 목표 ${esc(d.w.slo.latency_p95)}</div></div>
+      <div class="card"><div class="muted">추론1 처리량 ${exTag("위즈온텍 실측")}</div><div class="big">264<small>req/s</small></div><div class="muted">예측 <b style="color:var(--ours)">${fmt(p2?.throughput_per_sec)}</b> (연세대)</div></div>
+      <div class="card"><div class="muted">메모리 ${exTag("위즈온텍 실측")}</div><div class="big">6.8<small>GiB</small></div><div class="muted">할당 10 · 연세대 필요량 <b style="color:var(--ours)">${fmt((d.rp?.required_memory_mb || 0) / 1024, 2)}</b></div></div></div>
+    <div class="card ours" style="margin-bottom:14px"><h3>보정 · 재계획 입력<span class="sp"></span>${oursTag("2-2 coz")}</h3>
+      <div class="muted">실측이 예측보다 느릴 때, 자원을 더 주면 해결되는지를 COZ 로 판단</div>
+      <table style="margin-top:8px"><tr><th>더 주는 GPU</th>${d.pts.map((p) => `<th class="num">+${fmt(p.x * 100, 0)}%</th>`).join("")}</tr>
+        <tr class="ours"><td>처리 시간 단축</td>${d.pts.map((p) => `<td class="num">${p.x ? fmt(p.cut) + "%" : "기준"}</td>`).join("")}</tr></table>
+      <div class="how">resnet50 batch 1 은 GPU 를 더 줘도 ${d.pts.length ? fmt(d.pts.at(-1).cut) : "—"}% 만 빨라짐 → 지연이 커지면 자원 추가보다 배치 · 배치 위치 조정이 맞음.</div></div>
+    <div class="card"><h3>체크포인트 : 학습2 자원 변경 ${exTag("위즈온텍")}</h3><div class="muted">저장 09:58:10 → 자원 해지 09:58:12 → 재할당 09:58:13 → 작업 재개 09:58:16 · 실행 중 · 복구 완료</div></div>`; }],
+
+  links: ["연동 데이터 / 연결 상태", (d) => {
+    const c = ST?.calls || {}, row = (name, spec, key, ref) => {
+      const x = c[key]; return `<tr class="ours"><td>연세대</td><td>${name}</td><td>${spec}</td><td>${esc(ref)}</td><td>${x ? hhmm(x.at) : "—"}</td><td>${x ? (x.ok ? `<span class="ok">정상 수신</span> <span class="muted">${x.ms} ms</span>` : `<span class="bad">실패</span> <span class="muted">${esc(x.error)}</span>`) : "—"}</td></tr>`; };
+    return `<div class="crumb"><h2>데이터 소스 / 연결 확인 결과</h2><span class="sp"></span><button onclick="refreshStatus()">다시 확인</button><span class="pill">데이터 연결</span></div>
+    <div class="grid g2" style="margin-bottom:14px">
+      <div class="card ours"><div class="muted">gRPC ProfileService ${esc(ST?.grpc.target || "")}</div><div class="big">${ST?.grpc.up ? '<span class="ok">UP</span>' : '<span class="bad">DOWN</span>'}</div><div class="muted">확인 ${hhmm(ST?.checked_at)}</div></div>
+      <div class="card ours"><div class="muted">YR-3 HTTP ${esc(ST?.yr3.url || "")}</div><div class="big">${ST?.yr3.up ? '<span class="ok">UP</span>' : '<span class="bad">DOWN</span>'}</div><div class="muted">확인 ${hhmm(ST?.checked_at)}</div></div></div>
+    <div class="card"><table><tr><th>생성 주체</th><th>데이터</th><th>명세</th><th>참조 대상</th><th>관측/갱신</th><th>상태</th></tr>
+      ${row("프로파일 결과", "KETI 1-2 (gRPC Profile)", "1-2", S.requests["1-1"].request_id)}
+      ${row("요청 단위 COZ", "KETI 2-2 (gRPC Sample)", "2-2", d.rid)}
+      ${row("상세 분석 차트", "위즈온텍 YR-3 (HTTP)", "3-2", "/profiles/" + d.rid + "/coz")}
+      <tr><td>성균관대</td><td>파티션 계획안</td><td>—</td><td>2안</td><td>10:25:00</td><td>정상 수신 ${exTag("")}</td></tr>
+      <tr><td>KETI</td><td>워크로드 요청</td><td>—</td><td>추론1</td><td>10:31:12</td><td>정상 수신 ${exTag("")}</td></tr>
+      <tr><td>위즈온텍</td><td>Runtime</td><td>—</td><td>추론1</td><td>10:31:12</td><td>정상 수신 ${exTag("")}</td></tr></table>
+      <div class="muted" style="margin-top:8px">수신 지연: 이전 값과 시각 표시 | 데이터 미수신: "—" 표시 | 버전 불일치: 자동으로 정상 표시하지 않음</div></div>`; }],
+
+  org: ["세부과제 연계 / 데이터 매핑", () => `
+    <div class="crumb"><h2>기관 간 연계마다 주고받는 데이터 항목</h2><span class="sp"></span><span class="pill">세부과제 연계</span></div>
+    <div class="card"><table><tr><th>연계</th><th>방향</th><th>데이터 항목</th><th>연세대 명세 (v8)</th><th>화면</th></tr>
+      <tr class="ours"><td>실행 정보 · 프로파일</td><td>KETI → 연세대</td><td>모델 · 파이프라인 정보 · 모델 그래프 · 실행 로그 · 샘플링 · 가속기 · 메모리 상태</td><td>1-1, 2-1 (+ xpu_perf 기록)</td><td><a href="#workload">워크로드</a></td></tr>
+      <tr class="ours"><td>실행 정보 · 프로파일</td><td>연세대 → KETI</td><td>자원 요구량 프로파일 · 프로파일 저장소 · 성능 예측 · 스케줄러 피드백</td><td>1-2, 2-2 (coz)</td><td><a href="#detail">분석 결과</a></td></tr>
+      <tr class="ours"><td>분석 요청 · 결과</td><td>성균관대 → 연세대</td><td>비교 대상 디바이스 · 파티션 조합 · 크기별 성능 · 간섭 · SLO 위험</td><td>성균관대 1-2 (plans)</td><td><a href="#request">분석 요청</a></td></tr>
+      <tr class="ours"><td>분석 요청 · 결과</td><td>연세대 → 성균관대</td><td>메모리 · 연산량 · 자원 요구량 · GPU 민감도 · 성능 예측 · 신뢰도</td><td>성균관대 1-1 (partition_predictions, fit_mem)</td><td><a href="#plan">매칭·계획</a></td></tr>
+      <tr class="ours"><td>실측 피드백</td><td>연세대 → 위즈온텍</td><td>필요량 · 예상 성능을 운영 정보로 제공</td><td>YR-1, YR-2, YR-3 (coz)</td><td><a href="#profiles">프로파일</a></td></tr>
+      <tr><td>실측 피드백</td><td>위즈온텍 → 연세대</td><td>실행 기록(실측)을 프로파일 보정에 씀</td><td>—</td><td><a href="#ops">실시간 운영</a></td></tr>
+      <tr><td>계획안 · 승인</td><td>KETI ↔ 성균관대</td><td>대기열 · SLO · 분할 정책 · 승인 결과 / 디바이스 매칭 · 파티션 구성</td><td>—</td><td>—</td></tr></table></div>`],
+};
+
+// ---- 렌더 ----
+function navHtml(cur) {
+  return PAGES.map(([name, id]) => `<a href="#${id || ""}" class="${id ? (cur === id || (cur === "detail" && id === "profiles") ? "on" : "") : "off"}">${name}${id && OURS.has(id) ? '<span class="dot" title="연세대 데이터 포함"></span>' : ""}</a>`).join("")
+    + `<div class="foot"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ours)"></span> 연세대 데이터 포함<br>1차 통합 · 읽기 중심 구성<br><br><button id="rerun" onclick="rerun()">연세대 다시 분석</button><div id="ranat" style="margin-top:6px"></div></div>`;
+}
+function render() {
+  const id = location.hash.slice(1) || "detail", [title, fn] = VIEWS[id] || VIEWS.detail;
+  $("#nav").innerHTML = navHtml(id);
+  $("#title").textContent = "통합 관리 플랫폼  /  " + title.replace("v?", "v" + (S?.stored?.profile_version ?? ""));
+  if (!S) return;
+  $("#ranat").innerHTML = `<span class="muted">마지막 실행 ${hhmm(S.ran_at)}</span>`;
+  const errs = Object.entries(S.errors || {});
+  $("#main").innerHTML = (errs.length ? `<div class="err">${errs.map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("<br>")}</div>` : "")
+    + `<div class="legend"><span><i style="background:var(--ours)"></i>연세대 기법 · 실제 서비스 응답</span><span><i style="background:#EEF1F6;border:1px solid var(--line)"></i>다른 기관 · deck 설계 예시 값</span></div>`
+    + fn(data());
+}
+async function refreshStatus() { ST = await (await fetch("/api/status")).json(); render(); }
+async function load(run) {
+  if (run) { $("#rerun").disabled = true; $("#main").innerHTML = `<div class="loading">연세대 서비스에 1-1 · 2-1 요청을 다시 보내는 중…</div>`; }
+  S = await (await fetch(run ? "/api/scenario/run" : "/api/scenario", { method: run ? "POST" : "GET" })).json();
+  window.PROFILES = await (await fetch("/api/profiles")).json();
+  await refreshStatus();
+}
+const rerun = () => load(true);
+addEventListener("hashchange", render);
+render(); load(false);
+</script>
+</body>
+</html>

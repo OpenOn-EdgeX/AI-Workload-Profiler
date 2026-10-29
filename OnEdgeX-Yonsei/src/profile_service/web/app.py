@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""통합 화면 데모 (KETI 9월 deck 의 위즈온텍 통합 화면을 localhost 웹으로).
+
+연세대가 맡은 칸은 실제 서비스에 붙어 있다:
+  1-1 -> 1-2   gRPC Profile  (server.py)     필요 메모리 · 연산량 · 파티션별 예측
+  2-1 -> 2-2   gRPC Sample   (server.py)     요청 단위 COZ (xpu_perf 샘플링 + coupled replay)
+  3-1 -> 3-2   HTTP YR-3     (server.py --http-port)
+  COZ 그래프   plasma-umass/coz 뷰어를 고치지 않고 그대로 띄우고 3-2 의 coz 를 넘긴다
+나머지 기관 칸(성균관대 계획안, KETI 승인, 위즈온텍 실측)은 deck 의 설계 예시 값이다.
+
+    python src/profile_service/server.py --port 50051 --http-port 8061 &
+    python src/profile_service/web/app.py --port 8090      # http://localhost:8090
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+HERE = Path(__file__).resolve().parent
+SERVICE = HERE.parent
+ROOT = SERVICE.parents[1]
+sys.path.insert(0, str(SERVICE))
+
+import grpc  # noqa: E402
+
+import client  # noqa: E402  send() = client.py 와 같은 요청 · 응답 변환
+import graph_profile  # noqa: E402
+from profile_store import ProfileStore  # noqa: E402
+
+EXAMPLES = SERVICE / "examples"
+
+
+class Scenario:
+    """추론1 (resnet50) 한 건: 1-1 / 2-1 을 보내고 YR-3 로 3-2 를 받는다. 마지막 결과를 들고 있다."""
+
+    def __init__(self, grpc_target: str, yr3_url: str, store: ProfileStore):
+        self.grpc_target, self.yr3_url, self.store = grpc_target, yr3_url.rstrip("/"), store
+        self.profile_request = json.loads((EXAMPLES / "resnet50_infer1.json").read_text())
+        self.sample_request = json.loads((EXAMPLES / "resnet50_sample1.json").read_text())
+        self.result: dict | None = None
+        self.calls: dict[str, dict] = {}     # 연동별 마지막 호출 (데이터 연결 화면)
+        self._lock = threading.Lock()
+
+    def _call(self, name: str, fn):
+        t0 = time.time()
+        try:
+            out = fn()
+            self.calls[name] = {"ok": True, "at": _now(), "ms": round((time.time() - t0) * 1000)}
+            return out
+        except Exception as exc:  # 화면에 사유를 그대로 보인다
+            self.calls[name] = {"ok": False, "at": _now(), "ms": round((time.time() - t0) * 1000),
+                                "error": _reason(exc)}
+            raise
+
+    def yr3(self, request_id: str) -> dict:
+        with urllib.request.urlopen(f"{self.yr3_url}/profiles/{quote(request_id)}/coz", timeout=10) as r:
+            return json.loads(r.read())
+
+    def run(self) -> dict:
+        with self._lock:
+            out = {"requests": {"1-1": self.profile_request, "2-1": self.sample_request},
+                   "responses": {}, "errors": {}}
+            for name, fn in (
+                ("1-2", lambda: client.send(self.profile_request, self.grpc_target, 600)),
+                ("2-2", lambda: client.send(self.sample_request, self.grpc_target, 600)),
+                ("3-2", lambda: self.yr3(self.sample_request["request_id"])),
+            ):
+                try:
+                    out["responses"][name] = self._call(name, fn)
+                except Exception as exc:
+                    out["errors"][name] = _reason(exc)
+            w = self.profile_request["workload"]
+            try:
+                parts = graph_profile.memory_parts(
+                    model_id=self.profile_request["model_id"], model_type=self.profile_request["model_type"],
+                    kind=w["kind"], input_shape=w["input_shape"], precision=w["precision"])
+                out["memory_mib"] = parts["memory_mib"]
+            except Exception as exc:
+                out["errors"]["memory"] = _reason(exc)
+            out["stored"] = self.store.latest(w["workload_id"])
+            out["ran_at"] = _now()
+            self.result = out
+            return out
+
+    def status(self) -> dict:
+        try:
+            grpc.channel_ready_future(grpc.insecure_channel(self.grpc_target)).result(timeout=1)
+            grpc_ok = True
+        except grpc.FutureTimeoutError:
+            grpc_ok = False
+        try:
+            urllib.request.urlopen(f"{self.yr3_url}/profiles/-/coz", timeout=1)
+            yr3_ok = True
+        except urllib.error.HTTPError:
+            yr3_ok = True        # 404 = 서버는 살아 있음
+        except Exception:
+            yr3_ok = False
+        return {"checked_at": _now(), "grpc": {"target": self.grpc_target, "up": grpc_ok},
+                "yr3": {"url": self.yr3_url, "up": yr3_ok}, "calls": self.calls}
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _reason(exc: Exception) -> str:
+    if isinstance(exc, grpc.RpcError):
+        return f"{exc.code().name}: {exc.details()}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def make_handler(scenario: Scenario, coz_viewer: Path):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = unquote(self.path.split("?")[0])
+            if path in ("/", "/index.html"):
+                return self._file(HERE / "index.html")
+            if path.startswith("/coz-viewer/"):
+                return self._file(coz_viewer / path[len("/coz-viewer/"):], root=coz_viewer)
+            if path == "/api/scenario":
+                return self._json(scenario.result or scenario.run())
+            if path == "/api/status":
+                return self._json(scenario.status())
+            if path == "/api/profiles":
+                return self._json(scenario.store._entries())
+            if path.startswith("/api/coz/") and path.endswith(".coz"):
+                # COZ 뷰어 ?load= 용: 3-2 응답의 coz 값 그대로
+                try:
+                    body = scenario.yr3(path[len("/api/coz/"):-len(".coz")])
+                except Exception as exc:
+                    return self._send(404, _reason(exc).encode(), "text/plain; charset=utf-8")
+                return self._send(200, body["coz"].encode(), "text/plain; charset=utf-8")
+            self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            if self.path == "/api/scenario/run":
+                return self._json(scenario.run())
+            self._send(404, b"not found", "text/plain")
+
+        def _file(self, path: Path, root: Path = HERE):
+            path = path.resolve()
+            if root.resolve() not in path.parents and path != root.resolve() or not path.is_file():
+                return self._send(404, b"not found", "text/plain")
+            kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            self._send(200, path.read_bytes(), kind)
+
+        def _json(self, data):
+            self._send(200, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+        def _send(self, code, data: bytes, kind: str):
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--grpc", default="localhost:50051", help="server.py gRPC 주소")
+    ap.add_argument("--yr3", default="http://localhost:8061", help="server.py --http-port 주소")
+    ap.add_argument("--store", default=str(ROOT / "outputs" / "profile_store" / "profiles.jsonl"))
+    ap.add_argument("--coz-viewer", default=str(Path.home() / ".cache" / "onedgex-coz" / "coz" / "viewer"),
+                    help="plasma-umass/coz 의 viewer/ 폴더 (수정 없이 그대로)")
+    args = ap.parse_args()
+    viewer = Path(args.coz_viewer)
+    if not (viewer / "index.htm").is_file():
+        print(f"COZ 뷰어 없음: {viewer} (git clone https://github.com/plasma-umass/coz)", file=sys.stderr)
+        return 1
+    scenario = Scenario(args.grpc, args.yr3, ProfileStore(args.store))
+    httpd = ThreadingHTTPServer(("", args.port), make_handler(scenario, viewer))
+    print(f"통합 화면 데모 http://localhost:{args.port}  (gRPC {args.grpc}, YR-3 {args.yr3})", flush=True)
+    httpd.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
