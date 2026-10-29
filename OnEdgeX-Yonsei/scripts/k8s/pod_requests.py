@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""KETI 흐름 테스트: 워크로드 파드 2 개 (NPU 파티션 1 개 / CPU 코어만) 를 띄우고, 파드가 연세대 서버에 요청한다.
+"""KETI 흐름 테스트: 워크로드 파드 (GPU MIG 1 개 / NPU 파티션 1 개 / CPU 코어만) 를 띄우고, 파드가 연세대 서버에 요청한다.
 
+  infer-gpu  HAMi: nvidia.com/gpu 1 + gpumem 20000 MiB -> PRO 6000 MIG 1g.24gb 를 만들어 붙임 + CPU 4
   infer-npu  furiosa.ai/rngd-4pe 1 개 (npu_plugin: npu0 pe0-3 또는 pe4-7) + CPU 4
   infer-cpu  CPU 4 코어만
 
@@ -8,7 +9,7 @@
           pod_workload.py request 로 1-1 · 2-1 을 gRPC 서버(노드 IP:50051)에 보냄 -> outputs/pod_requests/<workload_id>.json
 
     python src/profile_service/server.py --port 50051 --http-port 8061 &     # 호스트에서
-    python scripts/k8s/pod_requests.py                                       # 두 파드
+    python scripts/k8s/pod_requests.py                                       # 세 파드
     python scripts/k8s/pod_requests.py --only npu
 """
 from __future__ import annotations
@@ -23,6 +24,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NS = "default"
 WORKLOADS = {
+    "gpu": {"workload_id": "infer-gpu", "limits": {"nvidia.com/gpu": "1", "nvidia.com/gpumem": "20000",
+                                                   "cpu": "4", "memory": "16Gi"}},
     "npu": {"workload_id": "infer-npu", "limits": {"furiosa.ai/rngd-4pe": "1", "cpu": "4", "memory": "16Gi"}},
     "cpu": {"workload_id": "infer-cpu", "limits": {"cpu": "4", "memory": "8Gi"}},
 }
@@ -68,7 +71,9 @@ def manifest(a, device: str) -> dict:
     mounts_rw = [("samples", a.samples), ("results", a.results), ("fcache", a.furiosa_cache)]
     return {
         "apiVersion": "v1", "kind": "Pod",
-        "metadata": {"name": wid, "namespace": NS, "labels": {"app": "onedgex-workload", "device": device}},
+        "metadata": {"name": wid, "namespace": NS, "labels": {"app": "onedgex-workload", "device": device},
+                     # HAMi: GPU 요청을 MIG 인스턴스로 (gpumem 을 담는 가장 작은 프로파일)
+                     "annotations": {"nvidia.com/vgpu-mode": "mig"} if device == "gpu" else {}},
         "spec": {
             "restartPolicy": "Never",
             # libxpuperf 가 libcuda 에 링크돼 있어 GPU 없는 파드에도 드라이버 라이브러리만 넣는다 (GPU 는 안 줌)
@@ -84,10 +89,12 @@ def manifest(a, device: str) -> dict:
                     # xpuperf: CPU 샘플은 perf (perf_bundle), GPU 트레이서는 edge env 의 libcupti
                     "PATH": f"{a.perf}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                     "LD_LIBRARY_PATH": f"{a.perf}/lib:{a.cupti_dir}",
-                    "NVIDIA_VISIBLE_DEVICES": "none", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+                    "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+                    # GPU 파드는 HAMi 가 MIG 장치를 정하고, 나머지는 드라이버 라이브러리만 (GPU 안 줌)
+                    **({} if device == "gpu" else {"NVIDIA_VISIBLE_DEVICES": "none"}),
                 }.items()],
                 "resources": {"limits": w["limits"], "requests": {k: v for k, v in w["limits"].items()
-                                                                   if not k.startswith("furiosa")}},
+                                                                   if k in ("cpu", "memory")}},
                 "volumeMounts": [{"name": n, "mountPath": p, "readOnly": True} for n, p in mounts_ro]
                               + [{"name": n, "mountPath": p} for n, p in mounts_rw],
             }],

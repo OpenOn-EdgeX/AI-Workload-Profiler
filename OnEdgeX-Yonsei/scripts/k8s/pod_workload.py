@@ -3,6 +3,7 @@
 
   run      resnet50 추론을 --iters 번 (xpuperf record 아래에서 돌아 기록이 <sample-root>/<workload_id> 에 남는다)
              cpu : torch CPU (파드에 준 CPU 코어 수만큼 스레드)
+             gpu : HAMi 가 붙인 MIG 인스턴스 (cuda) 에서 fp32
              npu : device plugin 이 준 PE 파티션 (FURIOSA_TORCH_DEVICE, 예 furiosa:1 = npu0 pe4-7) 에서 bf16
   request  기록이 끝난 뒤 연세대 서버로 1-1 (Profile) · 2-1 (Sample) 을 보내고 응답을 파드 로그 · <out> 에 남긴다
 
@@ -37,6 +38,13 @@ def run(a) -> None:
         step = lambda: runnable(*x)  # noqa: E731
         sync = lambda r: (r[0] if isinstance(r, (list, tuple)) else r).to("cpu")  # noqa: E731
         where = f"{os.environ.get('FURIOSA_PARTITION', '?')} ({dev}, fusion {fusion})"
+    elif a.device == "gpu":
+        import torchvision
+        model = getattr(torchvision.models, a.model)().cuda().eval()
+        x = torch.randn(a.batch, 3, a.image, a.image, device="cuda")
+        step = lambda: model(x)  # noqa: E731
+        sync = lambda r: torch.cuda.synchronize()  # noqa: E731
+        where = f"{torch.cuda.get_device_name(0)} ({os.environ.get('NVIDIA_VISIBLE_DEVICES', '?')})"
     else:
         import torchvision
         torch.set_num_threads(a.threads)
@@ -67,7 +75,14 @@ def request(a) -> None:
     base = {"model_id": a.model, "model_type": "cv", "workload": workload}
     reqs = {"1-1": {"request_id": f"keti-{stamp}-{a.workload_id}-p", "request_type": "profile", **base},
             "2-1": {"request_id": f"keti-{stamp}-{a.workload_id}-s", **base}}
-    out = {"workload_id": a.workload_id, "device": a.device, "partition": os.environ.get("FURIOSA_PARTITION"),
+    partition = os.environ.get("FURIOSA_PARTITION")
+    if a.device == "gpu":   # HAMi 가 붙인 MIG 인스턴스 이름 (예: MIG 1g.24gb)
+        import re
+        import subprocess
+        smi = subprocess.run(["nvidia-smi", "-L"], text=True, capture_output=True).stdout
+        m = re.search(r"MIG (\S+)", smi)
+        partition = f"MIG {m.group(1)}" if m else "GPU"
+    out = {"workload_id": a.workload_id, "device": a.device, "partition": partition,
            "pod": os.environ.get("HOSTNAME"), "requests": reqs, "responses": {}, "errors": {}}
     for sec, res in (("1-1", "1-2"), ("2-1", "2-2")):
         try:
@@ -86,7 +101,7 @@ def request(a) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("phase", choices=["run", "request"])
-    ap.add_argument("--device", choices=["cpu", "npu"], required=True)
+    ap.add_argument("--device", choices=["cpu", "gpu", "npu"], required=True)
     ap.add_argument("--model", default="resnet50")
     ap.add_argument("--batch", type=int, default=1)
     ap.add_argument("--image", type=int, default=224)
