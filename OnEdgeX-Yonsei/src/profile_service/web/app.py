@@ -48,7 +48,7 @@ class Scenario:
     def __init__(self, grpc_target: str, yr3_url: str, store: ProfileStore, pod_results: Path):
         self.grpc_target, self.yr3_url, self.store = grpc_target, yr3_url.rstrip("/"), store
         self.pod_results = pod_results
-        self.sample_root = ROOT / "outputs" / "samples"   # server.py --sample-root 기본값
+        self.sample_root = pipeline.pod_requests.RUNTIME / "samples"   # server.py --sample-root 기본값과 같은 곳
         self.profile_request = json.loads((EXAMPLES / "resnet50_infer1.json").read_text())
         self.sample_request = json.loads((EXAMPLES / "resnet50_sample1.json").read_text())
         self.result: dict | None = None
@@ -137,9 +137,9 @@ class Scenario:
         done = lambda k: st[k]["status"] == "done"  # noqa: E731
         req11 = run.req11
         out = {"requests": {"1-1": req11, "2-1": {k: v for k, v in req11.items() if k != "request_type"}} if req11 else {},
-               "responses": {}, "errors": {}, "ran_at": None, "device": "gpu", "in_progress": True,
+               "responses": {}, "errors": {}, "ran_at": None, "device": run.device, "in_progress": True,
                "pod": run.id if done("approve") else None,
-               "partition": f"MIG {st['approve']['detail']['mig']}" if done("approve") else None,
+               "partition": st["approve"]["detail"].get("partition") if done("approve") else None,
                "plan": st["skku_plan"]["detail"] if done("skku_plan") else None,
                "plan_request": st["skku_req"]["detail"] if done("skku_req") else None}
         if done("profile"):
@@ -214,6 +214,8 @@ def _reason(exc: Exception) -> str:
 
 def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"   # keep-alive: 폴링마다 새 연결을 열지 않음 (포트 포워딩 터널 부하)
+
         def do_GET(self):
             path = unquote(self.path.split("?")[0])
             if path in ("/", "/index.html"):
@@ -233,6 +235,24 @@ def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"
                 return self._file(coz_viewer / path[len("/coz-viewer/"):], root=coz_viewer)
             if path == "/api/scenario":
                 return self._json(scenario.result or scenario.run())
+            if path == "/api":   # API 화면: gRPC 1-1 / 2-1 · 위즈온텍 YR-1~3 를 직접 보내 보고, 실제로 주고받은 기록을 본다
+                return self._file(HERE / "api.html")
+            if path == "/api/grpc-log":   # server.py 가 남긴 gRPC 요청 · 응답 (최근 것부터)
+                log = pipeline.pod_requests.RUNTIME / "grpc_log.jsonl"
+                lines = log.read_text(encoding="utf-8").splitlines()[-100:] if log.exists() else []
+                return self._json([json.loads(x) for x in reversed(lines) if x.strip()])
+            if path.startswith("/api/yr/"):   # 위즈온텍 HTTP 를 그대로 중계 (같은 출처에서 부르려고)
+                rest = self.path[len("/api/yr"):]
+                t0 = time.time()
+                try:
+                    with urllib.request.urlopen(f"{scenario.yr3_url}{rest}", timeout=30) as r:
+                        code, body = r.status, r.read()
+                except urllib.error.HTTPError as exc:
+                    code, body = exc.code, exc.read()
+                except Exception as exc:
+                    code, body = 502, json.dumps({"error": _reason(exc)}).encode()
+                return self._json({"status": code, "ms": round((time.time() - t0) * 1000, 1),
+                                   "url": f"{scenario.yr3_url}{rest}", "body": body.decode("utf-8", "replace")})
             if path == "/api/yr1":   # 위즈온텍 YR-1 (GET /models) 를 그대로
                 try:
                     with urllib.request.urlopen(f"{scenario.yr3_url}/models", timeout=5) as r:
@@ -245,8 +265,8 @@ def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"
                 for run in runner.runs.values():    # 실행 중인 실제 실행 요청도 고를 수 있게
                     if run.id not in have:
                         ap = next(x for x in run.steps if x["key"] == "approve")
-                        items.append({"id": run.id, "source": "run", "device": "gpu", "model_id": run.model,
-                                      "partition": f"MIG {ap['detail']['mig']}" if ap["status"] == "done" else None,
+                        items.append({"id": run.id, "source": "run", "device": run.device, "model_id": run.model,
+                                      "partition": ap["detail"].get("partition") if ap["status"] == "done" else None,
                                       "in_progress": not run.error, "errors": {"run": run.error} if run.error else {}})
                 return self._json(items)
             if path.startswith("/api/workload/"):
@@ -282,10 +302,22 @@ def make_handler(scenario: Scenario, coz_viewer: Path, runner: "pipeline.Runner"
                 if not data:   # 파일을 안 고르면 기본 샘플 (web/sample.jpg, 기타 사진)
                     data, name = (HERE / "sample.jpg").read_bytes(), "sample.jpg"
                 try:
-                    run = runner.start(data, name, (q.get("model") or ["resnet50"])[0])
+                    run = runner.start(data, name, (q.get("model") or ["resnet50"])[0], (q.get("device") or ["gpu"])[0])
                 except RuntimeError as exc:
                     return self._send(409, str(exc).encode(), "text/plain; charset=utf-8")
                 return self._json(run.view())
+            if self.path in ("/api/grpc/Profile", "/api/grpc/Sample"):   # 본문 = 1-1 / 2-1 요청 JSON
+                rpc = self.path.rsplit("/", 1)[1]
+                t0 = time.time()
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                    out = {"status": "OK", "response": client.send(body, scenario.grpc_target, 600, rpc=rpc)}
+                except grpc.RpcError as exc:
+                    out = {"status": exc.code().name, "details": exc.details()}
+                except Exception as exc:   # JSON 이 틀렸거나 명세에 없는 필드
+                    out = {"status": "BAD_REQUEST", "details": f"{type(exc).__name__}: {exc}"}
+                out.update(rpc=rpc, target=scenario.grpc_target, ms=round((time.time() - t0) * 1000, 1))
+                return self._json(out)
             if self.path == "/api/scenario/run":
                 return self._json(scenario.run())
             self._send(404, b"not found", "text/plain")
@@ -320,7 +352,7 @@ def main() -> int:
     ap.add_argument("--grpc", default="localhost:50051", help="server.py gRPC 주소")
     ap.add_argument("--yr3", default="http://localhost:8061", help="server.py --http-port 주소")
     ap.add_argument("--store", default=str(ROOT / "outputs" / "profile_store" / "profiles.jsonl"))
-    ap.add_argument("--pod-results", default=str(ROOT / "outputs" / "pod_requests"),
+    ap.add_argument("--pod-results", default=str(pipeline.pod_requests.RUNTIME / "pod_requests"),
                     help="scripts/k8s/pod_requests.py 의 파드 요청 결과")
     ap.add_argument("--coz-viewer", default=str(Path.home() / ".cache" / "onedgex-coz" / "coz" / "viewer"),
                     help="plasma-umass/coz 의 viewer/ 폴더 (수정 없이 그대로)")
@@ -331,6 +363,7 @@ def main() -> int:
         return 1
     scenario = Scenario(args.grpc, args.yr3, ProfileStore(args.store), Path(args.pod_results))
     runner = pipeline.Runner(args.grpc, scenario.store)
+    ThreadingHTTPServer.request_queue_size = 128   # 기본 5 -> 실행 중 폴링이 몰리면 SYN flooding (08:23 커널 로그)
     httpd = ThreadingHTTPServer(("", args.port), make_handler(scenario, viewer, runner))
     print(f"통합 화면 데모 http://localhost:{args.port}  (gRPC {args.grpc}, YR-3 {args.yr3})", flush=True)
     httpd.serve_forever()

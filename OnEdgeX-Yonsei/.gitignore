@@ -63,6 +63,14 @@ outputs/k8s_scenario/
 
 # src/profile_service 결과 저장소 (서버가 쓰는 런타임 데이터)
 outputs/profile_store/
+# 요청마다 생기는 런타임 데이터 (ONEDGEX_RUNTIME, 기본 outputs): xpu_perf 기록 · COZ · 파드 결과 · 성균관대 계획 · 업로드 · gRPC 기록
+outputs/samples/
+outputs/coz/
+outputs/pod_requests/
+outputs/skku/
+outputs/uploads/
+outputs/grpc_log.jsonl
+outputs/test_profile_service/
 scripts/k8s/hami-values.generated.yaml
 
 # LLM ONNX export venv (setup.sh; needs transformers<4.58)

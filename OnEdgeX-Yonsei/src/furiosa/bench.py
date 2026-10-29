@@ -182,6 +182,14 @@ def compile_for_rngd(
                 f"run models with different fusion in separate processes"
             ) from e
 
+    # 컴파일 결과는 레포 outputs/furiosa_artifacts 에 둔다: 호출한 쪽이 위치를 안 정했으면 (SDK 기본 ~/.cache/furiosa/compiler)
+    # outputs/furiosa_artifacts/compiler 로. summary 는 캐시 키의 일부라 그대로 유지
+    cfg = ft.config.get_cache_config()
+    if not cfg.root_dir or cfg.root_dir.rstrip("/").endswith(".cache/furiosa/compiler"):
+        ft.config.set_cache_config(ft.config.CacheConfig(
+            root_dir=str(Path(__file__).resolve().parents[2] / "outputs" / "furiosa_artifacts" / "compiler"),
+            summary=cfg.summary))
+
     with torch.no_grad():
         ep = torch.export.export(model, tuple(example))
         runnable = ft.CompileModule.from_exported(ep)

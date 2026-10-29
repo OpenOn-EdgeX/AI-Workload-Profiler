@@ -81,7 +81,7 @@ message SampleResponse {
   // (https://github.com/plasma-umass/coz) 로 그려진다: x = 더 주는 자원 (장치 전체 대비),
   // y = 이 요청의 처리 시간 단축. 위즈온텍 YR-3 와 같은 파일
   string coz = 4;
-  repeated Plan plans = 5;          // 민감도 & 성능 향상 예측 (아직 빈 배열)
+  repeated Plan plans = 5;          // 민감도 & 성능 향상 예측 = 성균관대 1-2 계획안 (GPU MIG; 계획이 없으면 빈 배열)
 }
 
 // plans(계획안) - 민감도 & 성능 향상 예측 정보

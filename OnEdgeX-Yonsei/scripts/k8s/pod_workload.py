@@ -5,7 +5,7 @@
              cpu : torch CPU (파드에 준 CPU 코어 수만큼 스레드)
              gpu : HAMi 가 붙인 MIG 인스턴스 (cuda) 에서 fp32
              npu : device plugin 이 준 PE 파티션 (FURIOSA_TORCH_DEVICE, 예 furiosa:1 = npu0 pe4-7) 에서 bf16
-             --image-file 을 주면 그 이미지를 ImageNet 사전학습 가중치로 분류 (top-5 를 결과에 남김, gpu / cpu)
+             --image-file 을 주면 그 이미지를 ImageNet 사전학습 가중치로 분류 (top-5 를 결과에 남김, gpu / npu / cpu)
   request  기록이 끝난 뒤 연세대 서버로 1-1 (Profile) · 2-1 (Sample) 을 보내고 응답을 파드 로그 · <out> 에 남긴다
              --sample-only: 1-1 은 KETI 가 실행 전에 이미 보낸 경우 (웹 실제 실행 흐름) 2-1 만
 
@@ -34,7 +34,19 @@ def run(a) -> None:
         spec.loader.exec_module(bench)
         dev = os.environ.get("FURIOSA_TORCH_DEVICE", "furiosa:0")
         fusion = int(os.environ.get("FURIOSA_PE_GROUP", "4"))
-        model, example = bench.build_model(a.model, a.image, "bf16")
+        # 컴파일 결과는 레포 outputs/furiosa_artifacts/cv/<model>/compiler 에 둔다 (~/.cache 아님): 있으면 컴파일 없이 그대로 씀.
+        # summary (xpuperf 가 켬) 는 캐시 키의 일부라 그대로 유지
+        from furiosa.torch import config as fcfg
+        fcfg.set_cache_config(fcfg.CacheConfig(
+            root_dir=str(ROOT / "outputs" / "furiosa_artifacts" / "cv" / a.model / "compiler"),
+            summary=fcfg.get_cache_config().summary))
+        if a.image_file:   # 사전학습 가중치 + 그 이미지 (RNGD 는 bf16)
+            import torchvision
+            model, x0 = _model_and_input(a, torchvision)
+            model = bench.prepare_for_rngd(model).to(torch.bfloat16)
+            example = (x0.to(torch.bfloat16),)
+        else:
+            model, example = bench.build_model(a.model, a.image, "bf16")
         runnable, _ = bench.compile_for_rngd(model, example, dev, fusion)
         x = [t.to(dev) for t in example]
         step = lambda: runnable(*x)  # noqa: E731

@@ -22,12 +22,14 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# 요청마다 생기는 데이터 (기록 · 결과 · 업로드 · 계획) 위치. 홈 폴더 밖으로 빼려면 ONEDGEX_RUNTIME=/var/tmp/onedgex
+RUNTIME = Path(os.environ.get("ONEDGEX_RUNTIME", ROOT / "outputs"))
 NS = "default"
 WORKLOADS = {
     "gpu": {"workload_id": "infer-gpu", "limits": {"nvidia.com/gpu": "1", "nvidia.com/gpumem": "20000",
                                                    "cpu": "4", "memory": "16Gi"}},
-    # NPU: CPU 16 = furiosa 컴파일 (CPU 4 개면 resnet50 컴파일만 27 분)
-    "npu": {"workload_id": "infer-npu", "limits": {"furiosa.ai/rngd-4pe": "1", "cpu": "16", "memory": "32Gi"}},
+    # NPU: CPU 8 = furiosa 컴파일 (4 개면 resnet50 컴파일만 27 분, 16 개는 서버가 느려짐)
+    "npu": {"workload_id": "infer-npu", "limits": {"furiosa.ai/rngd-4pe": "1", "cpu": "8", "memory": "32Gi"}},
     "cpu": {"workload_id": "infer-cpu", "limits": {"cpu": "4", "memory": "8Gi"}},
 }
 
@@ -83,8 +85,11 @@ def cross_toolchain(bundle: Path) -> list[str]:
 
 
 def manifest(a, device: str, wid: str | None = None, gpumem: int | None = None,
-             run_args: str = "", request_args: str = "") -> dict:
-    """워크로드 파드. wid / gpumem / 추가 인자는 웹 실제 실행 흐름(web/pipeline.py)이 바꿔 쓴다."""
+             run_args: str = "", request_args: str = "", cpu_samples: bool = True) -> dict:
+    """워크로드 파드. wid / gpumem / 추가 인자는 웹 실제 실행 흐름(web/pipeline.py)이 바꿔 쓴다.
+
+    NPU warm-up (xpuperf 없이 먼저 컴파일) 은 두지 않는다: xpuperf 아래 컴파일은 설정이 달라 캐시를 못 써서 컴파일만 두 번 된다.
+    cpu_samples=False 면 파드에 perf 를 안 넣어 CPU 샘플링 (perf.data) 을 끈다 (COZ 는 GPU/NPU 기록만 씀)."""
     w = WORKLOADS[device]
     wid, py = wid or w["workload_id"], f"{a.pyenv}/bin/python"
     limits = dict(w["limits"])
@@ -121,7 +126,7 @@ def manifest(a, device: str, wid: str | None = None, gpumem: int | None = None,
                     # furiosa 컴파일 캐시는 호스트 것을 같이 쓴다 (resnet50 재컴파일 생략)
                     "XDG_CACHE_HOME": str(Path(a.furiosa_cache).parent), "TORCH_HOME": a.torch_home,
                     # xpuperf: CPU 샘플은 perf (perf_bundle), GPU 트레이서는 edge env 의 libcupti
-                    "PATH": f"{a.perf}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "PATH": f"{a.perf + ':' if cpu_samples else ''}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                     "LD_LIBRARY_PATH": f"{a.perf}/lib:{a.cupti_dir}",
                     "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
                     # GPU 파드는 HAMi 가 MIG 장치를 정하고, 나머지는 드라이버 라이브러리만 (GPU 안 줌)
@@ -145,8 +150,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--image", default="ubuntu:24.04")
     ap.add_argument("--pyenv", default=str(Path.home() / "miniconda3" / "envs" / "edge"))
     ap.add_argument("--xpuperf", default=str(Path.home() / "Edge" / "xpu_perf"))
-    ap.add_argument("--samples", default=str(ROOT / "outputs" / "samples"))
-    ap.add_argument("--results", default=str(ROOT / "outputs" / "pod_requests"))
+    ap.add_argument("--samples", default=str(RUNTIME / "samples"))
+    ap.add_argument("--results", default=str(RUNTIME / "pod_requests"))
     ap.add_argument("--furiosa-cache", default=str(Path.home() / ".cache" / "furiosa"))
     ap.add_argument("--torch-home", default=str(Path.home() / ".cache" / "torch"))
     ap.add_argument("--server", default=None, help="gRPC 서버 (기본: 노드 IP:50051)")

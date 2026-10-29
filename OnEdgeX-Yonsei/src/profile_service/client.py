@@ -19,9 +19,10 @@ import onedgex_profile_pb2 as pb
 import onedgex_profile_pb2_grpc as pb_grpc
 
 
-def send(body: dict, target: str = "localhost:50051", timeout: float = 3600.0) -> dict:
-    """요청 JSON(dict) 하나를 보내고 명세 형식의 응답 JSON(dict) 을 돌려준다."""
-    sample = "request_type" not in body
+def send(body: dict, target: str = "localhost:50051", timeout: float = 3600.0, rpc: str | None = None) -> dict:
+    """요청 JSON(dict) 하나를 보내고 명세 형식의 응답 JSON(dict) 을 돌려준다.
+    rpc = "Profile" | "Sample" (없으면 request_type 유무로 고름)."""
+    sample = rpc == "Sample" if rpc else "request_type" not in body
     request = json_format.ParseDict(body, pb.SampleRequest() if sample else pb.ProfileRequest())
     with grpc.insecure_channel(target) as channel:
         stub = pb_grpc.ProfileServiceStub(channel)
@@ -38,6 +39,9 @@ def send(body: dict, target: str = "localhost:50051", timeout: float = 3600.0) -
         row.setdefault("latency_p95", None)
     if sample:
         out.setdefault("plans", [])
+        for plan in out["plans"]:   # slot: int64 -> 정수, 없으면 null (명세: GPU 만, NPU 는 null)
+            for x in plan.get("placements", []):
+                x["slot"] = int(x["slot"]) if "slot" in x else None
     return out
 
 

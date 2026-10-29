@@ -12,7 +12,8 @@ partition_predictions 는 SliceWise(성균관대) A100 MIG 실측 카탈로그�
 Sample: 2-1 요청 -> 2-2 응답 {request_id, model_id, model_type, coz, plans}. coz = 이 요청의 COZ 파일
 (coz_request.py): 워크로드 파드를 XPUPERF_OUT=<--sample-root>/<workload_id> 로 xpuperf 아래에서 돌린
 기록으로 "자원을 더 주면 이 요청이 얼마나 빨라지나" 를 만든다. 기록이 없으면 NOT_FOUND.
-plans (민감도 & 성능 향상 예측)는 아직 빈 배열. 결과는 <--coz-dir>/<request_id>.coz (+ .meta.json) 에 남는다.
+plans = 성균관대 1-2 계획안 (SliceWise planner, GPU MIG): 그 워크로드에 대해 받아 둔 <runtime>/skku/<workload_id>/response.json
+그대로. 성균관대 계획이 없는 워크로드 (NPU 실행 등) 는 빈 배열. 결과는 <--coz-dir>/<request_id>.coz (+ .meta.json) 에 남는다.
 
 위즈온텍 (--http-port): YR-1 GET /models, YR-2 GET /profiles?model_id=, YR-3 GET /profiles/{request_id}/coz
 (2-2 와 같은 coz). YR-1 / YR-2 는 저장소에 있는 결과만 돌려준다.
@@ -23,10 +24,14 @@ import argparse
 import json
 import os
 import threading
+import time
 from concurrent import futures
+from datetime import datetime
+from functools import wraps
 from pathlib import Path
 
 import grpc
+from google.protobuf import json_format
 
 import onedgex_profile_pb2 as pb
 import onedgex_profile_pb2_grpc as pb_grpc
@@ -37,8 +42,41 @@ from profile_store import ProfileStore
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STORE = ROOT / "outputs" / "profile_store" / "profiles.jsonl"
-DEFAULT_SAMPLE_ROOT = ROOT / "outputs" / "samples"
-DEFAULT_COZ_DIR = ROOT / "outputs" / "coz"
+RUNTIME = Path(os.environ.get("ONEDGEX_RUNTIME", ROOT / "outputs"))   # 요청마다 생기는 데이터 (pod_requests.py 와 같음)
+DEFAULT_SAMPLE_ROOT = RUNTIME / "samples"
+DEFAULT_COZ_DIR = RUNTIME / "coz"
+SKKU_DIR = RUNTIME / "skku"   # 성균관대 1-2 응답 <workload_id>/response.json (web/pipeline.py slicewise_plan 이 남김)
+GRPC_LOG = RUNTIME / "grpc_log.jsonl"   # 받은 요청 · 보낸 응답 (gRPC 상태 포함) 한 줄씩: 웹 /api 화면이 보여 준다
+_log_lock = threading.Lock()
+
+
+def _logged(rpc):
+    """RPC 하나를 GRPC_LOG 에 남긴다: 시각, 보낸 쪽, 요청, 응답 또는 gRPC 오류 코드 · 사유, 처리 시간."""
+    to_dict = lambda m: json_format.MessageToDict(m, preserving_proto_field_name=True)  # noqa: E731
+
+    @wraps(rpc)
+    def wrap(self, request, context):
+        rec = {"at": datetime.now().astimezone().isoformat(timespec="milliseconds"), "rpc": rpc.__name__,
+               "peer": context.peer(), "request": to_dict(request)}
+        t0 = time.time()
+        try:
+            response = rpc(self, request, context)
+            rec.update(status="OK", response=to_dict(response))
+            return response
+        except Exception as exc:
+            code = context.code() if hasattr(context, "code") else None
+            details = context.details() if hasattr(context, "details") else None
+            if isinstance(details, bytes):   # grpcio 는 abort 사유를 bytes 로 들고 있음
+                details = details.decode("utf-8", "replace")
+            rec.update(status=getattr(code, "name", None) or type(exc).__name__, details=details or str(exc))
+            raise
+        finally:
+            rec["ms"] = round((time.time() - t0) * 1000, 1)
+            with _log_lock:
+                GRPC_LOG.parent.mkdir(parents=True, exist_ok=True)
+                with GRPC_LOG.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return wrap
 
 
 class ProfileService(pb_grpc.ProfileServiceServicer):
@@ -50,6 +88,7 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
         # onnx_analyzer 의 export / 캐시는 동시 실행을 가정하지 않는다
         self._analysis_lock = threading.Lock()
 
+    @_logged
     def Profile(self, request: pb.ProfileRequest, context) -> pb.ProfileResponse:
         workload = request.workload
         input_shape = list(workload.input_shape)
@@ -89,6 +128,7 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
         return response
 
 
+    @_logged
     def Sample(self, request: pb.SampleRequest, context) -> pb.SampleResponse:
         workload_id = request.workload.workload_id
         if not workload_id or "/" in workload_id or workload_id.startswith("."):
@@ -108,7 +148,25 @@ class ProfileService(pb_grpc.ProfileServiceServicer):
         self.coz_dir.mkdir(parents=True, exist_ok=True)
         coz_path.write_text(coz, encoding="utf-8")
         meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        return pb.SampleResponse(**meta, coz=coz)
+        response = pb.SampleResponse(**meta, coz=coz)
+        for plan in _skku_plans(workload_id):
+            p = response.plans.add(plan_id=plan["plan_id"], slo=bool(plan["slo"]),
+                                   reconfig_required=bool(plan["reconfig_required"]),
+                                   expected_throughput_per_sec=float(plan["expected_throughput_per_sec"] or 0))
+            if plan.get("expected_latency_p95") is not None:
+                p.expected_latency_p95 = float(plan["expected_latency_p95"])
+            for x in plan["placements"]:
+                q = p.placements.add(node=x["node"], device=x["device"], partition=x["partition"],
+                                     partition_size_gib=int(x["partition_size_gib"] or 0), batchsize=int(x["batchsize"]))
+                if x.get("slot") is not None:
+                    q.slot = int(x["slot"])
+        return response
+
+
+def _skku_plans(workload_id: str) -> list:
+    """그 워크로드의 성균관대 1-2 plans (없으면 빈 배열)."""
+    path = SKKU_DIR / workload_id / "response.json"
+    return json.loads(path.read_text(encoding="utf-8")).get("plans", []) if path.is_file() else []
 
 
 def _coz_paths(coz_dir: Path, request_id: str) -> tuple[Path, Path]:
@@ -160,6 +218,8 @@ def serve_wizontech(port: int, coz_dir: Path, store: ProfileStore) -> None:
     from urllib.parse import parse_qs, unquote, urlsplit
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def do_GET(self):
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path.strip("/").split("/")]
@@ -191,6 +251,7 @@ def serve_wizontech(port: int, coz_dir: Path, store: ProfileStore) -> None:
         def log_message(self, *args):
             pass
 
+    ThreadingHTTPServer.request_queue_size = 128
     httpd = ThreadingHTTPServer(("", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"위즈온텍 HTTP (YR-1 / YR-2 / YR-3) on :{port}, coz {coz_dir}", flush=True)

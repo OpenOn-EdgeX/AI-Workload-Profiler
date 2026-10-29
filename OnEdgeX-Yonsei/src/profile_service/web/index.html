@@ -220,9 +220,9 @@ const LIVE = {
         const st = stepOf(r, key).status;
         el(name + 1 + k)?.querySelector("polygon")?.setAttribute("fill", st === "done" ? COLS[k] : st === "failed" ? "#C00000" : GREY);
       });
-      const mig = stepOf(r, "approve").detail?.mig;
-      if (mig) el(name + 4)?.insertAdjacentHTML("beforeend", `<div style="position:absolute;inset:0;display:flex;
-        align-items:center;justify-content:center;color:#fff;font-size:11px;white-space:nowrap">MIG ${mig}</div>`);
+      const part = stepOf(r, "approve").detail?.partition;
+      if (part) el(name + 4)?.insertAdjacentHTML("beforeend", `<div style="position:absolute;inset:0;display:flex;
+        align-items:center;justify-content:center;color:#fff;font-size:11px;white-space:nowrap">${part}</div>`);
       setText(name, r.id); el(name).style.whiteSpace = "nowrap";
       const ms = stepOf(r, "run").detail?.ms_per_iter;
       setText(name + 6, r.error ? "실패" : ms ? `${f1(ms, 2)} ms` : "진행 중");
@@ -269,16 +269,18 @@ const LIVE = {
     if (r) {   // 웹 실제 실행: 공통 참조 칩 · 단계별 메모리 · 실행 이력을 이 요청의 흐름으로
       const plan = stepOf(r, "skku_plan").detail?.plans?.[0], ap = stepOf(r, "approve").detail || {};
       setText(794, plan ? "1안" : "계획 전"); setText(795, ap.mig ? `승인 ${hms(stepOf(r, "approve").at)}` : "승인 전");
-      setText(796, ap.pod ? `${ap.pod} 할당` : "할당 전"); setText(798, r.result ? "완료" : r.error ? "실패" : "실행 중");
+      setText(796, ap.pod ? `${ap.pod} 할당` : "할당 전");
+      if (r.device === "npu") setText(794, "계획 없음"); setText(798, r.result ? "완료" : r.error ? "실패" : "실행 중");
       // 단계별 메모리 (GiB): 연세대 필요량 · 성균관대 계획 배치 (A100 카탈로그) · KETI 가 만든 MIG · 위즈온텍 실측 (없음)
-      const vals = [d.need, plan?.placements[0]?.partition_size_gib ?? null, migGiB(ap.mig), null];
+      const vals = [d.need, plan?.placements[0]?.partition_size_gib ?? null, ap.mem_gib ?? migGiB(ap.mig), null];
       const mx = Math.max(...vals.filter((v) => v != null), 1) * 1.05;
       [[802, 803], [805, 806], [808, 809], [811, 812]].forEach(([bar, val], i) => {
         const v = vals[i], w = v == null ? 0 : Math.max((v / mx) * 307, 3);
         setBox(bar, { width: w }); setBox(val, { left: 216 + w + 4 }); setText(val, v == null ? "—" : i ? `${v}` : f1(v, 2));
       });
       if (plan) setText(804, `성균관대 ${plan.placements[0].partition}`);
-      if (ap.mig) setText(807, `KETI ${ap.mig}`);
+      if (ap.partition) setText(807, `KETI ${ap.partition.replace(/^MIG /, "")}`);
+      if (!plan) setText(804, r.device === "npu" ? "성균관대 (NPU 해당 없음)" : "성균관대 계획안");
       // 실행 이력: 단계가 끝난 시각, 안 끝난 단계는 회색
       [[832, 833, "profile", "연세대"], [834, 835, "skku_plan", "성균관대"], [836, 837, "approve", "KETI"],
        [838, 839, "approve", "KETI · HAMi"], [840, 841, "run", "파드 · xpu_perf"]].forEach(([chev, lab, key, who]) => {
@@ -320,6 +322,13 @@ const LIVE = {
       setText(871, `공간 크기별 예상 실행 시간 (ms) · 할당 ${NAME[got] || got}${w?.run ? ` 실측 ${f1(w.run.ms_per_iter, 2)}` : ""}`);
     }
     emphasize([861], TAG, "inside");
+    // 성균관대 계획안 카드: NPU 실제 실행 요청이면 해당 없음 (SliceWise 는 GPU MIG 만)
+    if (runOf() && S.device === "npu") {
+      setText(887, "성균관대 · 파티션 계획안 해당 없음 (NPU)");
+      setText(888, "SliceWise planner 는 GPU MIG 만 계획 → KETI 가 PE 4 개 파티션 1 개 할당");
+      for (let sid = 889; sid <= 906; sid++) el(sid)?.remove();
+      setText(907, `할당 : ${S.partition || "대기"}`);
+    }
     // 성균관대 계획안 카드: 실제 실행 요청이면 SliceWise planner 의 배치 (MIG 인스턴스) 마다 막대
     if (S.plan && S.plan.plans.length) {
       const pl = S.plan.plans[0], inst = S.plan.planner?.instances || pl.placements.map((p) => ({ ...p, mu: null }));
@@ -361,10 +370,10 @@ const LIVE = {
       const r = runs[i], ids = [-1, 0, 1, 2, 3, 4, 5].map((k) => id0 + k);
       if (!r) { [...ids, id0 + 6].forEach((sid) => el(sid)?.remove()); return; }   // +6 = 행 아래 구분선
       const w = stepOf(r, "profile").detail?.workload || {};
-      const mig = stepOf(r, "approve").detail?.mig;
+      const mig = stepOf(r, "approve").detail?.partition;
       setText(id0, `${r.id} v${ver(r.id)}`); setText(id0 + 1, r.model); setText(id0 + 2, w.kind || "INFER");
       setText(id0 + 3, `${(w.precision || "fp32").toUpperCase()} / ${w.input_shape?.[0] ?? 1}`);
-      setText(id0 + 4, mig ? `MIG ${mig}` : "—"); setText(id0 + 5, hhmm(stepOf(r, "profile").at));
+      setText(id0 + 4, mig || "—"); setText(id0 + 5, hhmm(stepOf(r, "profile").at));
       if (r.result) ids.forEach((sid) => { const x = el(sid); if (x) { x.classList.add("nav"); x.onclick = () => pick(r.id, 37); } });
     });
     if (runs.length) emphasize(SLOTS.slice(0, runs.length).map((id0) => id0 - 1), TAG, "none");
@@ -420,8 +429,10 @@ const LIVE = {
       row(2565, `${r.id} 1-2`, stepEnd(r, "profile"), ok(stepEnd(r, "profile")));
       row(2573, "1안 (SliceWise)", stepEnd(r, "skku_plan"), ok(stepEnd(r, "skku_plan")));
       setText(2580, "워크로드 요청 (FIFO)"); row(2581, r.id, stepOf(r, "queue").at, "정상 수신");
-      row(2589, ap.mig ? `MIG ${ap.mig}` : "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
-      setText(2596, "HAMi MIG 분할"); row(2597, ap.mig ? `slice ${ap.slice_start}` : "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      row(2589, ap.partition || "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      setText(2596, r.device === "npu" ? "PE 파티션 플러그인" : "HAMi MIG 분할");
+      row(2597, ap.mig ? `slice ${ap.slice_start}` : ap.partition || "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      if (r.device === "npu") row(2573, "해당 없음 (NPU)", null, "—");
       setText(2603, "파드"); setText(2604, `xpu_perf / ${r.id}`);
       row(2605, "추론 + 기록", stepEnd(r, "run"), ok(stepEnd(r, "run")));
       for (let sid = 2610; sid <= 2625; sid++) el(sid)?.remove();
@@ -509,7 +520,7 @@ function bar() {
   $("#bar").innerHTML = PAGES.map(([n, name]) => `<a href="#${n}" class="${n === page ? "on" : ""}">p.${n} ${name}</a>`).join("")
     + `<span class="sp"></span><select onchange="pick(this.value)" style="font:inherit;font-size:12px">${WLS.map((w) =>
         `<option value="${w.id}" ${w.id === WID ? "selected" : ""}>${w.id}${w.source === "pod" ? ` · 파드 ${w.device.toUpperCase()}${w.partition ? " " + w.partition : ""}` : " · 웹 예시 요청"}</option>`).join("")}</select>`
-    + `<span class="live">● 연세대 칸 = 실제 서비스 응답</span>`
+    + `<span class="live">● 연세대 칸 = 실제 서비스 응답</span><a href="/api" target="_blank">API 보내 보기 · 주고받은 기록</a>`
     + `<span style="color:#595959">${S ? "마지막 실행 " + hms(S.ran_at) : "연세대 서비스에 요청 중…"}</span><button onclick="load(true)">연세대 다시 분석</button>`;
 }
 async function render() {
@@ -538,10 +549,11 @@ const go = (n) => (location.hash = n);
 
 // ---- 실제 실행: 이미지 -> KETI 대기열 -> 연세대 1-2 -> 성균관대 계획 -> KETI 승인 (HAMi MIG) -> 파드 추론 -> 2-2 COZ ----
 let RUN = null, POLL = null, RUNS = [];   // RUNS = 이 웹에서 보낸 실제 실행 요청 전부
-const ICON = { pending: "○", running: "◐", done: "●", failed: "✕" };
+const ICON = { pending: "○", running: "◐", done: "●", failed: "✕", skipped: "–" };
 function stepSummary(st) {
   const d = st.detail || {};
   if (d.error) return `<span style="color:#C5221F">${d.error}</span>`;
+  if (st.status === "skipped") return `<span class="alt">${d.note || "해당 없음"}</span>`;
   switch (st.key) {
     case "queue": return `${d.workload_id} · ${d.model} · ${d.image} · 앞에 ${d.ahead ?? 0}건<span class="alt">${d.note || ""}</span>`;
     case "profile": { const r = d.profile?.resource_profile; return r ? `<span class="sum">필요 메모리 ${r.required_memory_mb} MB · ${f1(r.flops_per_request / 1e9, 2)} GFLOPs</span>` : ""; }
@@ -549,8 +561,10 @@ function stepSummary(st) {
     case "skku_plan": return (d.plans || []).map((p) => `<span class="sum">${p.placements.map((x) => `${x.partition}[${x.slot}] b${x.batchsize}`).join(" + ")}</span>
       → ${f1(p.expected_throughput_per_sec, 1)} req/s, p95 ${f1(p.expected_latency_p95)} ms (${p.slo ? "SLO 충족" : "SLO 초과"})`).join(" · ")
       + (d.planner ? ` · SliceWise MILP ${d.planner.milp} (A100 카탈로그)` : "");
-    case "approve": return d.mig ? `계획 ${d.planned || ""} → <span class="sum">HAMi MIG ${d.mig}</span> · slice ${d.slice_start} · 파드 ${d.pod}` : "";
-    case "run": return d.top5 ? `<span class="sum">${d.top5[0][0]} ${(d.top5[0][1] * 100).toFixed(1)}%</span> · ${f1(d.ms_per_iter, 2)} ms/회 × ${d.iters} (xpu_perf 기록)` : "";
+    case "approve": return d.mig ? `계획 ${d.planned || ""} → <span class="sum">HAMi MIG ${d.mig}</span> · slice ${d.slice_start} · 파드 ${d.pod}`
+                         : d.partition ? `<span class="sum">${d.resource} → ${d.partition}</span> · 파드 ${d.pod}` : "";
+    case "run": return d.top5 ? `<span class="sum">${d.top5[0][0]} ${(d.top5[0][1] * 100).toFixed(1)}%</span> · ${f1(d.ms_per_iter, 2)} ms/회 × ${d.iters} (xpu_perf 기록)`
+                     : d.progress ? `<span class="alt">${d.progress}</span>` : "";
     case "coz": return d.request_id ? `${d.request_id}` : "";
   }
   return "";
@@ -561,14 +575,22 @@ function renderLive() {
   const steps = RUN ? RUN.steps.map((st) => `<tr><td class="st" style="color:${st.status === "failed" ? "#C5221F" : st.status === "done" ? "#0057BF" : "#9AA3B5"}">${ICON[st.status]}</td>
       <td class="who">${st.who}</td><td><b>${st.title}</b><br>${stepSummary(st)}</td><td class="ms">${st.ms != null ? (st.ms / 1000).toFixed(1) + " s" : ""}</td></tr>`).join("") : "";
   const res = RUN?.result?.top5 ? `<ol>${RUN.result.top5.map(([c, p]) => `<li>${c} — ${(p * 100).toFixed(1)}%</li>`).join("")}</ol>` : "";
-  $("#live").innerHTML = `<h3>실제 실행 <span class="sub">이미지 → KETI FIFO 대기열 → 연세대 1-1 → 성균관대 SliceWise planner → KETI 승인 · HAMi MIG → 파드 추론 (xpu_perf) → 2-1 COZ</span></h3>
+  if (!$("#livebody")) {   // 입력 칸 (파일 · 모델 · 장치) 은 한 번만 만든다: 폴링으로 다시 그리면 고른 값이 초기화됨
+    $("#live").innerHTML = `<h3>실제 실행 <span class="sub">이미지 → KETI FIFO 대기열 → 연세대 1-1 → 성균관대 SliceWise planner → KETI 승인 · HAMi MIG → 파드 추론 (xpu_perf) → 2-1 COZ</span></h3>
     <div class="ctl"><input type="file" id="imgfile" accept="image/*" onchange="preview(this)">
       <span style="color:#595959">(안 고르면 샘플 사진)</span> 추론 모델 <select id="imgmodel">${opts}</select>
+      장치 <select id="imgdev"><option value="gpu">GPU (MIG)</option><option value="npu">NPU (PE 4 개 파티션)</option></select>
       <button id="imgrun" ${busy ? "disabled" : ""} onclick="startRun()">${busy ? "실행 중…" : "실행"}</button>
-      ${RUN ? `<span style="color:#595959">${RUN.id}${RUN.error ? ` · <b style="color:#C5221F">실패</b>` : RUN.result ? " · 완료 → 아래 화면이 이 요청 값" : ""}</span>` : ""}</div>
-    ${RUN ? `<div class="row"><table>${steps}</table><div><img src="${RUN.image}" alt="">${res}</div></div>`
+      <span id="livestate" style="color:#595959"></span></div><div id="livebody"></div>`;
+  }
+  if (MODELS.length && $("#imgmodel").options.length !== MODELS.length) {
+    const v = $("#imgmodel").value; $("#imgmodel").innerHTML = opts; if (MODELS.some((m) => m.model_id === v)) $("#imgmodel").value = v;
+  }
+  $("#livestate").innerHTML = RUN ? `${RUN.id}${RUN.error ? ` · <b style="color:#C5221F">실패</b>` : RUN.result ? " · 완료 → 아래 화면이 이 요청 값" : ""}` : "";
+  if (RUN || !$("#imgprev"))
+    $("#livebody").innerHTML = RUN ? `<div class="row"><table>${steps}</table><div><img src="${RUN.image}" alt="">${res}</div></div>`
           : `<div class="row"><div style="color:#595959;align-self:center">실행을 누르면 오른쪽 사진으로 7 단계가 실제로 돈다</div>
-             <div><img id="imgprev" src="/sample.jpg" alt="샘플"></div></div>`}`;
+             <div><img id="imgprev" src="/sample.jpg" alt="샘플"></div></div>`;
   $("#live").style.width = $("#frame").style.width;
 }
 function preview(input) {   // 고른 파일을 실행 전에 보여 줌
@@ -576,7 +598,7 @@ function preview(input) {   // 고른 파일을 실행 전에 보여 줌
 }
 async function startRun() {
   const f = $("#imgfile").files[0];   // 안 고르면 기본 샘플 (서버의 web/sample.jpg)
-  const r = await fetch(`/api/image?model=${$("#imgmodel").value}&name=${encodeURIComponent(f ? f.name : "sample.jpg")}`,
+  const r = await fetch(`/api/image?model=${$("#imgmodel").value}&device=${$("#imgdev").value}&name=${encodeURIComponent(f ? f.name : "sample.jpg")}`,
                         { method: "POST", body: f || "" });
   if (!r.ok) return alert(await r.text());
   RUN = await r.json(); FOLLOW = RUN.id; renderLive(); poll();
@@ -607,7 +629,7 @@ function followRunning() {
 async function load(run) {
   bar();
   WLS = await (await fetch("/api/workloads")).json();
-  MODELS = (await (await fetch("/api/yr1")).json()).items || [];   // 위즈온텍 YR-1 모델 목록
+  if (!MODELS.length) MODELS = (await (await fetch("/api/yr1")).json()).items || [];   // 위즈온텍 YR-1 모델 목록 (한 번만)
   RUNS = await (await fetch("/api/images")).json();
   if (!WLS.some((w) => w.id === WID)) WID = "infer1";        // 파드 결과가 없으면 웹 예시 요청
   S = await (await fetch(run && WID === "infer1" ? "/api/scenario/run" : `/api/workload/${WID}`,

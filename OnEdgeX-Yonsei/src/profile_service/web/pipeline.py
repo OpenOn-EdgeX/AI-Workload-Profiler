@@ -5,6 +5,7 @@
   3 연세대     -> 성균관대 1-1              skku_request.build_plan_request (배치별 그래프 분석 + fit_mem)
   4 성균관대   -> 연세대 1-2 계획안         SliceWise planner (integration/plan_scenario.py, MILP · gurobipy):
                                           1-1 -> SliceWise 카탈로그 -> 시나리오 (목표 처리량 = SLO) -> MIG 배치
+  (장치는 사용자가 고름: gpu / npu. npu 면 3 · 4 를 건너뛰고 5 에서 PE 4 개 파티션 1 개)
   5 KETI       승인 -> k8s 파드             계획안 1 번째 배치의 프로파일 (A100 카탈로그 기준) 을 이 클러스터의
                                           PRO 6000 프로파일로 (같거나 큰 것) 바꿔 HAMi 가 MIG 를 만들어 붙임
   6 파드       이미지 분류 (resnet50, ImageNet 가중치) 를 xpu_perf 아래에서 -> top-5
@@ -28,17 +29,29 @@ import client  # noqa: E402
 import pod_requests  # noqa: E402
 from skku_request import build_plan_request  # noqa: E402
 
-UPLOADS = ROOT / "outputs" / "uploads"
+UPLOADS = pod_requests.RUNTIME / "uploads"
 NODE, DEVICE = "l40s-s3", "GPU0"
 STEPS = [
     ("queue", "KETI", "FIFO 대기열"),
     ("profile", "KETI → 연세대", "1-1 → 1-2 연산량 프로파일 (그래프 분석)"),
     ("skku_req", "연세대 → 성균관대", "1-1 계획안 요청 (배치별 필요 메모리 · fit_mem)"),
     ("skku_plan", "성균관대 → 연세대", "1-2 파티션 계획안 (SliceWise planner)"),
-    ("approve", "KETI", "승인 → k8s 파드 생성 (HAMi MIG)"),
+    ("approve", "KETI", "승인 → k8s 파드 생성 (GPU: HAMi MIG / NPU: PE 파티션)"),
     ("run", "파드", "이미지 분류 + xpu_perf 기록"),
     ("coz", "파드 → 연세대", "2-1 → 2-2 성능 향상 예측 (COZ)"),
 ]
+
+
+# 기록 중 COZ (causal.load_trace) 와 현황 화면 (app.measured) 이 읽는 파일. 나머지 (CPU 샘플 · 콜스택 · op 이름) 는 지운다
+KEEP = ("*records.jsonl", "*launches.txt", "*corr2stack.txt", "*npu_counters.jsonl", "*npu_graphs.jsonl",
+        "*.meta.json", "record.json")
+
+
+def prune_recording(d: Path) -> None:
+    keep = {p for pat in KEEP for p in d.glob(pat)}
+    for p in d.iterdir() if d.is_dir() else ():
+        if p.is_file() and p not in keep:
+            p.unlink(missing_ok=True)
 
 
 def _now() -> str:
@@ -114,17 +127,21 @@ def slicewise_plan(plan_request: dict, out: Path) -> dict:
               "expected_throughput_per_sec": round(mu, 3),
               "slo": bool(placements) and mu >= slo["throughput_per_sec"] and p95 <= slo["latency_p95"],
               "reconfig_required": True}] if placements else []
-    return {"request_id": plan_request["request_id"], "workload_id": wid,
+    response = {"request_id": plan_request["request_id"], "workload_id": wid,
             "profile_version": plan_request["profile_version"], "planned_at": _now(),
             "status": "ok" if plans else "no_feasible_plan", "plans": plans,
             "planner": {"phase": status.get("phase"), "milp": (status.get("milp") or {}).get("status"),
                         "target_rps": target, "instances": instances,   # 배치마다 처리량 mu (명세 placements 밖)
                         "log": log.strip().splitlines()}}
+    # 연세대 gRPC 서버가 이 워크로드의 2-2 plans 에 그대로 싣는다 (server.py Sample)
+    (out / "response.json").write_text(json.dumps(response, ensure_ascii=False, indent=2))
+    return response
 
 
 class Run:
-    def __init__(self, run_id: str, image: Path, model: str, grpc_target: str, store):
+    def __init__(self, run_id: str, image: Path, model: str, grpc_target: str, store, device: str = "gpu"):
         self.id, self.image, self.model, self.grpc_target, self.store = run_id, image, model, grpc_target, store
+        self.device = device                   # 사용자가 고른 장치: gpu (MIG) / npu (PE 파티션)
         self.steps = [{"key": k, "who": who, "title": t, "status": "pending"} for k, who, t in STEPS]
         self.result: dict = {}
         self.error = None
@@ -132,7 +149,7 @@ class Run:
         self.req11: dict | None = None
 
     def view(self) -> dict:
-        return {"id": self.id, "model": self.model, "image": f"/uploads/{self.image.name}", "steps": self.steps,
+        return {"id": self.id, "model": self.model, "device": self.device, "image": f"/uploads/{self.image.name}", "steps": self.steps,
                 "result": self.result or None, "error": self.error}   # 끝나기 전엔 null (빈 {} 는 화면이 "끝남" 으로 읽음)
 
     def _step(self, key: str, fn):
@@ -156,7 +173,9 @@ class Run:
 
     def _go(self) -> None:
         wid, stamp = self.id, datetime.now().strftime("%Y%m%d-%H%M%S")
-        workload = {"workload_id": wid, "kind": "INFER", "input_shape": [1, 3, 224, 224], "precision": "fp32",
+        npu = self.device == "npu"
+        workload = {"workload_id": wid, "kind": "INFER", "input_shape": [1, 3, 224, 224],
+                    "precision": "bf16" if npu else "fp32",            # RNGD 는 bf16
                     "slo": {"latency_p95": "100", "throughput_per_sec": "100"}}
         req11 = {"request_id": f"keti-{stamp}-{wid}-p", "request_type": "profile", "model_id": self.model,
                  "model_type": "cv", "workload": workload}
@@ -168,29 +187,44 @@ class Run:
                  detail={**q.get("detail", {}), "started_at": _now()})
         resp12 = self._step("profile", lambda: client.send(req11, self.grpc_target, 600))
         stored = self.store.latest(wid) or {}
-        plan_req = self._step("skku_req", lambda: build_plan_request(req11, stored.get("profile_version", 1)))
-        skku = self._step("skku_plan", lambda: slicewise_plan(plan_req, ROOT / "outputs" / "skku" / wid))
-        if not skku["plans"]:
-            raise RuntimeError("성균관대 계획안 없음 (no_feasible_plan)")
-        chosen = skku["plans"][0]
-        a100 = chosen["placements"][0]["partition"]
-        part, gpumem = to_cluster(a100)          # 계획 (A100 카탈로그) -> 이 클러스터 PRO 6000 프로파일
+        if npu:   # SliceWise 는 GPU MIG 만 계획 -> 성균관대 단계 없음, KETI 가 PE 파티션 1 개를 그대로 할당
+            plan_req = skku = None
+            for key in ("skku_req", "skku_plan"):
+                st = next(x for x in self.steps if x["key"] == key)
+                st.update(status="skipped", at=_now(), ms=0,
+                          detail={"note": "해당 없음: 성균관대 SliceWise planner 는 GPU MIG 만 (NPU 는 PE 파티션 1 개)"})
+            chosen, a100, gpumem = {"plan_id": None}, None, None
+        else:
+            plan_req = self._step("skku_req", lambda: build_plan_request(req11, stored.get("profile_version", 1)))
+            skku = self._step("skku_plan", lambda: slicewise_plan(plan_req, pod_requests.RUNTIME / "skku" / wid))
+            if not skku["plans"]:
+                raise RuntimeError("성균관대 계획안 없음 (no_feasible_plan)")
+            chosen = skku["plans"][0]
+            a100 = chosen["placements"][0]["partition"]
+            _, gpumem = to_cluster(a100)          # 계획 (A100 카탈로그) -> 이 클러스터 PRO 6000 프로파일
 
         a = pod_requests.prepare(pod_requests.parser().parse_args(["--iters", "50", "--model", self.model]))
-        manifest = pod_requests.manifest(a, "gpu", wid=wid, gpumem=gpumem,
+        manifest = pod_requests.manifest(a, self.device, wid=wid, gpumem=gpumem,
                                          run_args=f"--image-file {self.image}",
-                                         request_args=f"--sample-only --request-id {rid_s}")
+                                         request_args=f"--sample-only --request-id {rid_s}",
+                                         cpu_samples=False)   # COZ 는 GPU/NPU 기록만 -> perf.data 안 만듦
 
         def approve():
             pod_requests.kubectl("delete", "pod", "-n", pod_requests.NS, wid, "--ignore-not-found", "--wait=true")
             pod_requests.kubectl("apply", "-f", "-", inp=json.dumps(manifest))
             for _ in range(120):
                 pod = json.loads(pod_requests.kubectl("get", "pod", "-n", pod_requests.NS, wid, "-o", "json"))
+                if npu and pod["status"].get("phase") in ("Running", "Succeeded"):
+                    # 파티션 플러그인 (scripts/k8s/npu_plugin) 이 파드에 넣어 준 환경 변수 = 받은 PE 파티션
+                    env = pod_requests.kubectl("exec", "-n", pod_requests.NS, wid, "--", "printenv", "FURIOSA_PARTITION").strip() \
+                        if pod["status"]["phase"] == "Running" else "?"
+                    return {"pod": wid, "partition": env, "resource": "furiosa.ai/rngd-4pe", "mem_gib": 24}
                 alloc = pod["metadata"].get("annotations", {}).get("hami.io/vgpu-mig-allocations")
                 if pod["status"].get("phase") in ("Running", "Succeeded") and alloc:
                     a0 = json.loads(alloc)[0]
                     return {"plan_id": chosen["plan_id"], "pod": wid, "gpumem_mib": gpumem, "planned": a100,
-                            "mig": a0["profile"], "slice_start": a0["placement"]["start"], "mig_uuid": a0["migUUID"]}
+                            "mig": a0["profile"], "partition": f"MIG {a0['profile']}", "mem_gib": int(a0["profile"].split(".")[1].rstrip("gb")),
+                            "slice_start": a0["placement"]["start"], "mig_uuid": a0["migUUID"]}
                 if pod["status"].get("phase") == "Failed":
                     raise RuntimeError(self._events(wid))
                 time.sleep(1)
@@ -199,7 +233,11 @@ class Run:
         self._step("approve", approve)
 
         def run():
-            for _ in range(600):
+            st, t0 = next(x for x in self.steps if x["key"] == "run"), time.time()
+            for _ in range(1800):   # NPU 첫 컴파일 (CPU 8) 이 10 분을 넘을 수 있음
+                m, sec = divmod(int(time.time() - t0), 60)
+                st["detail"] = {"progress": f"RNGD 컴파일 · 추론 중 {m}분 {sec}초 (처음 한 번은 컴파일 약 13 분, 다음부터 캐시)"
+                                if self.device == "npu" else f"추론 중 {m}분 {sec}초"}
                 phase = json.loads(pod_requests.kubectl("get", "pod", "-n", pod_requests.NS, wid, "-o", "json"))["status"].get("phase")
                 run_file = Path(a.results) / f"{wid}.run.json"
                 if run_file.exists() and phase in ("Running", "Succeeded"):
@@ -207,7 +245,7 @@ class Run:
                 if phase == "Failed":
                     raise RuntimeError(pod_requests.kubectl("logs", "-n", pod_requests.NS, wid)[-600:])
                 time.sleep(1)
-            raise RuntimeError("추론이 10 분 안에 끝나지 않음")
+            raise RuntimeError("추론이 30 분 안에 끝나지 않음")
 
         run_out = self._step("run", run)
 
@@ -231,8 +269,14 @@ class Run:
             return {"request_id": rid_s, "coz_lines": out["responses"]["2-2"]["coz"].count("experiment")}
 
         self._step("coz", coz)
+        # 정리: 끝난 파드 지우기, 기록은 COZ (records · launches · npu_counters) 와 화면 (npu_graphs) 이 읽는 것만 남김
+        pod_requests.kubectl("delete", "pod", "-n", pod_requests.NS, wid, "--ignore-not-found", "--wait=false")
+        for f in Path(a.samples).glob(f"{wid}*.perf.data"):
+            f.unlink(missing_ok=True)
+        prune_recording(Path(a.samples) / wid)
+        ap = next(s for s in self.steps if s["key"] == "approve")["detail"]
         self.result = {"workload_id": wid, "top5": run_out.get("top5"), "ms_per_iter": run_out.get("ms_per_iter"),
-                       "mig": next(s for s in self.steps if s["key"] == "approve")["detail"]["mig"]}
+                       "device": self.device, "partition": ap.get("partition"), "mig": ap.get("mig")}
 
     @staticmethod
     def _events(wid: str) -> str:
@@ -255,7 +299,7 @@ class Runner:
         while True:
             self.queue.get().go()
 
-    def start(self, data: bytes, filename: str, model: str) -> Run:
+    def start(self, data: bytes, filename: str, model: str, device: str = "gpu") -> Run:
         UPLOADS.mkdir(parents=True, exist_ok=True)
         run_id = "img-" + datetime.now().strftime("%H%M%S")
         while run_id in self.runs:                                       # 같은 초에 두 번
@@ -263,7 +307,7 @@ class Runner:
         ext = Path(filename).suffix.lower() if Path(filename).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") else ".jpg"
         image = UPLOADS / f"{run_id}{ext}"
         image.write_bytes(data)
-        run = Run(run_id, image, model, self.grpc_target, self.store)
+        run = Run(run_id, image, model, self.grpc_target, self.store, device if device in ("gpu", "npu") else "gpu")
         ahead = self.queue.qsize() + sum(1 for r in self.runs.values() if r.started and not r.result and not r.error)
         run.enqueued = time.time()
         run.steps[0].update(status="running", at=_now(),
