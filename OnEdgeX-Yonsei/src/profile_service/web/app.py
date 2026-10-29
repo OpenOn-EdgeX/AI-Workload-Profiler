@@ -110,12 +110,12 @@ class Scenario:
     def workloads(self) -> list[dict]:
         """k8s 워크로드 파드가 보낸 요청 (scripts/k8s/pod_requests.py -> <pod-results>/<workload_id>.json)."""
         items = [{"id": "infer1", "source": "web", "device": "—", "partition": None, "pod": None,
-                  "sent_at": (self.result or {}).get("ran_at")}]
+                  "model_id": self.profile_request["model_id"], "sent_at": (self.result or {}).get("ran_at")}]
         for f in sorted(p for p in self.pod_results.glob("*.json") if not p.name.endswith(".run.json")):
             d = json.loads(f.read_text())
             items.append({"id": d["workload_id"], "source": "pod", "device": d["device"],
                           "partition": d.get("partition"), "pod": d.get("pod"), "sent_at": d.get("sent_at"),
-                          "run": d.get("run")})
+                          "run": d.get("run"), "model_id": d["requests"]["1-1"]["model_id"]})
         return items
 
     def pod(self, workload_id: str) -> dict:
@@ -188,6 +188,12 @@ def make_handler(scenario: Scenario, coz_viewer: Path):
                 return self._file(coz_viewer / path[len("/coz-viewer/"):], root=coz_viewer)
             if path == "/api/scenario":
                 return self._json(scenario.result or scenario.run())
+            if path == "/api/yr1":   # 위즈온텍 YR-1 (GET /models) 를 그대로
+                try:
+                    with urllib.request.urlopen(f"{scenario.yr3_url}/models", timeout=5) as r:
+                        return self._json(json.loads(r.read()))
+                except Exception as exc:
+                    return self._json({"items": [], "error": _reason(exc)})
             if path == "/api/workloads":
                 return self._json(scenario.workloads())
             if path.startswith("/api/workload/"):

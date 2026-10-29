@@ -27,6 +27,8 @@
   .tb td { box-sizing: border-box; }
   .tb td p { margin: 0; }
   .nav { cursor: pointer; }
+  select.yr1 { border: 1px solid #0057BF; border-radius: 14px; background: #fff; color: #0057BF; font: 13px "Malgun Gothic",
+               "Noto Sans KR", Arial, sans-serif; padding: 0 8px; cursor: pointer; z-index: 6; }
   .nav:hover { text-decoration: underline; }
   /* 연세대 칸 강조: 도형은 그대로 두고 위에 테두리만 */
   .hl { position: absolute; border: 2px solid var(--ours); border-radius: 5px; pointer-events: none; z-index: 5;
@@ -61,7 +63,7 @@ const PAGES = [[18, "운영 현황"], [19, "워크로드 통합 상세"], [20, "
 const NAV = { "현황": 18, "워크로드": 19, "분석·계획": 20, "매칭·계획": 20, "운영·관측": 22, "실시간 운영": 22, "프로파일": 36,
               "분석 요청": 38, "데이터 연결": 48, "세부과제 연계": 28, "프로파일 열기": 37 };
 const W = 1040, H = 720;
-let S = null, ST = null, PROFILES = [], WLS = [], page = 37;
+let S = null, ST = null, PROFILES = [], WLS = [], MODELS = [], page = 37;
 // 워크로드: infer1 = 웹이 직접 보낸 예시 요청, 나머지 = k8s 파드가 보낸 요청 (scripts/k8s/pod_requests.py)
 let WID = new URLSearchParams(location.search).get("w") || "infer-gpu";
 
@@ -154,16 +156,34 @@ function D() {
            st: S.stored || {}, w: S.requests["1-1"].workload, rid: S.requests["2-1"].request_id };
 }
 const TAG = "연세대 · 실측 연결";
+
+// YR-1 모델 목록 드롭다운 (deck 칩 모양). 모델을 고르면 그 모델의 워크로드로 바뀐다
+const curModel = () => (WLS.find((w) => w.id === WID) || {}).model_id;
+function modelSelect(box, label) {
+  const sel = document.createElement("select");
+  sel.className = "s yr1";
+  Object.assign(sel.style, { left: box.left + "px", top: box.top + "px", width: box.width + "px", height: box.height + "px" });
+  sel.title = "위즈온텍 YR-1 (GET /models)";
+  sel.innerHTML = (MODELS.length ? MODELS : [{ model_id: "—" }]).map((m) =>
+    `<option value="${m.model_id}" ${m.model_id === curModel() ? "selected" : ""}>${label}${m.model_id}</option>`).join("");
+  sel.onchange = () => {
+    const w = WLS.find((x) => x.model_id === sel.value && x.source === "pod") || WLS.find((x) => x.model_id === sel.value);
+    if (w) pick(w.id);
+  };
+  $("#sl").appendChild(sel);
+  return sel;
+}
 const memGiB = (d) => [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0), d.mem.runtime_base].map(d.gib);
 
 // 쪽마다 연세대 칸: 값 바꾸기 + 강조 (도형 id = deck 도형 id)
 const LIVE = {
   18: () => {
     // 워크로드별 단계 연결: deck 의 추론1 · 추론2 행 = k8s 에서 돈 파드 (GPU MIG / NPU 파티션). 행을 고르면 모든 화면이 그 워크로드로
+    modelSelect({ left: 470, top: 270, width: 180, height: 26 }, "모델 : ");   // 워크로드별 단계 연결 제목 줄 오른쪽
     const rows = [["infer-gpu", 715, 721], ["infer-npu", 722, 728]];
     rows.forEach(([wid, name, val]) => {
       const w = WLS.find((x) => x.id === wid);
-      if (!w) return;
+      if (!w || w.model_id !== curModel()) return;
       setText(name, wid);
       setText(val, w.run ? `${f1(w.run.ms_per_iter, 2)} ms` : "—");
       const ids = [name, name + 1, name + 2, name + 3, name + 4, name + 5, val];
@@ -176,6 +196,8 @@ const LIVE = {
     });
   },
   19: (d) => {
+    const chip = el(792);                                            // "추론1 모델 v1" 칩 = YR-1 모델 선택
+    if (chip) { modelSelect({ left: num(chip, "left"), top: num(chip, "top"), width: num(chip, "width"), height: num(chip, "height") }, ""); chip.remove(); }
     setText(793, `프로파일 v${d.st.profile_version ?? "?"}`);
     if (S.pod) {   // deck 의 "공간 1" 자리 = KETI(k8s) 가 실제로 준 자원
       setText(797, S.partition || `${S.device.toUpperCase()} 4코어`); setBox(797, { width: 104 });
@@ -406,6 +428,7 @@ function pick(w, toPage) {
 async function load(run) {
   S = null; bar();
   WLS = await (await fetch("/api/workloads")).json();
+  MODELS = (await (await fetch("/api/yr1")).json()).items || [];   // 위즈온텍 YR-1 모델 목록
   if (!WLS.some((w) => w.id === WID)) WID = "infer1";        // 파드 결과가 없으면 웹 예시 요청
   S = await (await fetch(run && WID === "infer1" ? "/api/scenario/run" : `/api/workload/${WID}`,
                          { method: run && WID === "infer1" ? "POST" : "GET" })).json();
