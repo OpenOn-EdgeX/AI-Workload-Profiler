@@ -121,10 +121,14 @@ python src/profile_service/web/slides.py "<KETI deck>.pptx" 19 20 22 28 36 37 38
 ```
 
 **실제 실행** (화면 위 패널, `web/pipeline.py`): 이미지 한 장을 올리면 한 요청이 실제로 끝까지 돈다.
-KETI 대기열 → 1-1 → 1-2 (그래프 분석) → 성균관대 1-1 (`skku_request.build_plan_request`) → 성균관대 1-2 계획안 →
-KETI 승인 → k8s 파드 (HAMi 가 계획안의 MIG 를 만들어 붙임) → ImageNet 사전학습 resnet50 으로 분류 (xpu_perf 기록) →
-파드가 2-1 → 2-2 (COZ). 대기열 (Kueue 없음) 과 성균관대 planner (규칙 기반: fit_mem · SLO 를 지키는 가장 작은 MIG) 는
-대체이고 화면에 "대체" 로 표시한다. 끝나면 결과가 워크로드 하나로 남아 모든 화면이 그 값으로 바뀐다.
+KETI FIFO 대기열 (KETI 스케줄러 대신 가장 단순한 FIFO: 도착 순서, 한 번에 하나) → 1-1 → 1-2 (그래프 분석) →
+성균관대 1-1 (`skku_request.build_plan_request`) → 성균관대 1-2 = **SliceWise planner** (`integration/` 그대로:
+`profile_to_catalog.py` → 시나리오 (GPU 1 장, 목표 처리량 = SLO) → `plan_scenario.py`, MILP · gurobipy) →
+KETI 승인 → k8s 파드 (계획 첫 배치의 A100 프로파일을 PRO 6000 의 같거나 큰 프로파일로, HAMi 가 MIG 생성) →
+ImageNet 사전학습 resnet50 으로 분류 (xpu_perf 기록) → 파드가 2-1 → 2-2 (COZ). 끝나면 결과가 워크로드 하나로 남아
+모든 화면이 그 값으로 바뀐다. planner 중간 파일은 `outputs/skku/<요청>/`.
+SliceWise MILP 는 GPU 수를 먼저 줄이고 GPU 안의 슬라이스 수는 줄이지 않아, GPU 1 장이면 남는 슬라이스를 채운다
+(예: 목표 100 req/s 에 4g + 3g). gurobipy 는 pip 휠의 제한 라이선스로 돈다 (이 규모는 충분).
 
 메모리 구성(모델 가중치 / 실행 데이터 / torch 기본)은 `graph_profile.memory_parts` — `required_memory_mb` 와 같은 계산의 항목별 값.
 

@@ -286,7 +286,7 @@ const LIVE = {
     if (S.plan && S.plan.plans.length) {
       const pl = S.plan.plans.slice(0, 3), slo = +S.requests["1-1"].workload.slo.latency_p95;
       const mx = Math.max(slo, ...pl.map((p) => p.expected_latency_p95)) * 1.1, k = 200 / mx;   // 막대 최대 200 px
-      setText(887, `성균관대 · 파티션 계획안 ${pl.length}개 (대체: 규칙 기반)`);
+      setText(887, `성균관대 · 파티션 계획안 ${pl.length}개 (SliceWise planner)`);
       setBox(905, { top: 496 - slo * k }); setBox(906, { top: 496 - slo * k - 26 }); setText(906, `목표 ${slo}`);
       const tpl = (sid) => [el(sid)?.getAttribute("style"), el(sid)?.innerHTML];   // 칩 모양 (배경 · 글자색) 원본
       const chipStyle = { ok: tpl(894), pick: tpl(899), fail: tpl(904) };
@@ -297,7 +297,7 @@ const LIVE = {
         setBox(bar, { top: 496 - h, height: h }); setBox(val, { top: 496 - h - 30 }); setText(val, f1(p.expected_latency_p95));
         el(val)?.querySelectorAll("span").forEach((x) => (x.style.color = kind === "fail" ? "#C00000" : "#262626"));
         el(bar).style.background = { pick: "#0057BF", ok: "#8EB4E3", fail: "#C00000" }[kind];
-        setText(name, `${i + 1}안`); setText(part, `MIG ${p.placements[0].partition}`);
+        setText(name, `${i + 1}안`); setText(part, p.placements.map((x) => x.partition).join(" + "));
         const c = el(chip), keep = { left: c.style.left, top: c.style.top };
         c.setAttribute("style", chipStyle[kind][0]); c.innerHTML = chipStyle[kind][1]; Object.assign(c.style, keep);
         setText(chip, { pick: "KETI 승인", ok: "SLO 충족", fail: "SLO 초과" }[kind]);
@@ -487,11 +487,13 @@ function stepSummary(st) {
   const d = st.detail || {};
   if (d.error) return `<span style="color:#C5221F">${d.error}</span>`;
   switch (st.key) {
-    case "queue": return `${d.workload_id} · ${d.model} · ${d.image}<span class="alt">${d.note || ""}</span>`;
+    case "queue": return `${d.workload_id} · ${d.model} · ${d.image} · 앞에 ${d.ahead ?? 0}건<span class="alt">${d.note || ""}</span>`;
     case "profile": { const r = d.profile?.resource_profile; return r ? `<span class="sum">필요 메모리 ${r.required_memory_mb} MB · ${f1(r.flops_per_request / 1e9, 2)} GFLOPs</span>` : ""; }
     case "skku_req": { const rows = d.partition_predictions || []; return rows.length ? `파티션 × 배치 ${rows.length}행 · fit_mem ${rows.filter((x) => x.fit_mem).length}/${rows.length}` : ""; }
-    case "skku_plan": return (d.plans || []).map((p, i) => `${i + 1}안 MIG ${p.placements[0].partition} (p95 ${f1(p.expected_latency_p95)} ms, ${p.slo ? "SLO 충족" : "SLO 초과"})`).join(" · ") + `<span class="alt">${d.note || ""}</span>`;
-    case "approve": return d.mig ? `<span class="sum">HAMi MIG ${d.mig}</span> · slice ${d.slice_start} · 파드 ${d.pod}` : "";
+    case "skku_plan": return (d.plans || []).map((p) => `<span class="sum">${p.placements.map((x) => `${x.partition}[${x.slot}] b${x.batchsize}`).join(" + ")}</span>
+      → ${f1(p.expected_throughput_per_sec, 1)} req/s, p95 ${f1(p.expected_latency_p95)} ms (${p.slo ? "SLO 충족" : "SLO 초과"})`).join(" · ")
+      + (d.planner ? ` · SliceWise MILP ${d.planner.milp} (A100 카탈로그)` : "");
+    case "approve": return d.mig ? `계획 ${d.planned || ""} → <span class="sum">HAMi MIG ${d.mig}</span> · slice ${d.slice_start} · 파드 ${d.pod}` : "";
     case "run": return d.top5 ? `<span class="sum">${d.top5[0][0]} ${(d.top5[0][1] * 100).toFixed(1)}%</span> · ${f1(d.ms_per_iter, 2)} ms/회 × ${d.iters} (xpu_perf 기록)` : "";
     case "coz": return d.request_id ? `${d.request_id}` : "";
   }
@@ -499,11 +501,11 @@ function stepSummary(st) {
 }
 function renderLive() {
   const opts = (MODELS.length ? MODELS : [{ model_id: "resnet50" }]).map((m) => `<option>${m.model_id}</option>`).join("");
-  const busy = RUN && !RUN.result && !RUN.error;
+  const busy = false;                                                  // FIFO 대기열: 실행 중에도 더 보낼 수 있음
   const steps = RUN ? RUN.steps.map((st) => `<tr><td class="st" style="color:${st.status === "failed" ? "#C5221F" : st.status === "done" ? "#0057BF" : "#9AA3B5"}">${ICON[st.status]}</td>
       <td class="who">${st.who}</td><td><b>${st.title}</b><br>${stepSummary(st)}</td><td class="ms">${st.ms != null ? (st.ms / 1000).toFixed(1) + " s" : ""}</td></tr>`).join("") : "";
   const res = RUN?.result?.top5 ? `<ol>${RUN.result.top5.map(([c, p]) => `<li>${c} — ${(p * 100).toFixed(1)}%</li>`).join("")}</ol>` : "";
-  $("#live").innerHTML = `<h3>실제 실행 <span class="sub">이미지 한 장 → KETI 대기열 → 연세대 1-1 → 성균관대 계획안 → KETI 승인 · HAMi MIG → 파드 추론 (xpu_perf) → 2-1 COZ</span></h3>
+  $("#live").innerHTML = `<h3>실제 실행 <span class="sub">이미지 → KETI FIFO 대기열 → 연세대 1-1 → 성균관대 SliceWise planner → KETI 승인 · HAMi MIG → 파드 추론 (xpu_perf) → 2-1 COZ</span></h3>
     <div class="ctl"><input type="file" id="imgfile" accept="image/*" onchange="preview(this)">
       <span style="color:#595959">(안 고르면 샘플 사진)</span> 추론 모델 <select id="imgmodel">${opts}</select>
       <button id="imgrun" ${busy ? "disabled" : ""} onclick="startRun()">${busy ? "실행 중…" : "실행"}</button>
