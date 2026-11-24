@@ -71,6 +71,7 @@ outputs/skku/
 outputs/uploads/
 outputs/grpc_log.jsonl
 outputs/test_profile_service/
+outputs/selfcheck/
 scripts/k8s/hami-values.generated.yaml
 
 # LLM ONNX export venv (setup.sh; needs transformers<4.58)

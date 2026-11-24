@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# 성능지표 8 성능향상 프로파일링 성능 간섭 시험 — 시험 방법 단계마다 필요한 것만 실행한다.
+#
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh check [gpu|npu]   1단계: 사전 확인 (env.txt)
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh run <gpu|npu>     2단계: OFF / ON 번갈아 REPEAT 회
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh coz [gpu|npu]     3단계: ON 기록으로 COZ 결과 생성
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh summary           4단계: 평균 처리량 · 성능 간섭
+#   (항목을 안 주면 gpu npu 둘 다. 모든 단계가 같은 결과 디렉토리 OUT 을 쓴다)
+#
+#   gpu  CV 추론 (resnet50 fp32, GPU1 L40S)        처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
+#   npu  CV 추론 (resnet50 bf16, NPU RNGD)          처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
+#
+#   run: OFF = 워크로드 명령 그대로, ON = 같은 명령을 성능향상 프로파일링 기록 아래에서
+#        (xpuperf record -o <part>_rec_<i> -- ...). 모델 로드와 첫 실행은 빼고 반복 구간만 잰다.
+#        결과 <part>_<off|on>_<i>.run.json (반복 구간 ms/회), 로그 .log, 실행 명령 commands.txt. 같은 항목의 이전 결과는 지우고 시작.
+#   처리량(회/s) = 추론 횟수 / 반복 구간 실행 시간
+#   성능 간섭(%) = (ON 시 평균 처리량 / OFF 시 평균 처리량) x 100 -> summary.txt / summary.json
+#
+# 환경변수 (기본값)
+#   OUT=outputs/selfcheck/pi8  REPEAT=5  ITERS=1000 (CV 반복 횟수)  GPU=1 (PCI 순서, L40S)
+#   CV_MODEL=resnet50
+#   XPUPERF=~/Edge/xpu_perf/bin/xpuperf  PY=python  FORCE=1 (시험 GPU 에 다른 프로세스가 있어도 run 진행)
+#
+# NPU 컴파일 결과는 outputs/furiosa_artifacts/cv/<model>/compiler 에 미리 만들어 둘 것 (없으면 첫 실행에서 컴파일).
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+PY="${PY:-python}"
+TOOL="scripts/selfcheck/pi8_check.py"
+XPUPERF="${XPUPERF:-$HOME/Edge/xpu_perf/bin/xpuperf}"
+REPEAT="${REPEAT:-5}"
+ITERS="${ITERS:-1000}"
+GPU="${GPU:-1}"
+CV_MODEL="${CV_MODEL:-resnet50}"
+OUT="${OUT:-outputs/selfcheck/pi8}"
+
+die() { printf '[중단] %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+
+parts() {   # 인자 검사, 없으면 전부
+    [ $# -eq 0 ] && set -- gpu npu
+    for p in "$@"; do
+        case "$p" in gpu|npu) ;; *) die "알 수 없는 항목: $p (gpu | npu)" ;; esac
+    done
+    echo "$@"
+}
+
+gpu_idle() {   # 시험 GPU 에 다른 프로세스가 없으면 0
+    local busy
+    busy="$(nvidia-smi -i "$GPU" --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null)"
+    if [ -n "$busy" ]; then
+        echo "시험 GPU($GPU) 에서 실행 중인 프로세스:"; echo "$busy"; return 1
+    fi
+    echo "시험 GPU($GPU): 실행 중인 다른 프로세스 없음"
+}
+
+# ------------------------------------------------------------------ check (1단계)
+cmd_check() {
+    local P; P="$(parts "$@")" || exit 1
+    local use_gpu=0 use_npu=0 ok=0
+    for p in $P; do [ "$p" = npu ] && use_npu=1 || use_gpu=1; done
+    mkdir -p "$OUT"
+    {
+        echo "시각: $(date '+%F %T %z')  결과 디렉토리: $OUT"
+        echo "조건: OFF/ON 각 ${REPEAT}회, CV $CV_MODEL iters $ITERS"
+        echo "AI-Workload-Profiler: $(git describe --tags --always 2>/dev/null)"
+        if [ -x "$XPUPERF" ]; then
+            echo "xpuperf: $XPUPERF ($(git -C "$(dirname "$XPUPERF")/.." describe --tags --always 2>/dev/null || echo '?'))"
+        else
+            echo "xpuperf: 없음 ($XPUPERF) — make -C ~/Edge/xpu_perf, 또는 XPUPERF=<경로>"; ok=1
+        fi
+        "$PY" -c "import torch, torchvision; print('torch', torch.__version__, '/ torchvision', torchvision.__version__)" 2>/dev/null
+        if [ $use_gpu = 1 ]; then
+            nvidia-smi -i "$GPU" --query-gpu=index,name,memory.total --format=csv,noheader | sed 's/^/GPU: /'
+            gpu_idle || ok=1
+        fi
+        if [ $use_npu = 1 ]; then
+            furiosa-smi info
+            echo "NPU 사용 현황 (furiosa-smi ps):"; furiosa-smi ps || echo "  (furiosa-smi ps 실패)"
+        fi
+        exit $ok   # 파이프 안 subshell: 문제 있으면 1
+    } 2>&1 | tee "$OUT/env.txt"
+    return "${PIPESTATUS[0]}"
+}
+
+# ------------------------------------------------------------------ run (2단계)
+workload() {   # $1 part, $2 out (확장자 없이)
+    case "$1" in
+        gpu) echo env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+                  "$PY" scripts/k8s/pod_workload.py run --device gpu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
+        npu) echo "$PY" scripts/k8s/pod_workload.py run --device npu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
+    esac
+}
+
+cmd_run() {
+    [ $# -eq 1 ] || die "run 은 항목 하나: run <gpu|npu>"
+    local part; part="$(parts "$1")" || exit 1
+    [ -x "$XPUPERF" ] || die "xpuperf 없음: $XPUPERF"
+    if [ "$part" != npu ] && ! gpu_idle; then
+        [ "${FORCE:-0}" = 1 ] || die "측정 중 장치는 해당 워크로드만 작업해야 함 (무시하려면 FORCE=1)"
+    fi
+    mkdir -p "$OUT"
+    rm -rf "$OUT/${part}_off_"* "$OUT/${part}_on_"* "$OUT/${part}_rec_"*
+    sed -i "/\/${part}_\(off\|on\|rec\)_/d" "$OUT/commands.txt" 2>/dev/null
+    echo "[$part] 성능향상 프로파일링 OFF / ON 번갈아 각 ${REPEAT}회 -> $OUT"
+    local failed=0 i cond name cmd rc
+    for i in $(seq 1 "$REPEAT"); do
+        for cond in off on; do
+            name="${part}_${cond}_${i}"
+            cmd="$(workload "$part" "$OUT/$name")"
+            [ "$cond" = on ] && cmd="$XPUPERF record -o $OUT/${part}_rec_$i -- $cmd"
+            echo "$cmd" >> "$OUT/commands.txt"
+            printf -- '-- %d/%d %s\n' "$i" "$REPEAT" "$(echo "$cond" | tr a-z A-Z)"
+            # shellcheck disable=SC2086  # 경로에 공백 없음 (레포 상대 경로)
+            $cmd > "$OUT/$name.log" 2>&1
+            rc=$?
+            grep -E '^\[(run|xpuperf)\]' "$OUT/$name.log" | sed 's/^/   /'
+            if [ $rc -ne 0 ] || [ ! -f "$OUT/$name.run.json" ]; then
+                echo "   실패 (종료 코드 $rc) — 로그: $OUT/$name.log"; tail -n 5 "$OUT/$name.log" | sed 's/^/   | /'
+                failed=$((failed + 1))
+            fi
+        done
+    done
+    [ $failed -eq 0 ] || die "실패 $failed 건"
+}
+
+# ------------------------------------------------------------------ coz (3단계)
+cmd_coz() {
+    local P; P="$(parts "$@")" || exit 1
+    local failed=0 part rec
+    for part in $P; do
+        rec="$OUT/${part}_rec_1"
+        if [ -d "$rec" ]; then
+            "$PY" "$TOOL" coz "$rec" --id "pi8-$part" || { echo "[$part] COZ 생성 실패"; failed=$((failed + 1)); }
+        else
+            echo "[$part] 기록 없음: $rec (먼저 run $part)"; failed=$((failed + 1))
+        fi
+    done
+    [ $failed -eq 0 ]
+}
+
+# ------------------------------------------------------------------ summary (4단계)
+cmd_summary() {
+    "$PY" "$TOOL" summary "$OUT"
+}
+
+[ $# -ge 1 ] || usage
+sub="$1"; shift
+case "$sub" in
+    check)   cmd_check "$@" ;;
+    run)     cmd_run "$@" ;;
+    coz)     cmd_coz "$@" ;;
+    summary) cmd_summary ;;
+    *)       usage ;;
+esac
