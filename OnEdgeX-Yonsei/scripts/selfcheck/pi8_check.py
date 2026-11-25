@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """성능지표 8 (성능향상 프로파일링 성능 간섭) 시험 도구 — 08_Profile_Interference_Check.sh 가 부른다.
 
-  coz      성능향상 프로파일링 기록 (xpuperf record -o <dir>) 하나로 COZ 결과 (.coz) 를 만들고 앞부분을 보여 준다
+  coz      성능향상 프로파일링 (coz run) 기록 하나 (<part>_on_<i>.coz.jsonl) 를 요약한다: 실험 수 · 진행점 · 코드 위치
   summary  시험 디렉토리의 <part>_<off|on>_<i>.run.json (pod_workload.py run 결과) 을 모아
            조건별 평균 처리량과 성능 간섭을 낸다
 
@@ -16,6 +16,7 @@ import glob
 import json
 import re
 import statistics
+from collections import Counter
 import sys
 from pathlib import Path
 
@@ -24,18 +25,27 @@ PARTS = {"gpu": "CV · GPU", "npu": "CV · NPU"}
 
 
 def cmd_coz(a) -> int:
-    sys.path.insert(0, str(ROOT / "src" / "profile_service"))
-    from coz_request import request_coz
+    """coz run 기록 (profile.jsonl 형식) 요약: 실험 수, 진행점 처리 횟수, 실험한 코드 위치."""
     rec = Path(a.recording)
-    text = request_coz(rec, a.id or rec.name)
-    out = Path(a.out) if a.out else rec.with_suffix(".coz")
-    out.write_text(text if text.endswith("\n") else text + "\n")
-    lines = text.splitlines()
-    n_exp = sum(1 for x in lines if x.startswith("experiment"))
-    print(f"[coz] {rec} -> {out} (experiment {n_exp} 개)")
-    for x in lines[:7]:
-        print("   " + x)
-    return 0 if n_exp else 1
+    exps, delta, runtime = [], 0, None
+    for line in rec.read_text().splitlines():
+        v = json.loads(line)
+        t = v.get("type")
+        if t == "experiment":
+            exps.append(v)
+        elif t == "throughput-point" and v.get("name") == "iteration":
+            delta += int(v["delta"])
+        elif t == "runtime":
+            runtime = int(v["time"]) / 1e9
+    print(f"[coz] {rec}")
+    print(f"   실행 시간       {runtime:.1f} s" if runtime is not None else "   실행 시간       ?")
+    print(f"   실험 (experiment) {len(exps)} 개, 가상 속도 향상 {sorted({round(float(e['speedup']) * 100) for e in exps})} %")
+    print(f"   진행점 iteration  실험 중 처리 {delta} 회")
+    top = Counter(e["selected"] for e in exps).most_common(5)
+    print("   실험한 코드 위치 (상위 5)")
+    for loc, n in top:
+        print(f"     {n:3d}  {loc}")
+    return 0 if exps and delta else 1
 
 
 def runs_of(d: Path, part: str, cond: str) -> list[float]:
@@ -51,7 +61,7 @@ def cmd_summary(a) -> int:
     w = lines.append
     w(f"성능지표 8 성능향상 프로파일링 성능 간섭 — {d}")
     w("처리량(회/s) = 추론 횟수 / 반복 구간 실행 시간")
-    w("성능 간섭(%) = (성능향상 프로파일링 ON 시 처리량 / 성능향상 프로파일링 OFF 시 처리량) x 100  (각 5회 평균)")
+    w("성능 간섭(%) = (성능향상 프로파일링 ON 시 처리량 / 성능향상 프로파일링 OFF 시 처리량) x 100  (조건별 회차 평균)")
     for part, name in PARTS.items():
         off, on = runs_of(d, part, "off"), runs_of(d, part, "on")
         if not off and not on:
@@ -81,8 +91,6 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("coz")
     p.add_argument("recording")
-    p.add_argument("-o", "--out", default="")
-    p.add_argument("--id", default="")
     p = sub.add_parser("summary")
     p.add_argument("dir")
     a = ap.parse_args()

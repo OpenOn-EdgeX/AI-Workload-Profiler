@@ -24,6 +24,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _coz_progress():
+    """coz run (COZ 인과 프로파일러) 아래면 추론 1회마다 올릴 진행점 카운터, 아니면 None.
+
+    coz.h 의 COZ_PROGRESS_NAMED("iteration") 와 같다: libcoz 의 _coz_get_counter(1 = throughput, 이름) 가
+    돌려주는 {count, backoff} 의 count 를 올린다. coz 없이 돌면 심볼이 없어 None (OFF 에선 아무 일도 안 함).
+    """
+    import ctypes
+    try:
+        get = ctypes.CDLL(None)._coz_get_counter
+    except AttributeError:
+        return None
+    get.restype = ctypes.POINTER(ctypes.c_size_t * 2)
+    get.argtypes = [ctypes.c_int, ctypes.c_char_p]
+    return get(1, b"iteration")
+
+
 def run(a) -> None:
     import torch
     t0 = time.time()
@@ -66,13 +82,17 @@ def run(a) -> None:
         step = lambda: model(x)  # noqa: E731
         sync = lambda r: r  # noqa: E731
         where = f"cpu ({a.threads} threads)"
-    print(f"[run] {a.model} on {where}, 준비 {time.time() - t0:.1f}s", flush=True)
+    coz = _coz_progress()
+    print(f"[run] {a.model} on {where}, 준비 {time.time() - t0:.1f}s"
+          + (", COZ 진행점 iteration 사용" if coz else ""), flush=True)
     with torch.no_grad():
         r = step()
         sync(r)
         t1 = time.time()
         for _ in range(a.iters):
             r = step()
+            if coz:
+                coz.contents[0] += 1
         sync(r)
     dt = (time.time() - t1) / a.iters * 1e3
     print(f"[run] {a.iters} 회, {dt:.2f} ms/회", flush=True)

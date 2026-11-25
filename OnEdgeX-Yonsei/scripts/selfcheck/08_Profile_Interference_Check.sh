@@ -3,34 +3,35 @@
 #
 #   bash scripts/selfcheck/08_Profile_Interference_Check.sh check [gpu|npu] [--gpu N] [--npu N]   1단계: 사전 확인 (env.txt)
 #   bash scripts/selfcheck/08_Profile_Interference_Check.sh run <gpu|npu> [--gpu N] [--npu N]     2단계: OFF / ON 번갈아 REPEAT 회
-#   bash scripts/selfcheck/08_Profile_Interference_Check.sh coz [gpu|npu]                         3단계: ON 기록으로 COZ 결과 생성
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh coz [gpu|npu]                         3단계: ON 기록 (COZ 결과) 확인
 #   bash scripts/selfcheck/08_Profile_Interference_Check.sh summary                               4단계: 평균 처리량 · 성능 간섭
 #   (항목을 안 주면 gpu npu 둘 다. 모든 단계가 같은 결과 디렉토리 OUT 을 쓴다)
 #   --gpu N : nvidia-smi 에 나오는 GPU 번호 그대로 (기본 0). 장치 이름은 서버마다 다르므로 실행 첫 줄에 출력
 #   --npu N : furiosa-smi 에 나오는 npuN 의 N 그대로 (기본 0). PE 4개 묶음 (fusion 4) 중 첫 묶음에서 실행
 #
-#   gpu  CV 추론 (resnet50 fp32, --gpu 로 고른 GPU)  처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
-#   npu  CV 추론 (resnet50 bf16, --npu 로 고른 NPU)  처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
+#   gpu  CV 추론 (resnet50 fp32, --gpu 로 고른 GPU)
+#   npu  CV 추론 (resnet50 bf16, --npu 로 고른 NPU)
 #
-#   run: OFF = 워크로드 명령 그대로, ON = 같은 명령을 성능향상 프로파일링 기록 아래에서
-#        (xpuperf record -o <part>_rec_<i> -- ...). 모델 로드와 첫 실행은 빼고 반복 구간만 잰다.
+#   성능향상 프로파일링 = COZ 인과 프로파일링 (coz run, 오픈소스 coz-profiler).
+#   run: OFF = 워크로드 명령 그대로, ON = 같은 명령을 coz run 아래에서 (coz run -o <part>_on_<i>.coz.jsonl --- ...).
+#        워크로드는 추론 1회마다 COZ 진행점 iteration 을 올린다 (scripts/k8s/pod_workload.py).
+#        모델 로드와 첫 실행은 빼고 반복 구간만 잰다.
 #        결과 <part>_<off|on>_<i>.run.json (반복 구간 ms/회), 로그 .log, 실행 명령 commands.txt. 같은 항목의 이전 결과는 지우고 시작.
 #   처리량(회/s) = 추론 횟수 / 반복 구간 실행 시간
 #   성능 간섭(%) = (ON 시 평균 처리량 / OFF 시 평균 처리량) x 100 -> summary.txt / summary.json
 #
 # 환경변수 (기본값)
 #   OUT=outputs/selfcheck/pi8  REPEAT=5  ITERS=1000 (CV 반복 횟수)  GPU=0 NPU=0 (--gpu / --npu 와 같음, 인자가 우선)
-#   CV_MODEL=resnet50
-#   XPUPERF=~/Edge/xpu_perf/bin/xpuperf  PY=python  FORCE=1 (시험 GPU 에 다른 프로세스가 있어도 run 진행)
+#   CV_MODEL=resnet50  COZ=coz  PY=python  FORCE=1 (시험 GPU 에 다른 프로세스가 있어도 run 진행)
 #
-# NPU 컴파일 결과는 outputs/furiosa_artifacts/cv/<model>/compiler 에 미리 만들어 둘 것 (없으면 첫 실행에서 컴파일).
+# NPU 컴파일 결과는 outputs/furiosa_artifacts/cv/<model>/compiler 에 미리 만들어 둘 것 (없으면 첫 실행에서 컴파일, 수 분).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 PY="${PY:-python}"
 TOOL="scripts/selfcheck/pi8_check.py"
-XPUPERF="${XPUPERF:-$HOME/Edge/xpu_perf/bin/xpuperf}"
+COZ="${COZ:-coz}"
 REPEAT="${REPEAT:-5}"
 ITERS="${ITERS:-1000}"
 GPU="${GPU:-0}"
@@ -78,17 +79,18 @@ gpu_idle() {   # 시험 GPU 에 다른 프로세스가 없으면 0
 # ------------------------------------------------------------------ check (1단계)
 cmd_check() {
     local P; P="$(parts "$@")" || exit 1
-    local use_gpu=0 use_npu=0 ok=0
+    local use_gpu=0 use_npu=0 ok=0 ver
     for p in $P; do [ "$p" = npu ] && use_npu=1 || use_gpu=1; done
     mkdir -p "$OUT"
     {
         echo "시각: $(date '+%F %T %z')  결과 디렉토리: $OUT"
         echo "조건: OFF/ON 각 ${REPEAT}회, CV $CV_MODEL iters $ITERS"
         echo "AI-Workload-Profiler: $(git describe --tags --always 2>/dev/null)"
-        if [ -x "$XPUPERF" ]; then
-            echo "xpuperf: $XPUPERF ($(git -C "$(dirname "$XPUPERF")/.." describe --tags --always 2>/dev/null || echo '?'))"
+        if command -v "$COZ" >/dev/null 2>&1; then
+            ver="$(dpkg-query -W -f '${Version}' coz-profiler 2>/dev/null || echo '?')"
+            echo "성능향상 프로파일링: COZ $(command -v "$COZ") (coz-profiler $ver)"
         else
-            echo "xpuperf: 없음 ($XPUPERF) — make -C ~/Edge/xpu_perf, 또는 XPUPERF=<경로>"; ok=1
+            echo "성능향상 프로파일링: COZ 없음 ($COZ) — sudo apt install coz-profiler, 또는 COZ=<경로>"; ok=1
         fi
         "$PY" -c "import torch, torchvision; print('torch', torch.__version__, '/ torchvision', torchvision.__version__)" 2>/dev/null
         if [ $use_gpu = 1 ]; then
@@ -105,44 +107,44 @@ cmd_check() {
 }
 
 # ------------------------------------------------------------------ run (2단계)
-workload() {   # $1 part, $2 out (확장자 없이)
-    case "$1" in
-        gpu) echo env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
-                  "$PY" scripts/k8s/pod_workload.py run --device gpu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
-        npu) echo env FURIOSA_TORCH_DEVICE="$NPU_DEV" FURIOSA_PE_GROUP="$NPU_FUSION" FURIOSA_PARTITION="npu$NPU" \
-                  "$PY" scripts/k8s/pod_workload.py run --device npu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
-    esac
-}
-
 cmd_run() {
     [ $# -eq 1 ] || die "run 은 항목 하나: run <gpu|npu>"
     local part; part="$(parts "$1")" || exit 1
-    [ -x "$XPUPERF" ] || die "xpuperf 없음: $XPUPERF"
+    command -v "$COZ" >/dev/null 2>&1 || die "COZ 없음: $COZ (sudo apt install coz-profiler)"
     if [ "$part" != npu ] && ! gpu_idle; then
         [ "${FORCE:-0}" = 1 ] || die "측정 중 장치는 해당 워크로드만 작업해야 함 (무시하려면 FORCE=1)"
     fi
     mkdir -p "$OUT"
-    rm -rf "$OUT/${part}_off_"* "$OUT/${part}_on_"* "$OUT/${part}_rec_"*
-    sed -i "/\/${part}_\(off\|on\|rec\)_/d" "$OUT/commands.txt" 2>/dev/null
+    rm -rf "$OUT/${part}_off_"* "$OUT/${part}_on_"*
+    sed -i "/\/${part}_\(off\|on\)_/d" "$OUT/commands.txt" 2>/dev/null
+    # 장치는 환경변수로 내보낸다: coz run 은 바로 뒤 실행 파일을 측정 대상으로 잡으므로 env 로 감싸면 안 됨
+    local envs
     if [ "$part" = gpu ]; then
+        export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU" TORCH_DEVICE_BACKEND_AUTOLOAD=0
+        envs="CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$GPU TORCH_DEVICE_BACKEND_AUTOLOAD=0"
         echo "[$part] GPU $GPU: $(nvidia-smi -i "$GPU" --query-gpu=name --format=csv,noheader 2>/dev/null || echo '?')"
     else
-        echo "[$part] NPU npu$NPU: $NPU_DEV (PE $((NPU_FUSION))개 묶음)"
+        export FURIOSA_TORCH_DEVICE="$NPU_DEV" FURIOSA_PE_GROUP="$NPU_FUSION" FURIOSA_PARTITION="npu$NPU"
+        envs="FURIOSA_TORCH_DEVICE=$NPU_DEV FURIOSA_PE_GROUP=$NPU_FUSION FURIOSA_PARTITION=npu$NPU"
+        echo "[$part] NPU npu$NPU: $NPU_DEV (PE ${NPU_FUSION}개 묶음)"
     fi
-    echo "[$part] 성능향상 프로파일링 OFF / ON 번갈아 각 ${REPEAT}회 -> $OUT"
+    echo "[$part] 성능향상 프로파일링 (COZ) OFF / ON 번갈아 각 ${REPEAT}회 -> $OUT"
     local failed=0 i cond name cmd rc
     for i in $(seq 1 "$REPEAT"); do
         for cond in off on; do
             name="${part}_${cond}_${i}"
-            cmd="$(workload "$part" "$OUT/$name")"
-            [ "$cond" = on ] && cmd="$XPUPERF record -o $OUT/${part}_rec_$i -- $cmd"
-            echo "$cmd" >> "$OUT/commands.txt"
+            cmd="$PY scripts/k8s/pod_workload.py run --device $part --model $CV_MODEL --iters $ITERS --out $OUT/$name"
+            [ "$cond" = on ] && cmd="$COZ run -o $OUT/$name.coz.jsonl --- $cmd"
+            echo "$envs $cmd" >> "$OUT/commands.txt"
             printf -- '-- %d/%d %s\n' "$i" "$REPEAT" "$(echo "$cond" | tr a-z A-Z)"
             # shellcheck disable=SC2086  # 경로에 공백 없음 (레포 상대 경로)
             $cmd > "$OUT/$name.log" 2>&1
             rc=$?
-            grep -E '^\[(run|xpuperf)\]' "$OUT/$name.log" | sed 's/^/   /'
-            if [ $rc -ne 0 ] || [ ! -f "$OUT/$name.run.json" ]; then
+            grep -E '^\[run\]' "$OUT/$name.log" | sed 's/^/   /'
+            if [ "$cond" = on ] && [ -s "$OUT/$name.coz.jsonl" ]; then
+                echo "   [coz] 기록 저장: $OUT/$name.coz.jsonl"
+            fi
+            if [ $rc -ne 0 ] || [ ! -f "$OUT/$name.run.json" ] || { [ "$cond" = on ] && [ ! -s "$OUT/$name.coz.jsonl" ]; }; then
                 echo "   실패 (종료 코드 $rc) — 로그: $OUT/$name.log"; tail -n 5 "$OUT/$name.log" | sed 's/^/   | /'
                 failed=$((failed + 1))
             fi
@@ -156,9 +158,9 @@ cmd_coz() {
     local P; P="$(parts "$@")" || exit 1
     local failed=0 part rec
     for part in $P; do
-        rec="$OUT/${part}_rec_1"
-        if [ -d "$rec" ]; then
-            "$PY" "$TOOL" coz "$rec" --id "pi8-$part" || { echo "[$part] COZ 생성 실패"; failed=$((failed + 1)); }
+        rec="$OUT/${part}_on_1.coz.jsonl"
+        if [ -s "$rec" ]; then
+            "$PY" "$TOOL" coz "$rec" || { echo "[$part] COZ 결과 확인 실패"; failed=$((failed + 1)); }
         else
             echo "[$part] 기록 없음: $rec (먼저 run $part)"; failed=$((failed + 1))
         fi
