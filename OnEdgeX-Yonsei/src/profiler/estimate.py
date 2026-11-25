@@ -103,7 +103,11 @@ def _split_payload_mb(hf_id: str) -> float:
     """
     from huggingface_hub import snapshot_download
 
-    snap = Path(snapshot_download(hf_id, allow_patterns=["*.json", "*.safetensors"]))
+    pats = ["*.json", "*.safetensors"]
+    try:   # 캐시에 있으면 조용히 (진행 표시줄 없이)
+        snap = Path(snapshot_download(hf_id, allow_patterns=pats, local_files_only=True))
+    except Exception:
+        snap = Path(snapshot_download(hf_id, allow_patterns=pats))
     cfg = json.loads((snap / "config.json").read_text())
     tensors = {}
     for f in snap.glob("*.safetensors"):

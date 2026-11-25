@@ -34,6 +34,7 @@ import json
 import os
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -682,40 +683,47 @@ def run_report(devices: list) -> int:
             if r["achieved_fpc"] and r["rf_fpc"]:
                 r["fpc_err"] = 100 * (r["achieved_fpc"] / r["rf_fpc"] - 1)
 
-    def f(v, w, p, s=""):
-        return f"{v:>{w}.{p}f}{s}" if v is not None else " " * (w + len(s))
+    def f(v, w, p, pct=False):   # 숫자 칸 (빈 값 = 공백)
+        if v is None:
+            return " " * w
+        return f"{v:>{w - 1}.{p}f}%" if pct else f"{v:>{w},.{p}f}"
+
+    def h(s, w):   # 한글 2칸 폭을 고려한 오른쪽 정렬
+        dw = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+        return " " * max(0, w - dw) + s
 
     for dev in devices:
         drows = [r for r in rows if r["device"] == dev]
         if not drows:
             continue
-        if dev == "npu":
-            print("\n=== NPU FLOP/cycle (재구성 FLOPs = estimate.py 그래프 op / cycle = PE counter 실측) — "
-                  "FLOPs 실측 불가(카운터 없음), 예측 두 개 사이에 실측이 어디 있는지로 봄 ===")
-            print(f"{'model':22} | {'mem예측':>8} {'mem실측':>8} {'오차':>6} "
-                  f"| {'full(peak)':>10} {'아닐때(rf)':>10} {'실측':>8} {'오차':>7}")
-            print("-" * 92)
+        if dev == "gpu":
+            print("\n[GPU] 예측 vs 실측")
+            print(f"{'모델' + ' ' * 18}|{h('FLOPs(G) 예측', 15)}{h('실측', 9)}{h('오차', 8)}"
+                  f"  |{h('메모리(MB) 예측', 16)}{h('실측', 9)}{h('오차', 8)}")
+            print("-" * 91)
             for r in drows:
-                print(f"{r['model']:22} | "
-                      f"{r['memory_mb']:>8.1f} {f(r['meas_memory_mb'],8,1)} {f(r['memory_err'],5,1,'%')} "
-                      f"| {f(r['full_fpc'],10,0)} {f(r['rf_fpc'],10,0)} {f(r['achieved_fpc'],8,0)} "
-                      f"{f(r['fpc_err'],6,1,'%')}")
+                print(f"{r['model']:22}|{f(r['flops_g'], 15, 2)}{f(r['meas_flops_g'], 9, 2)}"
+                      f"{f(r['flops_err'], 8, 1, True)}  |"
+                      f"{f(r['memory_mb'], 16, 1)}{f(r['meas_memory_mb'], 9, 1)}{f(r['memory_err'], 8, 1, True)}")
         else:
-            print("\n=== GPU (예측=그래프, 실측=ncu FLOPs / torch mem) ===")
-            print(f"{'model':22} | {'FLOPs예측':>10} {'FLOPs실측':>10} {'오차':>6} "
-                  f"| {'mem예측':>9} {'mem실측':>9} {'오차':>6}")
-            print("-" * 84)
+            print("\n[NPU] 예측 vs 실측")
+            print(f"{'모델' + ' ' * 18}|{h('메모리(MB) 예측', 16)}{h('실측', 9)}{h('오차', 8)}"
+                  f"  |{h('FLOP/cycle 상한', 16)}{h('예측', 9)}{h('실측', 9)}{h('오차', 8)}")
+            print("-" * 101)
             for r in drows:
-                print(f"{r['model']:22} | {r['flops_g']:>10.2f} {f(r['meas_flops_g'],10,2)} "
-                      f"{f(r['flops_err'],5,1,'%')} | "
-                      f"{r['memory_mb']:>9.1f} {f(r['meas_memory_mb'],9,1)} {f(r['memory_err'],5,1,'%')}")
-    print("\n오차 = 실측/예측 - 1. 빈 칸 = 미측정. (GPU 오차 = 실측/내기법 - 1)")
-    print("NPU FLOP/cycle: FLOPs는 실측 불가(카운터 없음). 재구성 FLOPs(그래프 정확값)를")
-    print("  full(peak) = 32,000 FLOP/cycle/PE x busy_pe (util 100% 이상치)")
-    print("  아닐때(rf) = 예측 시간 기준 (CV: 2026.4 컴파일 경로 모델 = 가중치 로드/계산, LLM: roofline)")
-    print("  실측       = 재구성 FLOPs / 실측 TCP cycle (실측 시간 x 1.0GHz; PE 카운터는 2GHz 라 그대로 나누지 않음)")
-    print("  로 낸다. 실측이 full엔 한참 못 미치고 rf 근처면 정상 -- cycle에 데이터 이동 포함이라")
-    print("  순수 compute율 아님. FLOPs 실측이 아니라 실측 실행의 연산율(문서상 bf16 최악 1/32).")
+                print(f"{r['model']:22}|{f(r['memory_mb'], 16, 1)}{f(r['meas_memory_mb'], 9, 1)}"
+                      f"{f(r['memory_err'], 8, 1, True)}  |"
+                      f"{f(r['full_fpc'], 16, 0)}{f(r['rf_fpc'], 9, 0)}{f(r['achieved_fpc'], 9, 0)}"
+                      f"{f(r['fpc_err'], 8, 1, True)}")
+    print("\n오차 = 실측 / 예측 - 1   (빈 칸 = 미측정, 예측 = estimate.py)")
+    if "gpu" in devices:
+        print("GPU  FLOPs 실측 = ncu 하드웨어 카운터, 메모리 실측 = torch 최대 할당량")
+    if "npu" in devices:
+        print("NPU  FLOPs 카운터가 없어 cycle 당 연산량 (FLOP/cycle) 으로 비교. FLOPs 는 컴파일된 그래프의 연산량")
+        print("       상한 = PE 당 32,000 x 사용 PE 수 (활용률 100% 일 때의 이론값)")
+        print("       예측 = FLOPs / 예측 실행 시간   (CV: 컴파일 결과 기준 시간 모델, LLM: roofline)")
+        print("       실측 = FLOPs / 실측 실행 시간   (1.0 GHz 기준 cycle 로 환산)")
+        print("       실측이 상한보다 한참 낮고 예측 근처면 정상 (cycle 에 데이터 이동 시간 포함)")
     return 0
 
 
