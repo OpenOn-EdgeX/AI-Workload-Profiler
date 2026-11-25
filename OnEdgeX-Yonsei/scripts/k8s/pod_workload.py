@@ -82,6 +82,9 @@ def run(a) -> None:
         step = lambda: model(x)  # noqa: E731
         sync = lambda r: r  # noqa: E731
         where = f"cpu ({a.threads} threads)"
+    if a.e2e:   # 요청 1건 = CPU 전처리 + 장치 추론 + CPU 후처리 (실제 추론 서비스처럼)
+        step = _e2e_step(a, torch, step, x, sync if a.device == "npu" else (lambda r: r))
+        where += ", 요청 단위 (전처리 + 추론 + 후처리)"
     coz = _coz_progress()
     print(f"[run] {a.model} on {where}, 준비 {time.time() - t0:.1f}s"
           + (", COZ 진행점 iteration 사용" if coz else ""), flush=True)
@@ -104,6 +107,31 @@ def run(a) -> None:
         Path(a.out).with_suffix(".run.json").write_text(json.dumps(
             {"where": where, "iters": a.iters, "ms_per_iter": dt, "setup_s": t1 - t0, "top5": top5},
             ensure_ascii=False))
+
+
+def _e2e_step(a, torch, step, x, to_host):
+    """--e2e: 추론 1회를 요청 1건으로. 매번 같은 원본 이미지 (무작위, 480x640 RGB) 를
+    CPU 에서 전처리 (Resize 256 -> CenterCrop -> 텐서 -> ImageNet 정규화) 해 장치 입력에 넣고,
+    추론한 logits 를 CPU 로 가져와 softmax -> top-5 (후처리). 장치 입력 모양 · 정밀도는 그대로.
+    CPU 처리는 스레드 1개 (작은 텐서라 충분, 공유 서버에서 다른 작업과의 CPU 경합에 덜 흔들림)."""
+    torch.set_num_threads(1)
+    import numpy as np
+    from PIL import Image
+    from torchvision import transforms as T
+    img = Image.fromarray(np.random.default_rng(0).integers(0, 256, (480, 640, 3), dtype=np.uint8))
+    pre = T.Compose([T.Resize(256), T.CenterCrop(a.image), T.ToTensor(),
+                     T.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
+
+    def e2e():
+        if isinstance(x, list):   # NPU: step 이 읽는 입력 목록의 첫 텐서를 새 입력으로 바꾼다
+            t = x[0]
+            x[0] = pre(img).unsqueeze(0).expand(t.shape).to(t.dtype).to(t.device)
+        else:                     # GPU / CPU: 입력 버퍼에 복사
+            x.copy_(pre(img).unsqueeze(0).expand_as(x))
+        r = to_host(step())
+        r = r[0] if isinstance(r, (list, tuple)) else r
+        return torch.softmax(r.float().cpu(), dim=-1).topk(5)
+    return e2e
 
 
 def _model_and_input(a, torchvision):
@@ -178,6 +206,8 @@ def main() -> int:
     ap.add_argument("--slo-rps", type=int, default=100)
     ap.add_argument("--out", default="")
     ap.add_argument("--image-file", default="", help="분류할 이미지 (ImageNet 사전학습 가중치)")
+    ap.add_argument("--e2e", action="store_true",
+                    help="run: 추론 1회 = 요청 1건 (CPU 전처리 + 장치 추론 + CPU 후처리 top-5)")
     ap.add_argument("--sample-only", action="store_true", help="request: 2-1 만 (1-1 은 KETI 가 이미 보냄)")
     ap.add_argument("--request-id", default="", help="request: 2-1 의 request_id (기본: 시각으로 만듦)")
     a = ap.parse_args()

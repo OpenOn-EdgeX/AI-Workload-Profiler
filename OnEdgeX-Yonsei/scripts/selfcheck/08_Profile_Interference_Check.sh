@@ -9,8 +9,9 @@
 #   --gpu N : nvidia-smi 에 나오는 GPU 번호 그대로 (기본 0). 장치 이름은 서버마다 다르므로 실행 첫 줄에 출력
 #   --npu N : furiosa-smi 에 나오는 npuN 의 N 그대로 (기본 0). PE 4개 묶음 (fusion 4) 중 첫 묶음에서 실행
 #
-#   gpu  CV 추론 (resnet50 fp32, --gpu 로 고른 GPU)
-#   npu  CV 추론 (resnet50 bf16, --npu 로 고른 NPU)
+#   gpu  CV 추론 요청 (resnet50 fp32, --gpu 로 고른 GPU)
+#   npu  CV 추론 요청 (resnet50 bf16, --npu 로 고른 NPU)
+#        요청 1건 = CPU 전처리 (이미지 Resize · Crop · 정규화) + 장치 추론 + CPU 후처리 (softmax top-5), pod_workload.py --e2e
 #
 #   성능향상 프로파일링 = COZ 인과 프로파일링 (coz run, 오픈소스 coz-profiler).
 #   run: OFF = 워크로드 명령 그대로, ON = 같은 명령을 coz run 아래에서 (coz run -o <part>_on_<i>.coz.jsonl --- ...).
@@ -133,7 +134,7 @@ cmd_run() {
     for i in $(seq 1 "$REPEAT"); do
         for cond in off on; do
             name="${part}_${cond}_${i}"
-            cmd="$PY scripts/k8s/pod_workload.py run --device $part --model $CV_MODEL --iters $ITERS --out $OUT/$name"
+            cmd="$PY scripts/k8s/pod_workload.py run --device $part --model $CV_MODEL --iters $ITERS --e2e --out $OUT/$name"
             [ "$cond" = on ] && cmd="$COZ run -o $OUT/$name.coz.jsonl --- $cmd"
             echo "$envs $cmd" >> "$OUT/commands.txt"
             printf -- '-- %d/%d %s\n' "$i" "$REPEAT" "$(echo "$cond" | tr a-z A-Z)"
