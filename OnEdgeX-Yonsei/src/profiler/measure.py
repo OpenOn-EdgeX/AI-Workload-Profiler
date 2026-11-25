@@ -756,7 +756,25 @@ def main() -> int:
     kinds = ["cv", "llm"] if args.kind == "both" else [args.kind]
     bench = _load_module("furiosa_bench", BENCH_PATH) if "npu" in devices else None
 
+    # 표 머리 (열 이름 + NPU 안내 줄) 는 실행 1 회에 1 번만: 하위 프로세스(_MEASURE_SUB)는 찍지 않고,
+    # 하위 프로세스를 띄우기 전에 부모가 한 번 찍는다. 끝의 "Saved:" 도 부모만.
+    sub = os.environ.get("_MEASURE_SUB") == "1"
+    sub_env = {**os.environ, "_MEASURE_SUB": "1"}
     printed_headers: set = set()
+
+    def header(dev: str) -> None:
+        if sub or dev in printed_headers:
+            return
+        printed_headers.add(dev)
+        if dev == "npu":
+            print(f"{'model':22} {'device':>6} {'memory(MB)':>12}", flush=True)
+            print("-" * 42, flush=True)
+            print("(NPU 실측 = memory. FLOPs는 HW 카운터가 없어 여기선 측정 안 함 "
+                  "-> estimate.py에서 그래프 기법으로 산출. time은 results.json에만)", flush=True)
+        else:
+            print(f"{'model':22} {'device':>6} {'FLOPs(G)':>10} {'memory(MB)':>12}", flush=True)
+            print("-" * 54, flush=True)
+
     for kind in kinds:
         table = CV_MODELS if kind == "cv" else LLM_MODELS
 
@@ -776,11 +794,11 @@ def main() -> int:
             llm_follows = "llm" in kinds and any(not want or n in want for n in LLM_MODELS)
             if sel and (len(groups) > 1 or llm_follows):
                 import subprocess
+                header("npu")
                 for f, names in groups.items():
-                    print(f"-- fusion={f} group ({','.join(names)}) in subprocess --", flush=True)
                     subprocess.run([sys.executable, __file__, "--device", args.device,
                                     "--kind", "cv", "--models", ",".join(names)],
-                                   check=False)
+                                   check=False, env=sub_env)
                 continue
 
         # A second furiosa-llm engine in the same process reads 0 HBM in use from smi after
@@ -789,9 +807,10 @@ def main() -> int:
             sel = [n for n in LLM_MODELS if not want or n in want]
             if len(sel) > 1:
                 import subprocess
+                header("npu")
                 for n in sel:
                     subprocess.run([sys.executable, __file__, "--device", args.device,
-                                    "--kind", "llm", "--models", n], check=False)
+                                    "--kind", "llm", "--models", n], check=False, env=sub_env)
                 continue
 
         for name, meta in table.items():
@@ -820,18 +839,7 @@ def main() -> int:
                         m = measure_cv_gpu(name) if kind == "cv" else measure_llm_gpu(meta)
                     entry = {"model": name, "kind": kind, "device": dev, "ok": True,
                              "metric": m, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
-                    if (kind, dev) not in printed_headers:
-                        printed_headers.add((kind, dev))
-                        if dev == "npu":
-                            print(f"{'model':22} {'device':>6} {'memory(MB)':>12}", flush=True)
-                            print("-" * 42, flush=True)
-                            print("(NPU 실측 = memory. FLOPs는 HW 카운터가 없어 여기선 측정 안 함 "
-                                  "-> estimate.py에서 그래프 기법으로 산출. time은 results.json에만)",
-                                  flush=True)
-                        else:
-                            print(f"{'model':22} {'device':>6} {'FLOPs(G)':>10} {'memory(MB)':>12}",
-                                  flush=True)
-                            print("-" * 54, flush=True)
+                    header(dev)
                     if dev == "npu":
                         # CV: device payload; LLM: runtime load-plan memory. both MEASURED.
                         # time is still recorded in results.json but not shown (not a deliverable).
@@ -848,7 +856,8 @@ def main() -> int:
                     print(f"{name:20} [{dev}] FAILED  {entry['error']}", flush=True)
                 save_result(key, entry)
 
-    print(f"\nSaved: {RESULTS_PATH}")
+    if not sub:
+        print(f"\nSaved: {RESULTS_PATH}")
     return 0
 
 
