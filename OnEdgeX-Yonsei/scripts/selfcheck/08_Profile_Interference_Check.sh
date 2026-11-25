@@ -19,7 +19,7 @@
 #        모델 로드와 첫 실행은 빼고 반복 구간만 잰다.
 #        결과 <part>_<off|on>_<i>.run.json (반복 구간 ms/회), 로그 .log, 실행 명령 commands.txt. 같은 항목의 이전 결과는 지우고 시작.
 #   처리량(회/s) = 추론 횟수 / 반복 구간 실행 시간
-#   성능 간섭(%) = (ON 시 평균 처리량 / OFF 시 평균 처리량) x 100 -> summary.txt / summary.json
+#   성능 간섭(%) = (1 - ON 시 평균 처리량 / OFF 시 평균 처리량) x 100 (0 = 간섭 없음) -> summary.txt / summary.json
 #
 # 환경변수 (기본값)
 #   OUT=outputs/selfcheck/pi8  REPEAT=5  ITERS=1000 (CV 반복 횟수)  GPU=0 NPU=0 (--gpu / --npu 와 같음, 인자가 우선)

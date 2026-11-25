@@ -7,7 +7,7 @@
 
 확인서 시험 기준:
   처리량(회/s) = 추론 횟수 / 반복 구간 실행 시간 = 1000 / ms_per_iter
-  성능 간섭(%) = (성능향상 프로파일링 ON 시 처리량 / 성능향상 프로파일링 OFF 시 처리량) x 100  (조건별 평균)
+  성능 간섭(%) = (1 - 성능향상 프로파일링 ON 시 처리량 / 성능향상 프로파일링 OFF 시 처리량) x 100  (조건별 평균, 0 = 간섭 없음)
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from collections import Counter
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
 PARTS = {"gpu": "CV · GPU", "npu": "CV · NPU"}
 
 
@@ -61,7 +60,7 @@ def cmd_summary(a) -> int:
     w = lines.append
     w(f"성능지표 8 성능향상 프로파일링 성능 간섭 — {d}")
     w("처리량(회/s) = 추론 횟수 / 반복 구간 실행 시간")
-    w("성능 간섭(%) = (성능향상 프로파일링 ON 시 처리량 / 성능향상 프로파일링 OFF 시 처리량) x 100  (조건별 회차 평균)")
+    w("성능 간섭(%) = (1 - 성능향상 프로파일링 ON 시 처리량 / 성능향상 프로파일링 OFF 시 처리량) x 100  (조건별 회차 평균)")
     for part, name in PARTS.items():
         off, on = runs_of(d, part, "off"), runs_of(d, part, "on")
         if not off and not on:
@@ -75,8 +74,8 @@ def cmd_summary(a) -> int:
         w(f"  OFF      {fmt(off)}   {m_off:8.1f}")
         w(f"  ON       {fmt(on)}   {m_on:8.1f}")
         if off and on:
-            pct = m_on / m_off * 100
-            w(f"  성능 간섭 {pct:.1f} %   (= ON 평균 {m_on:.1f} / OFF 평균 {m_off:.1f} x 100)")
+            pct = (1 - m_on / m_off) * 100
+            w(f"  성능 간섭 {pct:.1f} %   (= (1 - ON 평균 {m_on:.1f} / OFF 평균 {m_off:.1f}) x 100)")
             rows.append({"part": part, "name": name, "off": off, "on": on, "off_mean": m_off, "on_mean": m_on,
                          "interference_pct": pct})
     text = "\n".join(lines)
