@@ -5,8 +5,11 @@
   CV  : 1x3x224x224 bf16 forward (pretrained). CPU fp32 참조와 출력 cosine 비교.
   LLM : 채팅 프롬프트 1개로 16 토큰 greedy 생성. 생성 텍스트를 그대로 보여준다.
         GPU = HF transformers, NPU = furiosa_llm.LLM(<아티팩트>/source, fxb=...) (Python API, serve 아님).
-        FXB 가 없는 model_set.NPU_SPLIT 모델은 prefill 전용이라 NPU 스모크에서 빠진다
-        (measure.py 가 CPU 대비 top1 · logits 오차를 기록).
+        FXB 가 없는 model_set.NPU_SPLIT 모델 (qwen2.5-0.5b-instruct, exaone-4.0-1.2b) 은 NPU 에서
+        split_llm.py 분할 실행 (CPU: 임베딩 · RoPE, NPU: 디코더 층 · lm_head). KV 캐시가 없어
+        프롬프트 + 15 길이로 한 번 컴파일하고, 매 스텝 전체 forward 후 마지막 실제 위치의 logits 로
+        greedy 16 토큰 (causal mask 라 뒤의 빈 자리는 앞 위치 결과에 영향 없음).
+        첫 토큰이 같은 모델의 CPU 실행과 다르면 FAIL.
 
 각 (모델, 디바이스)는 자식 프로세스 하나에서 돈다. NPU 네이티브 런타임이 종료 시
 죽거나 set_fusion 이 프로세스당 1회라서, 한 모델의 실패가 나머지를 막지 않게 하려는 것.
@@ -104,8 +107,58 @@ def child_cv(name: str, device: str, npu: int, fusion: int) -> dict:
 
 # --------------------------------------------------------------------------- child: LLM
 
-def child_llm(name: str, device: str, npu: int) -> dict:
+def child_llm_split(name: str, npu: int, fusion: int) -> dict:
+    """FXB 가 없는 모델 (NPU_SPLIT): split_llm.SplitPrefill 로 CPU + NPU 분할 실행, greedy MAX_TOKENS 토큰."""
+    import importlib.util
+
+    import torch
+    from transformers import AutoTokenizer
+
+    spec = importlib.util.spec_from_file_location("split_llm", ROOT / "src" / "furiosa" / "split_llm.py")
+    split = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(split)
+
     hf_id = LLM_MODELS[name]
+    tok = AutoTokenizer.from_pretrained(hf_id)
+    prompt = tok(_prompt(tok), return_tensors="pt").input_ids
+    n = prompt.shape[1]
+    total = n + MAX_TOKENS - 1           # 마지막 생성 토큰은 다시 입력할 필요가 없다
+    dev = f"furiosa:{npu * 8 // fusion}"  # CV 와 같은 PE 묶음 번호 (NPU 하나 = PE 8개)
+    run = split.SplitPrefill(hf_id, total, fusion=fusion, device=dev)
+
+    # CPU 참조 (같은 bf16 가중치, NPU 컴파일 전): 프롬프트 다음 첫 토큰
+    with torch.no_grad():
+        cpu_first = int(run.model(prompt, use_cache=False).logits[0, -1].float().argmax())
+
+    pad = tok.pad_token_id if tok.pad_token_id is not None else (tok.eos_token_id or 0)
+    ids = torch.full((1, total), pad, dtype=torch.long)
+    ids[0, :n] = prompt[0]
+    run.build(ids)
+
+    eos = tok.eos_token_id
+    eos_ids = set(eos if isinstance(eos, (list, tuple)) else ([eos] if eos is not None else []))
+    gen: list[int] = []
+    for step in range(MAX_TOKENS):
+        logits = run(ids)[0, n + step - 1].float()
+        if not torch.isfinite(logits).all():
+            raise RuntimeError(f"NPU logits 에 inf/nan (스텝 {step})")
+        t = int(logits.argmax())
+        gen.append(t)
+        if t in eos_ids:
+            break
+        if n + step < total:
+            ids[0, n + step] = t
+    if gen[0] != cpu_first:
+        raise RuntimeError(f"NPU 첫 토큰 {tok.decode([gen[0]])!r} != CPU {tok.decode([cpu_first])!r}")
+    return {"text": tok.decode(gen, skip_special_tokens=True), "where": f"{dev} split CPU+NPU",
+            "source": hf_id, "runner": f"split_llm: CPU = {split.CPU_PARTS}; NPU = decoder layers + norm/lm_head",
+            "first_token_cpu_agree": True, "new_tokens": len(gen)}
+
+
+def child_llm(name: str, device: str, npu: int, fusion: int = 4) -> dict:
+    hf_id = LLM_MODELS[name]
+    if device == "npu" and name in NPU_SPLIT:
+        return child_llm_split(name, npu, fusion)
 
     if device == "gpu":
         import torch
@@ -143,7 +196,7 @@ def run_child(args) -> int:
         if args.kind == "cv":
             r = child_cv(args.model, args.child_device, args.npu, args.fusion)
         else:
-            r = child_llm(args.model, args.child_device, args.npu)
+            r = child_llm(args.model, args.child_device, args.npu, args.fusion)
         _emit(ok=True, sec=round(time.time() - t0, 1), **r)
     except BaseException as exc:  # noqa: BLE001
         import traceback
@@ -192,7 +245,7 @@ def main() -> int:
             for n in (CV_MODELS if k == "cv" else LLM_MODELS)
             if not want or n in want
             for d in devices
-            if not (k == "llm" and d == "npu" and (n in NPU_UNSUPPORTED or n in NPU_SPLIT))]
+            if not (k == "llm" and d == "npu" and n in NPU_UNSUPPORTED)]
     unknown = (want or set()) - set(CV_MODELS) - set(LLM_MODELS)
     if unknown:
         p.error(f"모르는 모델: {sorted(unknown)}. 가능: {CV_MODELS + list(LLM_MODELS)}")
