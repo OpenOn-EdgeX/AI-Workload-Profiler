@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # 성능지표 8 성능향상 프로파일링 성능 간섭 시험 — 시험 방법 단계마다 필요한 것만 실행한다.
 #
-#   bash scripts/selfcheck/08_Profile_Interference_Check.sh check [gpu|npu] [--gpu N]   1단계: 사전 확인 (env.txt)
-#   bash scripts/selfcheck/08_Profile_Interference_Check.sh run <gpu|npu> [--gpu N]     2단계: OFF / ON 번갈아 REPEAT 회
-#   bash scripts/selfcheck/08_Profile_Interference_Check.sh coz [gpu|npu]               3단계: ON 기록으로 COZ 결과 생성
-#   bash scripts/selfcheck/08_Profile_Interference_Check.sh summary                     4단계: 평균 처리량 · 성능 간섭
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh check [gpu|npu] [--gpu N] [--npu N]   1단계: 사전 확인 (env.txt)
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh run <gpu|npu> [--gpu N] [--npu N]     2단계: OFF / ON 번갈아 REPEAT 회
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh coz [gpu|npu]                         3단계: ON 기록으로 COZ 결과 생성
+#   bash scripts/selfcheck/08_Profile_Interference_Check.sh summary                               4단계: 평균 처리량 · 성능 간섭
 #   (항목을 안 주면 gpu npu 둘 다. 모든 단계가 같은 결과 디렉토리 OUT 을 쓴다)
-#   --gpu N : 시험 GPU 번호 (nvidia-smi 의 번호 = PCI 순서, 기본 0 = RTX PRO 6000, 1 = L40S)
+#   --gpu N : nvidia-smi 에 나오는 GPU 번호 그대로 (기본 0). 장치 이름은 서버마다 다르므로 실행 첫 줄에 출력
+#   --npu N : furiosa-smi 에 나오는 npuN 의 N 그대로 (기본 0). PE 4개 묶음 (fusion 4) 중 첫 묶음에서 실행
 #
 #   gpu  CV 추론 (resnet50 fp32, --gpu 로 고른 GPU)  처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
-#   npu  CV 추론 (resnet50 bf16, NPU RNGD)          처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
+#   npu  CV 추론 (resnet50 bf16, --npu 로 고른 NPU)  처리량 = 추론 횟수 / 반복 구간 시간 (회/s)
 #
 #   run: OFF = 워크로드 명령 그대로, ON = 같은 명령을 성능향상 프로파일링 기록 아래에서
 #        (xpuperf record -o <part>_rec_<i> -- ...). 모델 로드와 첫 실행은 빼고 반복 구간만 잰다.
@@ -18,7 +19,7 @@
 #   성능 간섭(%) = (ON 시 평균 처리량 / OFF 시 평균 처리량) x 100 -> summary.txt / summary.json
 #
 # 환경변수 (기본값)
-#   OUT=outputs/selfcheck/pi8  REPEAT=5  ITERS=1000 (CV 반복 횟수)  GPU=0 (--gpu 와 같음, --gpu 가 우선)
+#   OUT=outputs/selfcheck/pi8  REPEAT=5  ITERS=1000 (CV 반복 횟수)  GPU=0 NPU=0 (--gpu / --npu 와 같음, 인자가 우선)
 #   CV_MODEL=resnet50
 #   XPUPERF=~/Edge/xpu_perf/bin/xpuperf  PY=python  FORCE=1 (시험 GPU 에 다른 프로세스가 있어도 run 진행)
 #
@@ -33,22 +34,28 @@ XPUPERF="${XPUPERF:-$HOME/Edge/xpu_perf/bin/xpuperf}"
 REPEAT="${REPEAT:-5}"
 ITERS="${ITERS:-1000}"
 GPU="${GPU:-0}"
+NPU="${NPU:-0}"
+NPU_FUSION=4   # pod_workload.py / measure.py / smoke_run.py 와 같은 CV fusion
 CV_MODEL="${CV_MODEL:-resnet50}"
 OUT="${OUT:-outputs/selfcheck/pi8}"
 
 die() { printf '[중단] %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
-# --gpu N 은 어느 자리에 와도 된다: 뽑아내고 나머지 인자만 남긴다
+# --gpu N / --npu N 은 어느 자리에 와도 된다: 뽑아내고 나머지 인자만 남긴다
 ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --gpu)   [ $# -ge 2 ] || die "--gpu 뒤에 GPU 번호를 주세요 (예: --gpu 0)"; GPU="$2"; shift 2 ;;
         --gpu=*) GPU="${1#--gpu=}"; shift ;;
+        --npu)   [ $# -ge 2 ] || die "--npu 뒤에 NPU 번호를 주세요 (예: --npu 0)"; NPU="$2"; shift 2 ;;
+        --npu=*) NPU="${1#--npu=}"; shift ;;
         *)       ARGS+=("$1"); shift ;;
     esac
 done
 case "$GPU" in ''|*[!0-9]*) die "GPU 번호는 숫자: --gpu $GPU" ;; esac
+case "$NPU" in ''|*[!0-9]*) die "NPU 번호는 숫자: --npu $NPU" ;; esac
+NPU_DEV="furiosa:$((NPU * 8 / NPU_FUSION))"   # furiosa:K = PE fusion 개 묶음 번호 (NPU 하나 = PE 8개)
 set -- "${ARGS[@]+"${ARGS[@]}"}"
 
 parts() {   # 인자 검사, 없으면 전부
@@ -102,7 +109,8 @@ workload() {   # $1 part, $2 out (확장자 없이)
     case "$1" in
         gpu) echo env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
                   "$PY" scripts/k8s/pod_workload.py run --device gpu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
-        npu) echo "$PY" scripts/k8s/pod_workload.py run --device npu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
+        npu) echo env FURIOSA_TORCH_DEVICE="$NPU_DEV" FURIOSA_PE_GROUP="$NPU_FUSION" FURIOSA_PARTITION="npu$NPU" \
+                  "$PY" scripts/k8s/pod_workload.py run --device npu --model "$CV_MODEL" --iters "$ITERS" --out "$2" ;;
     esac
 }
 
@@ -118,6 +126,8 @@ cmd_run() {
     sed -i "/\/${part}_\(off\|on\|rec\)_/d" "$OUT/commands.txt" 2>/dev/null
     if [ "$part" = gpu ]; then
         echo "[$part] GPU $GPU: $(nvidia-smi -i "$GPU" --query-gpu=name --format=csv,noheader 2>/dev/null || echo '?')"
+    else
+        echo "[$part] NPU npu$NPU: $NPU_DEV (PE $((NPU_FUSION))개 묶음)"
     fi
     echo "[$part] 성능향상 프로파일링 OFF / ON 번갈아 각 ${REPEAT}회 -> $OUT"
     local failed=0 i cond name cmd rc
