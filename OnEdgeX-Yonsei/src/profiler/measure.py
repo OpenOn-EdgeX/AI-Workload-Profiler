@@ -765,12 +765,16 @@ def main() -> int:
         # invocation spans multiple fusion groups, re-run each group as its own
         # subprocess (each lands in results.json independently) and skip the
         # in-process CV loop.
+        # Also when LLMs follow in the same invocation: the furiosa.torch runtime keeps
+        # the PE group open until this process exits, so the LLM subprocesses below
+        # would get EBUSY on npuNpe0-3. The CV pass then runs in a subprocess too.
         if kind == "cv" and devices == ["npu"]:
             sel = {n: f for n, f in CV_MODELS.items() if not want or n in want}
             groups: dict[int, list] = {}
             for n, f in sel.items():
                 groups.setdefault(f, []).append(n)
-            if len(groups) > 1:
+            llm_follows = "llm" in kinds and any(not want or n in want for n in LLM_MODELS)
+            if sel and (len(groups) > 1 or llm_follows):
                 import subprocess
                 for f, names in groups.items():
                     print(f"-- fusion={f} group ({','.join(names)}) in subprocess --", flush=True)
