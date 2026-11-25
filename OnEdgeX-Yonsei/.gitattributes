@@ -1,0 +1,2 @@
+# 셸 스크립트는 Windows 에서 받아도 LF 로 (서버로 복사해도 sh 가 CR 문자 때문에 깨지지 않게)
+*.sh text eol=lf
