@@ -328,6 +328,8 @@ def measure_llm_npu_split(name: str, device_index: int = 0, fusion: int = 4, rep
 
     split = _load_module("split_llm", ROOT / "src" / "furiosa" / "split_llm.py")
     from transformers import AutoTokenizer
+    from transformers.utils import logging as hf_logging
+    hf_logging.disable_progress_bar()   # 표 사이에 "Loading weights" 진행 표시줄이 끼지 않게
 
     hf_id = LLM_MODELS[name]
     tok = AutoTokenizer.from_pretrained(hf_id)
@@ -775,10 +777,10 @@ def main() -> int:
             return
         printed_headers.add(dev)
         if dev == "npu":
-            print(f"{'model':22} {'device':>6} {'memory(MB)':>12}", flush=True)
-            print("-" * 42, flush=True)
-            print("(NPU 실측 = memory. FLOPs는 HW 카운터가 없어 여기선 측정 안 함 "
-                  "-> estimate.py에서 그래프 기법으로 산출. time은 results.json에만)", flush=True)
+            print(f"{'model':22} {'device':>6} {'time(ms)':>10} {'PE cycles':>14} {'memory(MB)':>12}", flush=True)
+            print("-" * 68, flush=True)
+            print(f"(NPU 실측: time = PE cycle 카운터 실행 시간 (CV: 추론 1회, LLM: prefill {LLM_SEQ} 토큰), "
+                  "memory = NPU 메모리 요구량. FLOPs는 HW 카운터가 없어 estimate.py에서 산출)", flush=True)
         else:
             print(f"{'model':22} {'device':>6} {'FLOPs(G)':>10} {'memory(MB)':>12}", flush=True)
             print("-" * 54, flush=True)
@@ -850,9 +852,13 @@ def main() -> int:
                     header(dev)
                     if dev == "npu":
                         # CV: device payload; LLM: runtime load-plan memory. both MEASURED.
-                        # time is still recorded in results.json but not shown (not a deliverable).
+                        # time: PE cycle counter (CV: one forward, LLM: prefill) -- same values --report uses.
                         mem = m.get("device_payload_mb") or m.get("memory_mb") or 0
-                        print(f"{name:22} {'NPU':>6} {mem:>12.1f}", flush=True)
+                        t_ms = m.get("prefill_time_ms") or m.get("npu_time_ms")
+                        cyc = m.get("prefill_cycles") or m.get("npu_cycles")
+                        t_s = f"{t_ms:>10.3f}" if t_ms is not None else f"{'-':>10}"
+                        c_s = f"{int(cyc):>14,}" if cyc is not None else f"{'-':>14}"
+                        print(f"{name:22} {'NPU':>6} {t_s} {c_s} {mem:>12.1f}", flush=True)
                     else:
                         mem = m.get("peak_mem_mb") or m.get("dram_traffic_mb") or 0
                         print(f"{name:22} {'GPU':>6} {m.get('flops_g', 0):>10.2f} {mem:>12.1f}",
