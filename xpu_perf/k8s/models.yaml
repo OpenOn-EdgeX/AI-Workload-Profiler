@@ -1,0 +1,463 @@
+# models.yaml — OnEdgeX 프로파일러 지원 모델 전체를 MIG 1g.24gb x4 에 균등 배치
+#
+# k8s는 MIG 슬라이스를 파드에 배타적으로 주므로(슬라이스 1개 = 파드 1개),
+# 슬라이스당 파드 1개(컨테이너 1개)에서 vllm serve / uvicorn 프로세스를
+# 여러 개 띄워 그 슬라이스를 공유한다. gpu-memory-utilization 합이
+# 슬라이스당 0.8을 넘지 않게 잡아 두었다 (23.6GB 기준).
+#
+# 배치:
+#   slice A (mig-llm-a): Llama-3.2-3B(0.45) + Llama-3.2-1B(0.25)      → :30801 :30802
+#   slice B (mig-llm-b): EXAONE-3.5-2.4B(0.40) + Qwen2.5-0.5B(0.18)
+#                        + Qwen3-0.6B(0.18)                            → :30803 :30804 :30805
+#   slice C (mig-llm-c): Qwen3-1.7B(0.35) + TinyLlama-1.1B(0.28)
+#                        + CV 5종(resnet50/101, effnet_b7, vit_b_16,
+#                          mobilenet_v3_large) FastAPI 서버            → :30806 :30807 :30808
+#   slice D (mig-sd):    Stable Diffusion (기본 SDXL, SD_MODEL로 교체) → :30809
+#
+# 사전 준비:
+#   kubectl delete deploy vllm-mig --ignore-not-found     # 데모 배포가 슬라이스 점유 중이면 제거
+#   kubectl create secret generic hf-token --from-literal=token=hf_xxx   # meta-llama 게이트 모델용
+#   kubectl apply -f models.yaml
+#
+# xpuperf 요청별 GPU 프로파일링 (~/Edge/xpu_perf, 호스트 빌드 .so를 마운트):
+#   **기본 켜짐** — LD_PRELOAD가 env에 박혀 있어 배포만 하면 모든 HTTP 요청이
+#   자동으로 마킹되고 GPU 커널이 요청별로 귀속된다 (5초 주기 라이브 덤프).
+#   끄기 (파드 재시작됨):  ./setup.sh profile <deploy이름|all> off
+#   다시 켜기:             ./setup.sh profile <deploy이름|all> on   (또는 재배포)
+#   분석 (호스트에서, 모델별 디렉토리):
+#     bin/xpuperf requests -i outputs/serving/qwen3-1.7b --kernels 3
+#     bin/xpuperf report   -i outputs/serving/qwen3-1.7b --request <id>
+#   주의: 트레이스는 메모리에 누적되므로 상시 켜두는 용도가 아니라 세션 단위로 쓸 것.
+#   vLLM은 --enforce-eager라 커널별 correlation이 살아 있음 (CUDA Graph면 뭉개짐).
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cv-app
+data:
+  app.py: |
+    import io, torch
+    from fastapi import FastAPI, UploadFile, File
+    from PIL import Image
+    from torchvision.models import get_model, get_model_weights
+
+    NAMES = ["resnet50", "resnet101", "efficientnet_b7", "vit_b_16", "mobilenet_v3_large"]
+    models, preps, cats = {}, {}, {}
+    for n in NAMES:
+        w = get_model_weights(n).DEFAULT
+        models[n] = get_model(n, weights=w).eval().half().cuda()
+        preps[n], cats[n] = w.transforms(), w.meta["categories"]
+
+    app = FastAPI()
+    try:
+        import sys
+        sys.path.insert(0, "/xpuperf/python")
+        from xpuperf_asgi import XpuperfASGI
+        app.add_middleware(XpuperfASGI)   # LD_PRELOAD 없으면 no-op
+    except Exception:
+        pass
+
+    @app.get("/models")
+    def list_models():
+        return NAMES
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    @app.post("/predict/{name}")
+    async def predict(name: str, file: UploadFile = File(...)):
+        img = Image.open(io.BytesIO(await file.read())).convert("RGB")
+        x = preps[name](img).unsqueeze(0).half().cuda()
+        with torch.no_grad():
+            p = models[name](x).softmax(-1)[0]
+        top = p.topk(5)
+        return {"model": name,
+                "top5": [{"label": cats[name][i], "prob": round(float(v), 4)}
+                         for v, i in zip(top.values, top.indices)]}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sd-app
+data:
+  app.py: |
+    import base64, io, os, torch
+    from fastapi import FastAPI
+    from pydantic import BaseModel
+    from diffusers import AutoPipelineForText2Image
+
+    MODEL = os.environ.get("SD_MODEL", "stabilityai/stable-diffusion-xl-base-1.0")
+    pipe = AutoPipelineForText2Image.from_pretrained(MODEL, torch_dtype=torch.float16).to("cuda")
+
+    app = FastAPI()
+    try:
+        import sys
+        sys.path.insert(0, "/xpuperf/python")
+        from xpuperf_asgi import XpuperfASGI
+        app.add_middleware(XpuperfASGI)   # LD_PRELOAD 없으면 no-op
+    except Exception:
+        pass
+
+    class Req(BaseModel):
+        prompt: str
+        steps: int = 30
+        width: int = 1024
+        height: int = 1024
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "model": MODEL}
+
+    @app.post("/generate")
+    def generate(r: Req):
+        img = pipe(r.prompt, num_inference_steps=r.steps,
+                   width=r.width, height=r.height).images[0]
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return {"image_png_base64": base64.b64encode(buf.getvalue()).decode()}
+---
+# ---------------------------------------------------------------- slice A
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mig-llm-a
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # MIG 슬라이스가 꽉 차 있으면 롤링(새것 먼저)은 교착됨
+  selector:
+    matchLabels: {app: mig-llm-a}
+  template:
+    metadata:
+      labels: {app: mig-llm-a}
+    spec:
+      runtimeClassName: nvidia
+      containers:
+      - name: models
+        image: vllm/vllm-openai:latest
+        command: ["bash", "-c"]
+        # 순차 기동 필수: 동시에 시작하면 메모리 프로파일링이 충돌해 "No available
+        # memory for the cache blocks"로 죽는다. util은 각 엔진의 "자기 몫"
+        # (vLLM 0.28은 기동 시 여유 메모리 >= 전체 x util 을 요구하므로 누적값을
+        # 주면 두 번째 엔진부터 Free memory ... less than desired 로 죽는다).
+        args:
+        - |
+          launch() {
+            port=$1; shift
+            vllm serve "$@" --port $port &
+            pid=$!
+            until python3 -c "import urllib.request as u; u.urlopen('http://localhost:$port/health')" 2>/dev/null; do
+              kill -0 $pid 2>/dev/null || exit 1
+              sleep 5
+            done
+          }
+          rm -rf /xpuperf-out/llama-3.2-3b /xpuperf-out/llama-3.2-1b  # 이전 세션 트레이스 제거
+          export XPUPERF_OUT=/xpuperf-out/llama-3.2-3b XPUPERF_TAG=llama-3.2-3b
+          launch 8001 meta-llama/Llama-3.2-3B --served-model-name llama-3.2-3b \
+            --gpu-memory-utilization 0.45 --max-model-len 4096 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/llama-3.2-1b XPUPERF_TAG=llama-3.2-1b
+          launch 8002 meta-llama/Llama-3.2-1B --served-model-name llama-3.2-1b \
+            --gpu-memory-utilization 0.22 --max-model-len 4096 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          wait -n
+        env:
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
+        - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
+        - name: HF_TOKEN
+          valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
+        ports:
+        - {containerPort: 8001}
+        - {containerPort: 8002}
+        resources:
+          limits: {nvidia.com/mig-1g.24gb: 1}
+        volumeMounts:
+        - {name: hf-cache, mountPath: /root/.cache/huggingface}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
+        - {name: shm, mountPath: /dev/shm}
+      volumes:
+      - name: hf-cache
+        hostPath: {path: /home/seungwon/.cache/huggingface, type: DirectoryOrCreate}
+      # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
+      # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mig-llm-a
+spec:
+  type: NodePort
+  selector: {app: mig-llm-a}
+  ports:
+  - {name: llama-3-2-3b, port: 8001, nodePort: 30801}
+  - {name: llama-3-2-1b, port: 8002, nodePort: 30802}
+---
+# ---------------------------------------------------------------- slice B
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mig-llm-b
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # MIG 슬라이스가 꽉 차 있으면 롤링(새것 먼저)은 교착됨
+  selector:
+    matchLabels: {app: mig-llm-b}
+  template:
+    metadata:
+      labels: {app: mig-llm-b}
+    spec:
+      runtimeClassName: nvidia
+      containers:
+      - name: models
+        image: vllm/vllm-openai:latest
+        command: ["bash", "-c"]
+        # 순차 기동 + 자기 몫 util (mig-llm-a 주석 참고)
+        args:
+        - |
+          launch() {
+            port=$1; shift
+            vllm serve "$@" --port $port &
+            pid=$!
+            until python3 -c "import urllib.request as u; u.urlopen('http://localhost:$port/health')" 2>/dev/null; do
+              kill -0 $pid 2>/dev/null || exit 1
+              sleep 5
+            done
+          }
+          rm -rf /xpuperf-out/exaone-3.5-2.4b /xpuperf-out/qwen2.5-0.5b /xpuperf-out/qwen3-0.6b
+          export XPUPERF_OUT=/xpuperf-out/exaone-3.5-2.4b XPUPERF_TAG=exaone-3.5-2.4b
+          launch 8003 LGAI-EXAONE/EXAONE-3.5-2.4B-Instruct \
+            --served-model-name exaone-3.5-2.4b --trust-remote-code \
+            --gpu-memory-utilization 0.40 --max-model-len 4096 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/qwen2.5-0.5b XPUPERF_TAG=qwen2.5-0.5b
+          launch 8004 Qwen/Qwen2.5-0.5B-Instruct --served-model-name qwen2.5-0.5b \
+            --gpu-memory-utilization 0.15 --max-model-len 4096 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/qwen3-0.6b XPUPERF_TAG=qwen3-0.6b
+          launch 8005 Qwen/Qwen3-0.6B --served-model-name qwen3-0.6b \
+            --gpu-memory-utilization 0.15 --max-model-len 4096 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          wait -n
+        env:
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
+        - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
+        - name: HF_TOKEN
+          valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
+        ports:
+        - {containerPort: 8003}
+        - {containerPort: 8004}
+        - {containerPort: 8005}
+        resources:
+          limits: {nvidia.com/mig-1g.24gb: 1}
+        volumeMounts:
+        - {name: hf-cache, mountPath: /root/.cache/huggingface}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
+        - {name: shm, mountPath: /dev/shm}
+      volumes:
+      - name: hf-cache
+        hostPath: {path: /home/seungwon/.cache/huggingface, type: DirectoryOrCreate}
+      # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
+      # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mig-llm-b
+spec:
+  type: NodePort
+  selector: {app: mig-llm-b}
+  ports:
+  - {name: exaone-3-5-2-4b, port: 8003, nodePort: 30803}
+  - {name: qwen2-5-0-5b, port: 8004, nodePort: 30804}
+  - {name: qwen3-0-6b, port: 8005, nodePort: 30805}
+---
+# ---------------------------------------------------------------- slice C
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mig-llm-c
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # MIG 슬라이스가 꽉 차 있으면 롤링(새것 먼저)은 교착됨
+  selector:
+    matchLabels: {app: mig-llm-c}
+  template:
+    metadata:
+      labels: {app: mig-llm-c}
+    spec:
+      runtimeClassName: nvidia
+      containers:
+      - name: models
+        image: vllm/vllm-openai:latest
+        command: ["bash", "-c"]
+        # 순차 기동 + 자기 몫 util (mig-llm-a 주석 참고). CV 서버는 GPU 잔여분 사용
+        args:
+        - |
+          pip install -q python-multipart
+          launch() {
+            port=$1; shift
+            vllm serve "$@" --port $port &
+            pid=$!
+            until python3 -c "import urllib.request as u; u.urlopen('http://localhost:$port/health')" 2>/dev/null; do
+              kill -0 $pid 2>/dev/null || exit 1
+              sleep 5
+            done
+          }
+          rm -rf /xpuperf-out/qwen3-1.7b /xpuperf-out/tinyllama-1.1b /xpuperf-out/cv
+          export XPUPERF_OUT=/xpuperf-out/qwen3-1.7b XPUPERF_TAG=qwen3-1.7b
+          launch 8006 Qwen/Qwen3-1.7B --served-model-name qwen3-1.7b \
+            --gpu-memory-utilization 0.35 --max-model-len 4096 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/tinyllama-1.1b XPUPERF_TAG=tinyllama-1.1b
+          launch 8007 TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
+            --served-model-name tinyllama-1.1b-chat \
+            --gpu-memory-utilization 0.25 --max-model-len 2048 --enforce-eager \
+            --middleware xpuperf_asgi.XpuperfASGI
+          export XPUPERF_OUT=/xpuperf-out/cv XPUPERF_TAG=cv
+          uvicorn app:app --app-dir /srv/cv --host 0.0.0.0 --port 8008 &
+          wait -n
+        env:
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
+        - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
+        - name: HF_TOKEN
+          valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
+        ports:
+        - {containerPort: 8006}
+        - {containerPort: 8007}
+        - {containerPort: 8008}
+        resources:
+          limits: {nvidia.com/mig-1g.24gb: 1}
+        volumeMounts:
+        - {name: hf-cache, mountPath: /root/.cache/huggingface}
+        - {name: torch-cache, mountPath: /root/.cache/torch}
+        - {name: cv-app, mountPath: /srv/cv}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
+        - {name: shm, mountPath: /dev/shm}
+      volumes:
+      - name: hf-cache
+        hostPath: {path: /home/seungwon/.cache/huggingface, type: DirectoryOrCreate}
+      - name: torch-cache
+        hostPath: {path: /home/seungwon/.cache/torch, type: DirectoryOrCreate}
+      - name: cv-app
+        configMap: {name: cv-app}
+      # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
+      # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mig-llm-c
+spec:
+  type: NodePort
+  selector: {app: mig-llm-c}
+  ports:
+  - {name: qwen3-1-7b, port: 8006, nodePort: 30806}
+  - {name: tinyllama-1-1b, port: 8007, nodePort: 30807}
+  - {name: cv-models, port: 8008, nodePort: 30808}
+---
+# ---------------------------------------------------------------- slice D
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mig-sd
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # MIG 슬라이스가 꽉 차 있으면 롤링(새것 먼저)은 교착됨
+  selector:
+    matchLabels: {app: mig-sd}
+  template:
+    metadata:
+      labels: {app: mig-sd}
+    spec:
+      runtimeClassName: nvidia
+      containers:
+      - name: sd
+        image: vllm/vllm-openai:latest
+        command: ["bash", "-c"]
+        args:
+        - |
+          pip install -q diffusers accelerate
+          rm -rf /xpuperf-out/sdxl  # 이전 세션 트레이스 제거
+          export XPUPERF_OUT=/xpuperf-out/sdxl XPUPERF_TAG=sdxl
+          uvicorn app:app --app-dir /srv/sd --host 0.0.0.0 --port 8009
+        env:
+        - {name: PYTHONPATH, value: /xpuperf/python}
+        - {name: LD_PRELOAD, value: /xpuperf/lib/libxpuperf.so}
+        - {name: LD_LIBRARY_PATH, value: /usr/local/lib/python3.12/dist-packages/triton/backends/nvidia/lib/cupti}
+        - {name: XPUPERF_FLUSH_SEC, value: "5"}
+        - name: SD_MODEL
+          value: stabilityai/stable-diffusion-xl-base-1.0   # SD3.5는 게이트 → hf-token 필요
+        - name: HF_TOKEN
+          valueFrom: {secretKeyRef: {name: hf-token, key: token, optional: true}}
+        ports:
+        - {containerPort: 8009}
+        resources:
+          limits: {nvidia.com/mig-1g.24gb: 1}
+        volumeMounts:
+        - {name: hf-cache, mountPath: /root/.cache/huggingface}
+        - {name: sd-app, mountPath: /srv/sd}
+        - {name: xpuperf-lib, mountPath: /xpuperf/lib, readOnly: true}
+        - {name: xpuperf-py, mountPath: /xpuperf/python, readOnly: true}
+        - {name: xpuperf-out, mountPath: /xpuperf-out}
+        - {name: shm, mountPath: /dev/shm}
+      volumes:
+      - name: hf-cache
+        hostPath: {path: /home/seungwon/.cache/huggingface, type: DirectoryOrCreate}
+      - name: sd-app
+        configMap: {name: sd-app}
+      # 저장소 전체를 통째로 마운트하면 그 하위인 outputs/serving 마운트와 중첩되어
+      # 호스트 디렉토리가 사라지는 사고가 난다 → 필요한 하위 디렉토리만 따로 마운트
+      - name: xpuperf-lib
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/lib, type: Directory}
+      - name: xpuperf-py
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/python, type: Directory}
+      - name: xpuperf-out
+        hostPath: {path: /home/seungwon/Edge/xpu_perf/outputs/serving, type: DirectoryOrCreate}
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mig-sd
+spec:
+  type: NodePort
+  selector: {app: mig-sd}
+  ports:
+  - {name: sd, port: 8009, nodePort: 30809}
