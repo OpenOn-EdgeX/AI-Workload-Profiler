@@ -1,0 +1,8 @@
+flask==3.0.2
+gunicorn==21.2.0
+torch==2.5.1
+pillow==11.1.0
+transformers==4.46.3
+accelerate==1.1.1
+safetensors==0.4.5
+sentencepiece==0.2.0

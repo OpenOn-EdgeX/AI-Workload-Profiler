@@ -1,0 +1,20 @@
+{
+  "request_id": "keti-20261023-0002",
+  "request_type": "profile",
+  "model_id": "Qwen/Qwen3-0.6B",
+  "model_type": "llm",
+  "workload": {
+    "workload_id": "infer2",
+    "kind": "INFER",
+    "input_shape": [
+      4,
+      128,
+      64
+    ],
+    "precision": "bf16",
+    "slo": {
+      "latency_p95": "2000",
+      "throughput_per_sec": "10"
+    }
+  }
+}

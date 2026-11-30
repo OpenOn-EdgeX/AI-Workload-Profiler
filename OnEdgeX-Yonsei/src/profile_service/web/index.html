@@ -1,0 +1,648 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>통합 관리 플랫폼</title>
+<style>
+  /* 슬라이드 도형은 slides/pNN.html (slides.py 가 deck 에서 옮긴 것) 그대로, 여기서는 배치 · 강조만 */
+  :root { --ours: #E8710A; }
+  body { margin: 0; background: #E9EDF3; font-family: "Malgun Gothic", "맑은 고딕", "Noto Sans KR", Arial, sans-serif; }
+  .bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 8px 14px; background: #fff;
+         border-bottom: 1px solid #C9DDF7; font-size: 13px; color: #262626; position: sticky; top: 0; z-index: 10; }
+  .bar a { padding: 4px 10px; border-radius: 4px; color: #262626; text-decoration: none; }
+  .bar a.on { background: #E1EFFF; color: #0057BF; font-weight: 700; }
+  .bar .sp { flex: 1; }
+  .bar .live { color: var(--ours); font-weight: 700; }
+  .bar button { font: inherit; font-size: 12px; border: 1px solid var(--ours); color: var(--ours); background: #fff;
+                border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+  .stage { padding: 16px; }
+  .frame { position: relative; margin: 0 auto; background: #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, .12); overflow: hidden; }
+  #sl { position: absolute; left: 0; top: 0; width: 1040px; height: 720px; transform-origin: 0 0; }
+  .s { position: absolute; box-sizing: border-box; }
+  .t { display: flex; flex-direction: column; }
+  .s p { margin: 0; }
+  .s svg { display: block; }
+  .tb { border-collapse: collapse; width: 100%; height: 100%; table-layout: fixed; }
+  .tb td { box-sizing: border-box; }
+  .tb td p { margin: 0; }
+  .nav { cursor: pointer; }
+  select.yr1 { border: 1px solid #0057BF; border-radius: 14px; background: #fff; color: #0057BF; font: 13px "Malgun Gothic",
+               "Noto Sans KR", Arial, sans-serif; padding: 0 8px; cursor: pointer; z-index: 6; }
+  .nav:hover { text-decoration: underline; }
+  /* 연세대 칸 강조: 도형은 그대로 두고 위에 테두리만 */
+  .hl { position: absolute; border: 2px solid var(--ours); border-radius: 5px; pointer-events: none; z-index: 5;
+        box-shadow: 0 0 0 3px rgba(232, 113, 10, .18); }
+  .hl b { position: absolute; right: -2px; top: -17px; background: var(--ours); color: #fff; font: 700 10.5px/15px Arial, sans-serif;
+          padding: 0 6px; border-radius: 3px 3px 0 0; white-space: nowrap; }
+  .hl.under b { top: auto; bottom: -17px; border-radius: 0 0 3px 3px; }
+  .hl.inside b { top: 0; right: 0; border-radius: 0 2px 0 3px; }
+  tr.hlrow td { box-shadow: inset 0 2px 0 var(--ours), inset 0 -2px 0 var(--ours); }
+  .extra { margin: 16px auto 0; background: #fff; border: 2px solid var(--ours); border-radius: 6px; padding: 12px 14px;
+           box-shadow: 0 0 0 4px rgba(232, 113, 10, .15); box-sizing: border-box; }
+  .extra h3 { margin: 0 0 8px; font-size: 15px; color: #151F6A; display: flex; gap: 8px; align-items: center; }
+  .extra h3 span { font-size: 11px; background: var(--ours); color: #fff; padding: 1px 8px; border-radius: 10px; }
+  .extra iframe { width: 100%; height: 440px; border: 1px solid #C9DDF7; border-radius: 4px; }
+  .extra .row { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 12px; }
+  .extra table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .extra th { background: #E1EFFF; text-align: left; padding: 5px 8px; }
+  .extra td { padding: 5px 8px; border-top: 1px solid #C9DDF7; text-align: right; }
+  .extra td:first-child { text-align: left; }
+  .extra .note { font-size: 12px; color: #595959; margin-top: 8px; }
+  /* 실제 실행 패널 (슬라이드 밖) */
+  #live { margin: 0 auto 14px; background: #fff; border: 2px solid var(--ours); border-radius: 6px; padding: 10px 14px;
+          font-size: 13px; color: #262626; box-sizing: border-box; }
+  #live h3 { margin: 0 0 8px; font-size: 15px; color: #151F6A; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #live h3 .sub { font-size: 12px; font-weight: 400; color: #595959; }
+  #live .ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  #live button { font: inherit; border: 1px solid var(--ours); background: var(--ours); color: #fff; border-radius: 4px; padding: 4px 14px; cursor: pointer; }
+  #live button:disabled { opacity: .5; cursor: wait; }
+  #live .row { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; }
+  #live table { width: 100%; border-collapse: collapse; }
+  #live td { padding: 4px 6px; border-top: 1px solid #E3ECF8; vertical-align: top; }
+  #live td.st { width: 18px; text-align: center; }
+  #live td.who { width: 110px; color: #595959; white-space: nowrap; }
+  #live td.ms { width: 70px; text-align: right; color: #595959; white-space: nowrap; }
+  #live .sum { color: #0057BF; }
+  #live .alt { color: #8A4200; font-size: 11px; background: #FFF3E8; padding: 0 5px; border-radius: 3px; margin-left: 4px; }
+  #live img { width: 100%; max-height: 170px; object-fit: contain; border: 1px solid #C9DDF7; border-radius: 4px; background: #F3F7FD; }
+  #live ol { margin: 6px 0 0; padding-left: 20px; }
+  .err { margin: 0 auto 10px; padding: 8px 12px; background: #FDECEA; color: #C5221F; border: 1px solid #C5221F; border-radius: 4px; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="bar" id="bar"></div>
+<div class="stage"><div id="live"></div><div id="errs"></div><div class="frame" id="frame"><div id="sl"></div></div><div id="extra"></div></div>
+
+<script>
+// deck 쪽수 -> 화면 이름. 슬라이드 안의 탭 · 메뉴 글자를 누르면 해당 쪽으로 간다.
+const PAGES = [[18, "운영 현황"], [19, "워크로드 통합 상세"], [20, "분석 · 계획"], [22, "운영 · 관측"], [36, "모델 프로파일"],
+               [37, "프로파일 상세"], [38, "특화 분석 요청"], [48, "데이터 연결"], [28, "기관 간 연계"]];
+const NAV = { "현황": 18, "워크로드": 19, "분석·계획": 20, "매칭·계획": 20, "운영·관측": 22, "실시간 운영": 22, "프로파일": 36,
+              "분석 요청": 38, "데이터 연결": 48, "세부과제 연계": 28, "프로파일 열기": 37 };
+const W = 1040, H = 720;
+let S = null, ST = null, PROFILES = [], WLS = [], MODELS = [], page = 37;
+// 워크로드: infer1 = 웹이 직접 보낸 예시 요청, 나머지 = k8s 파드가 보낸 요청 (scripts/k8s/pod_requests.py)
+let WID = new URLSearchParams(location.search).get("w") || "infer-gpu";
+
+const $ = (s) => document.querySelector(s);
+const el = (sid) => document.querySelector(`#sl [data-sid="${sid}"]`);
+const f1 = (v, d = 1) => (v == null || Number.isNaN(+v) ? "—" : Number(v).toFixed(d));
+const hhmm = (iso) => (iso ? iso.slice(11, 16) : "—");
+const hms = (iso) => (iso ? iso.slice(11, 19) : "—");
+
+// ---- 슬라이드 조작 (글꼴 · 위치는 그대로, 값만) ----
+function setText(sid, text) {
+  const e = el(sid); if (!e) return;
+  const spans = [...e.querySelectorAll("span")].filter((s) => s.textContent.replace("​", "").trim());
+  if (!spans.length) return;
+  spans[0].textContent = text;
+  spans.slice(1).forEach((s) => s.remove());
+  e.querySelectorAll("br").forEach((b) => b.remove());
+}
+function setBox(sid, box) { const e = el(sid); if (e) for (const k in box) e.style[k] = box[k] + "px"; }
+const num = (e, k) => parseFloat(e.style[k] || 0);
+function emphasize(sids, label, pos = "above") {
+  // pos: above = 상자 위 오른쪽, under = 아래 오른쪽, inside = 상자 안 오른쪽 위 (카드), none = 테두리만 (표의 줄)
+  const es = sids.map(el).filter(Boolean); if (!es.length) return;
+  const l = Math.min(...es.map((e) => num(e, "left"))), t = Math.min(...es.map((e) => num(e, "top")));
+  const r = Math.max(...es.map((e) => num(e, "left") + num(e, "width")));
+  const b = Math.max(...es.map((e) => num(e, "top") + num(e, "height")));
+  const d = document.createElement("div");
+  d.className = "hl " + pos;
+  Object.assign(d.style, { left: l - 3 + "px", top: t - 3 + "px", width: r - l + 6 + "px", height: b - t + 6 + "px" });
+  if (pos !== "none") d.innerHTML = `<b>${label}</b>`;
+  $("#sl").appendChild(d);
+}
+
+// 글자가 상자를 넘치면 그 상자 글자만 줄인다 (PowerPoint "넘치면 텍스트 크기 조정" 처럼, 최소 70%)
+function fitText() {
+  document.querySelectorAll("#sl .t").forEach((e) => {
+    const spans = [...e.querySelectorAll("span")];
+    if (!spans.length || !e.textContent.replace("\u200b", "").trim()) return;
+    const base = spans.map((s) => parseFloat(s.style.fontSize) || 16);
+    const over = () => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1;
+    for (let k = 0.95; over() && k >= 0.7; k -= 0.05) spans.forEach((s, i) => (s.style.fontSize = base[i] * k + "px"));
+  });
+}
+
+// 차트: deck 차트의 값 · 축 · 색 (slides.py chart_data) 그대로 그린다
+function drawChart(div) {
+  const c = JSON.parse(div.dataset.chart), w = parseFloat(div.style.width), h = parseFloat(div.style.height);
+  // 축 제목: x 는 눈금 숫자 아래, y 는 왼쪽 세로 (c.xtitle / c.ytitle 이 있을 때만 자리를 비운다)
+  const L = c.ytitle ? 46 : 30, R = c.xs ? 20 : 10, T = 8, B = c.xtitle ? 40 : 24, lo = c.min ?? 0, hi = c.max ?? Math.max(...c.vals) * 1.2;
+  const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].find((s) => (hi - lo) / s <= 6) || (hi - lo) / 5;
+  const y = (v) => T + (h - T - B) * (1 - (v - lo) / (hi - lo));
+  // c.xs 가 있으면 x 는 연속 축 (0 ~ c.xmax, 예: COZ 의 추가 자원 비율), 없으면 범주 축
+  const x = (i) => c.xs ? L + (w - L - R) * c.xs[i] / c.xmax : L + (w - L - R) * (i + 0.5) / c.vals.length;
+  let s = `<svg width="${w}" height="${h}">`;
+  const fs = c.label_px - 1;
+  if (c.xtitle) s += `<text x="${(L + w - R) / 2}" y="${h - 3}" text-anchor="middle" font-size="${fs}" fill="${c.label_color}">${c.xtitle}</text>`;
+  if (c.ytitle) s += `<text transform="translate(11,${(T + h - B) / 2}) rotate(-90)" text-anchor="middle" font-size="${fs}" fill="${c.label_color}">${c.ytitle}</text>`;
+  for (let v = lo; v <= hi + 1e-9; v += step)
+    s += `<line x1="${L}" x2="${w - R}" y1="${y(v)}" y2="${y(v)}" stroke="${c.grid || "#D9D9D9"}" stroke-width="0.75"/>`
+      + `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="${c.label_px}" fill="${c.label_color}">${+v.toFixed(1)}</text>`;
+  if (c.xs) (c.xticks || []).forEach((t) => (s += `<text x="${L + (w - L - R) * t / c.xmax}" y="${h - B + 16}" text-anchor="middle" font-size="${c.label_px}" fill="${c.label_color}">${+(t * 100).toFixed(0)}%</text>`));
+  else c.cats.forEach((k, i) => (s += `<text x="${x(i)}" y="${h - 6}" text-anchor="middle" font-size="${c.label_px}" fill="${c.label_color}">${k}</text>`));
+  if (c.type === "line")
+    s += `<polyline fill="none" stroke="${c.color}" stroke-width="${c.width}" ${c.dash ? 'stroke-dasharray="4 3"' : ""} points="${c.vals.map((v, i) => `${x(i)},${y(v)}`).join(" ")}"/>`
+      + (c.labels ? c.vals.map((v, i) => (c.xs && c.xs[i] === 0) ? "" : `<text x="${x(i)}" y="${y(v) - 7}" text-anchor="middle" font-size="${c.label_px}" font-weight="700" fill="${c.color}">${c.labels[i]}</text>`).join("") : "");
+  else {
+    const bw = ((w - L - R) / c.vals.length) * 0.5;
+    c.vals.forEach((v, i) => (s += `<rect x="${x(i) - bw / 2}" y="${y(v)}" width="${bw}" height="${y(lo) - y(v)}" fill="${c.color}"/>`));
+  }
+  div.innerHTML = s + "</svg>";
+}
+
+// ---- 연세대 값 ----
+function D() {
+  const r = S.responses, pp = r["1-2"]?.profile?.partition_predictions || [];
+  const coz = r["3-2"]?.coz || r["2-2"]?.coz || "";
+  // progress-point 의 type=source 가 레코드 종류를 덮지 않게 kind 로 따로 둔다
+  const recs = coz.trim().split("\n").filter(Boolean).map((l) => {
+    const [kind, ...kv] = l.split("\t");
+    return Object.assign(Object.fromEntries(kv.map((x) => x.split(/=(.*)/s).slice(0, 2))), { kind });
+  });
+  const pts = [];
+  recs.forEach((e, i) => { if (e.kind === "experiment" && recs[i + 1]?.kind === "progress-point") pts.push({ x: +e.speedup, ms: +e.duration / +recs[i + 1].delta / 1e6 }); });
+  pts.forEach((p) => (p.cut = (1 - p.ms / pts[0].ms) * 100));
+  const gib = (mib) => mib / 1024;
+  return { pp, part: (p) => pp.find((x) => x.partition === p), pts, coz, mem: S.memory_mib || {}, gib,
+           need: r["1-2"] ? gib(r["1-2"].profile.resource_profile.required_memory_mb) : null,   // 1-2 전이면 없음
+           needMB: r["1-2"]?.profile?.resource_profile?.required_memory_mb || 0,
+           flops: r["1-2"]?.profile?.resource_profile?.flops_per_request || 0,
+           st: S.stored || {}, w: S.requests["1-1"].workload, rid: S.requests["2-1"].request_id };
+}
+const TAG = "연세대 · 실측 연결";
+
+// 선택된 요청이 웹 실제 실행이면 그 단계들 (시각 · 결과). 화면마다 deck 예시 대신 이 흐름의 값을 쓴다
+const runOf = () => RUNS.find((r) => r.id === WID);
+const stepOf = (r, key) => (r && r.steps.find((x) => x.key === key)) || {};
+const stepEnd = (r, key) => { const st = stepOf(r, key); return st.at && st.status === "done" ? new Date(Date.parse(st.at) + (st.ms || 0)).toISOString() : null; };
+const migGiB = (mig) => +((mig || "").match(/(\d+)gb/) || [])[1] || null;
+
+// YR-1 모델 목록 드롭다운 (deck 칩 모양). 모델을 고르면 그 모델의 워크로드로 바뀐다
+const curModel = () => (WLS.find((w) => w.id === WID) || {}).model_id;
+function modelSelect(box, label) {
+  const sel = document.createElement("select");
+  sel.className = "s yr1";
+  Object.assign(sel.style, { left: box.left + "px", top: box.top + "px", width: box.width + "px", height: box.height + "px" });
+  sel.title = "위즈온텍 YR-1 (GET /models)";
+  sel.innerHTML = (MODELS.length ? MODELS : [{ model_id: "—" }]).map((m) =>
+    `<option value="${m.model_id}" ${m.model_id === curModel() ? "selected" : ""}>${label}${m.model_id}</option>`).join("");
+  sel.onchange = () => {
+    const w = WLS.find((x) => x.model_id === sel.value && x.source === "pod") || WLS.find((x) => x.model_id === sel.value);
+    if (w) pick(w.id);
+  };
+  $("#sl").appendChild(sel);
+  return sel;
+}
+const memGiB = (d) => S.memory_mib ? [d.mem.model, d.mem.runtime_data + (d.mem.train_state || 0), d.mem.runtime_base].map(d.gib)
+                                     : [null, null, null];   // 1-2 전 (실행 중)
+
+// 쪽마다 연세대 칸: 값 바꾸기 + 강조 (도형 id = deck 도형 id)
+const LIVE = {
+  18: () => {
+    // 워크로드별 단계 연결 = 이 웹에서 "실제 실행" 으로 보낸 요청만 (보낸 만큼만 행, 최신 순 최대 7). deck 예시 행은 숨김
+    modelSelect({ left: 470, top: 270, width: 180, height: 26 }, "모델 : ");
+    const runs = RUNS.slice().reverse().slice(0, 7);
+    const ROWS = [694, 701, 708, 715, 722, 729, 736];                 // 행 이름 id, +1..+5 = 단계 칸, +6 = 현재 값
+    const COLS = [695, 696, 697, 698, 699].map((sid) => el(sid)?.querySelector("polygon")?.getAttribute("fill"));
+    const GREY = "#E3E8F0";
+    const stepOf = (r, key) => r.steps.find((x) => x.key === key) || {};
+    ROWS.forEach((name, i) => {
+      const r = runs[i], ids = [0, 1, 2, 3, 4, 5, 6].map((k) => name + k);
+      if (!r) { ids.forEach((sid) => el(sid)?.remove()); return; }
+      el(name + 5)?.querySelector(".t")?.remove();                     // deck 의 "지연" 글자
+      // 단계 칸 = 실제 진행: 프로파일(1-2) · 계획(성균관대 1-2) · 승인(KETI 파드) · 분할(HAMi MIG) · 실측(추론 + xpu_perf)
+      const keys = ["profile", "skku_plan", "approve", "approve", "run"];
+      keys.forEach((key, k) => {
+        const st = stepOf(r, key).status;
+        el(name + 1 + k)?.querySelector("polygon")?.setAttribute("fill", st === "done" ? COLS[k] : st === "failed" ? "#C00000" : GREY);
+      });
+      const part = stepOf(r, "approve").detail?.partition;
+      if (part) el(name + 4)?.insertAdjacentHTML("beforeend", `<div style="position:absolute;inset:0;display:flex;
+        align-items:center;justify-content:center;color:#fff;font-size:11px;white-space:nowrap">${part}</div>`);
+      setText(name, r.id); el(name).style.whiteSpace = "nowrap";
+      const ms = stepOf(r, "run").detail?.ms_per_iter;
+      setText(name + 6, r.error ? "실패" : ms ? `${f1(ms, 2)} ms` : "진행 중");
+      el(name + 6)?.querySelectorAll("span").forEach((x) => (x.style.color = r.error ? "#C00000" : "#151F6A"));
+      ids.forEach((sid) => { const e = el(sid); if (e) { e.classList.add("nav"); e.onclick = () => pick(r.id); } });   // 실행 중도 고를 수 있음
+      emphasize(ids, "", "none");                                      // 선택된 행 = 실선, 다른 행 = 점선
+      if (r.id !== WID) $("#sl").lastElementChild.style.borderStyle = "dashed";
+    });
+    // 위 숫자 칸도 보낸 요청 기준
+    const done = RUNS.filter((r) => r.result), bad = RUNS.filter((r) => r.error), last = done[done.length - 1];
+    setText(670, "요청한 워크로드"); setText(671, `${RUNS.length}`);
+    setText(672, `완료 ${done.length} · 진행 ${RUNS.length - done.length - bad.length} · 실패 ${bad.length}`);
+    const plan = last && stepOf(last, "skku_plan").detail?.plans?.[0];
+    setText(675, plan ? "승인" : "—"); setText(676, plan ? `1안 MIG ${plan.placements[0].partition}` : "계획안 없음");
+    setText(679, `${bad.length}건`); setText(680, bad.length ? `${bad[bad.length - 1].id} 실패` : "없음");
+    [672, 676, 680].forEach((sid) => el(sid) && (el(sid).style.whiteSpace = "nowrap"));
+  },
+  19: (d) => {
+    const chip = el(792);                                            // "추론1 모델 v1" 칩 = YR-1 모델 선택
+    if (chip) { modelSelect({ left: num(chip, "left"), top: num(chip, "top"), width: num(chip, "width"), height: num(chip, "height") }, ""); chip.remove(); }
+    setText(793, `프로파일 v${d.st.profile_version ?? "?"}`);
+    if (S.in_progress && !S.partition) setText(797, "—");          // 실행 중, 아직 할당 전
+    if (S.pod) {   // deck 의 "공간 1" 자리 = KETI(k8s) 가 실제로 준 자원
+      setText(797, S.partition || `${S.device.toUpperCase()} 4코어`); setBox(797, { width: 104 });
+      emphasize([797], "k8s 할당 (실제)", "under");
+    }
+    const bw = Math.max(d.need * 30.7, 3);                       // deck 막대 307 px = 10 GiB
+    setBox(802, { width: bw }); setText(803, f1(d.need, 2)); setBox(803, { left: 216 + bw + 4 });
+    // 예측 vs 실측: deck 의 p95 · 처리량 자리에 연세대가 예측하는 연산량 · 메모리 (예측 = 1-2, 실측 = 워크로드 기록)
+    setText(815, "예측 : 연세대 · 실측 : xpu_perf");
+    el(822)?.remove(); el(823)?.remove();                         // 목표선 (SLO) 은 연산량 · 메모리에 없음
+    const row = ([label, val, bar, mark, lab], name, pred, meas, unit, digits) => {
+      const mx = Math.max(pred, meas || 0) * 1.25, px = (v) => (v / mx) * 357;
+      setText(label, name);
+      setText(val, meas == null ? "—" : `${f1(meas, digits)} ${unit}`);
+      setBox(bar, { width: meas == null ? 0 : px(meas) });
+      setBox(mark, { left: 620 + px(pred) - 2 });
+      setText(lab, `예측 ${f1(pred, digits)}`); setBox(lab, { left: 620 + px(pred) - 57 });
+    };
+    const m = S.measured || {};
+    if (d.flops) row([816, 817, 819, 820, 821], "연산량 (GFLOPs)", d.flops / 1e9, m.flops == null ? null : m.flops / 1e9, "GFLOPs", 2);
+    if (d.needMB) row([824, 825, 827, 828, 829], "메모리 (MB)", d.needMB, m.memory_mb, "MB", 0);
+    const r = runOf();
+    if (r) {   // 웹 실제 실행: 공통 참조 칩 · 단계별 메모리 · 실행 이력을 이 요청의 흐름으로
+      const plan = stepOf(r, "skku_plan").detail?.plans?.[0], ap = stepOf(r, "approve").detail || {};
+      setText(794, plan ? "1안" : "계획 전"); setText(795, ap.mig ? `승인 ${hms(stepOf(r, "approve").at)}` : "승인 전");
+      setText(796, ap.pod ? `${ap.pod} 할당` : "할당 전");
+      if (r.device === "npu") setText(794, "계획 없음"); setText(798, r.result ? "완료" : r.error ? "실패" : "실행 중");
+      // 단계별 메모리 (GiB): 연세대 필요량 · 성균관대 계획 배치 (A100 카탈로그) · KETI 가 만든 MIG · 위즈온텍 실측 (없음)
+      const vals = [d.need, plan?.placements[0]?.partition_size_gib ?? null, ap.mem_gib ?? migGiB(ap.mig), null];
+      const mx = Math.max(...vals.filter((v) => v != null), 1) * 1.05;
+      [[802, 803], [805, 806], [808, 809], [811, 812]].forEach(([bar, val], i) => {
+        const v = vals[i], w = v == null ? 0 : Math.max((v / mx) * 307, 3);
+        setBox(bar, { width: w }); setBox(val, { left: 216 + w + 4 }); setText(val, v == null ? "—" : i ? `${v}` : f1(v, 2));
+      });
+      if (plan) setText(804, `성균관대 ${plan.placements[0].partition}`);
+      if (ap.partition) setText(807, `KETI ${ap.partition.replace(/^MIG /, "")}`);
+      if (!plan) setText(804, r.device === "npu" ? "성균관대 (NPU 해당 없음)" : "성균관대 계획안");
+      // 실행 이력: 단계가 끝난 시각, 안 끝난 단계는 회색
+      [[832, 833, "profile", "연세대"], [834, 835, "skku_plan", "성균관대"], [836, 837, "approve", "KETI"],
+       [838, 839, "approve", "KETI · HAMi"], [840, 841, "run", "파드 · xpu_perf"]].forEach(([chev, lab, key, who]) => {
+        const t = stepEnd(r, key);
+        setText(lab, t ? `${hms(t)}  ${who}` : `—  ${who}`);
+        if (!t) el(chev)?.querySelector("polygon")?.setAttribute("fill", "#E3E8F0");
+      });
+    }
+    emphasize([801, 802, 803], TAG);
+    emphasize([820, 821], "연세대 예측", "under");
+    emphasize([828, 829], "연세대 예측", "under");
+  },
+  20: (d) => {
+    setText(862, `연세대 · 추론1 프로파일 v${d.st.profile_version ?? "?"}`);
+    setText(864, `${f1(d.need, 2)} GiB`);
+    const m = memGiB(d), tot = m.reduce((a, b) => a + b, 0);
+    let x = 59;
+    [[865, m[0]], [867, m[1]], [869, m[2]]].forEach(([sid, v]) => { const wv = Math.max((v / tot) * 372, 2); setBox(sid, { left: x, width: wv }); x += wv + 3; });
+    setText(866, `모델 ${f1(m[0], 2)}`); setText(868, `실행 데이터 ${f1(m[1], 2)}`); setText(870, `추가 ${f1(m[2], 2)}`);
+    setBox(870, { left: 379, width: 66 });                          // "추가 0.50" (deck 은 "추가 1.0")
+    // 공간 크기별 예상 실행 시간 = 그래프 분석 x 자원 스펙 매핑 (src/onnx/device_map.py, 장치에서 도는 시간)
+    setText(871, "공간 크기별 예상 실행 시간 (ms)");
+    const NAME = { "1g.24gb": "1g · 24 GiB", "2g.48gb": "2g · 48 GiB", "4g.96gb": "4g · 96 GiB",
+                   "4pe": "4 PE · 24 GB", "8pe": "8 PE · 48 GB" };
+    const pt = S.partition_times || [], mx = Math.max(...pt.map((r) => r.time_ms), 1e-9);
+    [[873, 874, 875], [876, 877, 878], [879, 880, 881]].forEach(([bar, lab, cat], i) => {
+      const r = pt[i];
+      if (!r) { [bar, lab].forEach((sid) => el(sid)?.remove()); setText(cat, i ? "" : "—"); return; }
+      const h = (r.time_ms / mx) * 132;                              // deck 막대 최대 132 px
+      setBox(bar, { top: 600 - h, height: h }); setBox(lab, { top: 600 - h - 30 }); setText(lab, f1(r.time_ms, 2));
+      setText(cat, NAME[r.partition] || r.partition);
+    });
+    // 이 요청이 실제로 받은 파티션 막대만 진하게 + 그 파티션에서 잰 추론 1 회 시간 (예측은 장치 시간, 실측은 파드 전체)
+    const got = (S.partition || "").replace(/^MIG /, "").replace(/^npu0pe0-3$|^npu0pe4-7$/, "4pe");
+    const hit = pt.findIndex((r) => r.partition === got);
+    if (hit >= 0) {
+      [873, 876, 879].forEach((bar, i) => el(bar) && (el(bar).style.background = i === hit ? "#0057BF" : "#8EB4E3"));
+      const w = WLS.find((x) => x.id === WID);
+      setText(871, `공간 크기별 예상 실행 시간 (ms) · 할당 ${NAME[got] || got}${w?.run ? ` 실측 ${f1(w.run.ms_per_iter, 2)}` : ""}`);
+    }
+    emphasize([861], TAG, "inside");
+    // 성균관대 계획안 카드: NPU 실제 실행 요청이면 해당 없음 (SliceWise 는 GPU MIG 만)
+    if (runOf() && S.device === "npu") {
+      setText(887, "성균관대 · 파티션 계획안 해당 없음 (NPU)");
+      setText(888, "SliceWise planner 는 GPU MIG 만 계획 → KETI 가 PE 4 개 파티션 1 개 할당");
+      for (let sid = 889; sid <= 906; sid++) el(sid)?.remove();
+      setText(907, `할당 : ${S.partition || "대기"}`);
+    }
+    // 성균관대 계획안 카드: 실제 실행 요청이면 SliceWise planner 의 배치 (MIG 인스턴스) 마다 막대
+    if (S.plan && S.plan.plans.length) {
+      const pl = S.plan.plans[0], inst = S.plan.planner?.instances || pl.placements.map((p) => ({ ...p, mu: null }));
+      const rows = S.plan_request?.partition_predictions || [];
+      const p95 = (x) => (rows.find((r) => r.partition === x.partition && r.batchsize === x.batchsize) || {}).latency_p95;
+      const slo = +S.requests["1-1"].workload.slo.latency_p95, shown = inst.slice(0, 3);
+      const mx = Math.max(slo, ...shown.map((x) => p95(x) || 0)) * 1.1, k = 200 / mx;   // 막대 최대 200 px
+      setText(887, `성균관대 · SliceWise 계획안 (배치 ${inst.length}개)`);
+      setText(888, "배치별 예상 p95 (ms, A100 카탈로그)");
+      setBox(905, { top: 496 - slo * k }); setBox(906, { top: 496 - slo * k - 26 }); setText(906, `목표 ${slo} ms`);
+      const tpl = (sid) => [el(sid)?.getAttribute("style"), el(sid)?.innerHTML];   // 칩 모양 (배경 · 글자색) 원본
+      const chipStyle = { pick: tpl(899), ok: tpl(894) };
+      [[890, 891, 892, 893, 894], [895, 896, 897, 898, 899], [900, 901, 902, 903, 904]].forEach(([bar, val, name, part, chip], i) => {
+        const x = shown[i];
+        if (!x) { [bar, val, name, part, chip].forEach((sid) => el(sid)?.remove()); return; }
+        const v = p95(x) || 0, h = v * k, kind = i === 0 ? "pick" : "ok";      // 첫 배치 = KETI 가 실제로 만든 것
+        setBox(bar, { top: 496 - h, height: h }); setBox(val, { top: 496 - h - 30 }); setText(val, f1(v));
+        el(val)?.querySelectorAll("span").forEach((y) => (y.style.color = "#262626"));
+        el(bar).style.background = kind === "pick" ? "#0057BF" : "#8EB4E3";
+        setText(name, `${x.partition}[${x.slot}]`); setText(part, `b${x.batchsize}${x.mu != null ? ` · ${f1(x.mu, 0)} req/s` : ""}`);
+        const c = el(chip), keep = { left: c.style.left, top: c.style.top };
+        c.setAttribute("style", chipStyle[kind][0]); c.innerHTML = chipStyle[kind][1]; Object.assign(c.style, keep);
+        setText(chip, kind === "pick" ? "KETI 승인" : "계획 배치");
+      });
+      setText(907, `목표 ${S.plan.planner?.target_rps ?? "?"} req/s → 계획 ${f1(pl.expected_throughput_per_sec, 1)} req/s · MILP ${S.plan.planner?.milp ?? "?"}`);
+    }
+  },
+  22: (d) => {
+    // p95 · 처리량은 위즈온텍 실측 화면 (연세대는 연산량 · 메모리를 예측) -> deck 그대로
+    emphasize([1052], TAG);
+  },
+  36: (d) => {
+    // 프로파일 카탈로그 = 이 웹에서 보낸 실제 실행 요청의 1-2 결과만 (최신 순, 7 행 자리). deck 예시 행은 숨김
+    const stepOf = (r, key) => r.steps.find((x) => x.key === key) || {};
+    const runs = RUNS.filter((r) => stepOf(r, "profile").status === "done").reverse().slice(0, 7);
+    const ver = (wid) => (PROFILES.filter((e) => e.workload_id === wid).pop() || {}).profile_version ?? 1;
+    const SLOTS = [1594, 1602, 1610, 1618, 1626, 1634, 1642];        // 행 첫 칸 id (배경 = -1, 칸 = +0..+5)
+    SLOTS.forEach((id0, i) => {
+      const r = runs[i], ids = [-1, 0, 1, 2, 3, 4, 5].map((k) => id0 + k);
+      if (!r) { [...ids, id0 + 6].forEach((sid) => el(sid)?.remove()); return; }   // +6 = 행 아래 구분선
+      const w = stepOf(r, "profile").detail?.workload || {};
+      const mig = stepOf(r, "approve").detail?.partition;
+      setText(id0, `${r.id} v${ver(r.id)}`); setText(id0 + 1, r.model); setText(id0 + 2, w.kind || "INFER");
+      setText(id0 + 3, `${(w.precision || "fp32").toUpperCase()} / ${w.input_shape?.[0] ?? 1}`);
+      setText(id0 + 4, mig || "—"); setText(id0 + 5, hhmm(stepOf(r, "profile").at));
+      if (r.result) ids.forEach((sid) => { const x = el(sid); if (x) { x.classList.add("nav"); x.onclick = () => pick(r.id, 37); } });
+    });
+    if (runs.length) emphasize(SLOTS.slice(0, runs.length).map((id0) => id0 - 1), TAG, "none");
+    setText(1574, `${new Set(runs.map((r) => r.model)).size}종`);
+    setText(1575, `0 TRAIN · ${runs.length} INFER`);
+    setText(1579, `${runs.length}건`);
+    setText(1584, "0건"); setText(1585, "성균관대 추가 분석 요청 없음");
+    emphasize([1571, 1576], TAG);
+  },
+  37: (d) => {
+    const v = `v${d.st.profile_version ?? "?"}`;
+    setText(1660, `통합 관리 플랫폼  /  추론1 ${v} / 분석 결과`);
+    setText(1680, `추론1 ${v}  /  ${d.st.conditions?.model_id || "추론1 모델"}  /  ${d.w.kind}`);
+    const m = memGiB(d), mx = Math.max(...m);
+    [[1686, 1687, m[0]], [1690, 1691, m[1]], [1694, 1695, m[2]]].forEach(([bar, lab, val]) => {
+      setBox(bar, { width: Math.max((val / mx) * 171, 2) }); setBox(lab, { width: 46 }); setText(lab, f1(val, 2));
+    });
+    setText(1696, `필요 메모리 ${f1(d.need, 2)} GiB`);
+    // 공간 구성별 p95 자리 = COZ (2-2 · 3-2 coz): 자원을 더 주면 이 요청의 실행 시간이 몇 % 줄어드나
+    setText(1698, "자원 추가 시 실행 개선율 (COZ, %)");
+    const ch = el(1699);
+    if (ch && d.pts.length) {
+      const c = JSON.parse(ch.dataset.chart);
+      // COZ 뷰어와 같은 뜻: x = 더 주는 자원 (장치 전체 대비, 0~100% 연속 축), y = 요청 처리 시간 단축 %
+      c.xs = d.pts.map((p) => p.x); c.xmax = 1; c.xticks = [0, 0.25, 0.5, 0.75, 1];
+      c.vals = d.pts.map((p) => p.cut); c.labels = c.vals.map((v) => f1(v) + "%");
+      c.min = 0; c.max = Math.max(10, Math.ceil(Math.max(...c.vals) * 1.5 / 5) * 5);
+      c.xtitle = "Resource"; c.ytitle = "Virtual speedup (%)";
+      ch.dataset.chart = JSON.stringify(c); drawChart(ch);
+    } else if (ch) {
+      ch.innerHTML = `<div style="padding:40px 10px;text-align:center;color:#595959;font-size:13px">${S.in_progress
+        ? "COZ 대기 — 요청 실행 중 (2-2 가 오면 그려짐)" : `COZ 결과 없음 — ${S.errors["2-2"] || ""}`}</div>`;
+    }
+    setText(1709, { npu: "furiosa.torch (RNGD 4 PE)", cpu: "torch (CPU)" }[S.device] || "torch (CUDA · cuBLAS · cuDNN)");
+    setText(1715, `${hhmm(d.st.created_at)} / 조건 일치`);
+    emphasize([1682], TAG, "inside");
+    emphasize([1697], TAG, "inside");
+    emphasize([1707, 1713], TAG, "none");
+  },
+  38: (d) => {
+    const v = `추론1 v${d.st.profile_version ?? "?"}`;
+    setText(1770, v); setText(1803, `${v} (${d.st.profile_id || ""})`); setText(1807, hhmm(d.st.created_at));
+    emphasize([1796], TAG);
+  },
+  48: (d) => {
+    const c = S.pod ? { at: S.ran_at, ok: !S.errors["1-2"] } : ST?.calls?.["1-2"];
+    setText(2565, `추론1 v${d.st.profile_version ?? "?"}`);
+    setText(2566, hms(c?.at)); setText(2567, c ? (c.ok ? "정상 수신" : "수신 실패") : "—");
+    const r = runOf();
+    if (r) {   // 웹 실제 실행: 연계 행마다 이 요청의 실제 사건 시각 (흐름에 없는 예시 행은 숨김)
+      const ap = stepOf(r, "approve").detail || {}, ok = (t) => (t ? "정상 수신" : "대기");
+      const row = (ref, refText, time, state) => { setText(ref, refText); setText(ref + 1, time ? hms(time) : "—"); setText(ref + 2, state); };
+      row(2565, `${r.id} 1-2`, stepEnd(r, "profile"), ok(stepEnd(r, "profile")));
+      row(2573, "1안 (SliceWise)", stepEnd(r, "skku_plan"), ok(stepEnd(r, "skku_plan")));
+      setText(2580, "워크로드 요청 (FIFO)"); row(2581, r.id, stepOf(r, "queue").at, "정상 수신");
+      row(2589, ap.partition || "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      setText(2596, r.device === "npu" ? "PE 파티션 플러그인" : "HAMi MIG 분할");
+      row(2597, ap.mig ? `slice ${ap.slice_start}` : ap.partition || "—", stepEnd(r, "approve"), ok(stepEnd(r, "approve")));
+      if (r.device === "npu") row(2573, "해당 없음 (NPU)", null, "—");
+      setText(2603, "파드"); setText(2604, `xpu_perf / ${r.id}`);
+      row(2605, "추론 + 기록", stepEnd(r, "run"), ok(stepEnd(r, "run")));
+      for (let sid = 2610; sid <= 2625; sid++) el(sid)?.remove();
+    }
+    emphasize([2562], TAG, "none");
+  },
+  28: () => {
+    document.querySelectorAll("#sl tr").forEach((tr) => { if (tr.textContent.includes("연세대")) tr.classList.add("hlrow"); });
+  },
+};
+
+// p.37 아래: YR-3 상세 분석 차트 (deck 에는 "성능 민감도" 자리만 있고 그래프는 없음)
+function cozSection(d) {
+  if (!d.coz) return `<div class="extra"><h3>YR-3 상세 분석 차트 (COZ)<span>${TAG}</span></h3>
+    <div class="note">이 워크로드는 COZ 결과가 없음: ${S.errors["2-2"] || S.errors["3-2"] || "—"}<br>
+    COZ 는 지금 GPU · NPU 파티션 작업이 있는 기록에서만 만든다 (CPU 만 쓴 파드는 2-2 = NOT_FOUND).</div></div>`;
+  const rows = d.pts.map((p) => `<tr><td>+${(p.x * 100).toFixed(0)}%</td><td>${f1(p.ms)}</td><td>${p.x ? f1(p.cut) + "%" : "기준"}</td></tr>`).join("");
+  return `<div class="extra"><h3>YR-3 상세 분석 차트 — 자원을 더 주면 이 요청이 얼마나 빨라지나 (COZ)<span>${TAG}</span></h3>
+    <div class="row"><iframe src="/coz-viewer/index.htm?load=${encodeURIComponent("/api/coz/" + d.rid + ".coz")}" title="COZ"></iframe>
+    <div><table><tr><th>더 주는 GPU</th><th>ms</th><th>단축</th></tr>${rows}</table>
+    <div class="note">request_id ${d.rid}<br>x = 장치 전체 대비 추가 자원 (MIG 1개 = 25%)<br>y = 요청 1건 처리 시간 단축<br>xpu_perf 샘플링 + coupled replay, plasma-umass/coz 뷰어 그대로</div></div></div></div>`;
+}
+
+// ---- 탭 바 통일: deck 의 위쪽 탭 스타일(p.19 도형 그대로)로 모든 화면을 맞춘다 ----
+// 부록 화면(p.36~48)은 왼쪽 메뉴 · 헤더 줄을 숨기고 내용을 패널 가운데로 옮긴다.
+const TABS = [["현황", 18], ["워크로드", 19], ["분석·계획", 20], ["프로파일", 36, 37], ["분석 요청", 38],
+              ["승인·분할"], ["운영·관측", 22], ["데이터 연결", 48]];
+const TOP_STYLE = [18, 19, 20, 22], LEFT_STYLE = [36, 37, 38, 48];
+let TPL = null;   // p.19 도형 (탭 바 원본)
+async function tabTemplate() {
+  if (!TPL) { TPL = document.createElement("div"); TPL.innerHTML = await (await fetch("/slides/p19.html")).text(); }
+  return TPL;
+}
+const tpl = (sid) => TPL.querySelector(`[data-sid="${sid}"]`).cloneNode(true);
+async function unifyTabs() {
+  if (![...TOP_STYLE, ...LEFT_STYLE].includes(page)) return;
+  await tabTemplate();
+  const sl = $("#sl"), all = [...sl.querySelectorAll(".s")];
+  if (LEFT_STYLE.includes(page)) {
+    // 패널 · 헤더 줄 · 왼쪽 메뉴(=제목 아래, x<170 또는 y<161 인 도형)를 지우고, 내용은 왼쪽으로 69px (패널 가운데)
+    all.forEach((e) => {
+      const l = num(e, "left"), t = num(e, "top");
+      if (t < 110) return;                                   // deck 제목 · 부제
+      if (t < 161 || l < 170 || (l < 40 && num(e, "width") > 900)) e.remove();
+      else e.style.left = l - 69 + "px";
+    });
+    sl.prepend(tpl(777), tpl(778), tpl(779), tpl(780));       // p.19 패널 · 흰 탭 줄 · 구분선 · 로고
+    sl.append(tpl(788));                                      // "설계 예시 · 실측 아님"
+  } else {
+    // 이 쪽의 원래 탭 글자 · 밑줄 (탭 줄 = 로고와 "설계 예시" 사이, y 105~158)
+    all.forEach((e) => {
+      const l = num(e, "left"), t = num(e, "top");
+      if (t >= 105 && t < 158 && l > 165 && l < 820 && num(e, "height") < 50) e.remove();
+    });
+  }
+  // 탭 너비 = 글자 수에 비례 (16px 글꼴, "데이터 연결" 이 한 줄에 들어가게)
+  const base = tpl(781), x0 = 166, x1 = 824;
+  const want = TABS.map(([name]) => name.length * 16 + 12), k = (x1 - x0) / want.reduce((a, b) => a + b, 0);
+  let x = x0;
+  TABS.forEach(([name, ...pages], i) => {
+    const tab = base.cloneNode(true), span = tab.querySelector("span"), on = pages.includes(page), w = want[i] * k;
+    tab.removeAttribute("data-sid");
+    Object.assign(tab.style, { left: x + "px", width: w + "px", whiteSpace: "nowrap" });
+    x += w;
+    span.textContent = name;
+    if (on) span.style.color = "#0057BF";
+    if (pages.length && !on) { tab.classList.add("nav"); tab.onclick = () => go(pages[0]); }
+    sl.appendChild(tab);
+    if (on) {
+      const u = tpl(783); u.removeAttribute("data-sid");
+      Object.assign(u.style, { left: x - w + 4 + "px", width: w - 8 + "px" });
+      sl.appendChild(u);
+    }
+  });
+}
+
+// ---- 화면 ----
+function fit() {
+  const scale = Math.min((innerWidth - 32) / W, 1.6);
+  $("#sl").style.transform = `scale(${scale})`;
+  Object.assign($("#frame").style, { width: W * scale + "px", height: H * scale + "px" });
+  const ex = $(".extra"); if (ex) ex.style.width = W * scale + "px";
+}
+function bar() {
+  $("#bar").innerHTML = PAGES.map(([n, name]) => `<a href="#${n}" class="${n === page ? "on" : ""}">p.${n} ${name}</a>`).join("")
+    + `<span class="sp"></span><select onchange="pick(this.value)" style="font:inherit;font-size:12px">${WLS.map((w) =>
+        `<option value="${w.id}" ${w.id === WID ? "selected" : ""}>${w.id}${w.source === "pod" ? ` · 파드 ${w.device.toUpperCase()}${w.partition ? " " + w.partition : ""}` : " · 웹 예시 요청"}</option>`).join("")}</select>`
+    + `<span class="live">● 연세대 칸 = 실제 서비스 응답</span><a href="/api" target="_blank">API 보내 보기 · 주고받은 기록</a>`
+    + `<span style="color:#595959">${S ? "마지막 실행 " + hms(S.ran_at) : "연세대 서비스에 요청 중…"}</span><button onclick="load(true)">연세대 다시 분석</button>`;
+}
+async function render() {
+  page = +location.hash.slice(1) || 37;
+  bar();
+  $("#sl").innerHTML = await (await fetch(`/slides/p${page}.html`)).text();
+  document.querySelectorAll("#sl .chart").forEach(drawChart);
+  await unifyTabs();
+  document.querySelectorAll("#sl .s").forEach((e) => {
+    const to = NAV[e.textContent.trim()];
+    if (to && to !== page) { e.classList.add("nav"); e.onclick = () => go(to); }
+  });
+  $("#extra").innerHTML = "";
+  if (S) {
+    const d = D();
+    LIVE[page]?.(d);
+    if (page === 37) $("#extra").innerHTML = cozSection(d);
+    const errs = Object.entries(S.errors || {});
+    $("#errs").innerHTML = errs.length ? `<div class="err">${errs.map(([k, v]) => `${k}: ${v}`).join("<br>")}</div>` : "";
+  }
+  fitText();
+  fit();
+  renderLive();
+}
+const go = (n) => (location.hash = n);
+
+// ---- 실제 실행: 이미지 -> KETI 대기열 -> 연세대 1-2 -> 성균관대 계획 -> KETI 승인 (HAMi MIG) -> 파드 추론 -> 2-2 COZ ----
+let RUN = null, POLL = null, RUNS = [];   // RUNS = 이 웹에서 보낸 실제 실행 요청 전부
+const ICON = { pending: "○", running: "◐", done: "●", failed: "✕", skipped: "–" };
+function stepSummary(st) {
+  const d = st.detail || {};
+  if (d.error) return `<span style="color:#C5221F">${d.error}</span>`;
+  if (st.status === "skipped") return `<span class="alt">${d.note || "해당 없음"}</span>`;
+  switch (st.key) {
+    case "queue": return `${d.workload_id} · ${d.model} · ${d.image} · 앞에 ${d.ahead ?? 0}건<span class="alt">${d.note || ""}</span>`;
+    case "profile": { const r = d.profile?.resource_profile; return r ? `<span class="sum">필요 메모리 ${r.required_memory_mb} MB · ${f1(r.flops_per_request / 1e9, 2)} GFLOPs</span>` : ""; }
+    case "skku_req": { const rows = d.partition_predictions || []; return rows.length ? `파티션 × 배치 ${rows.length}행 · fit_mem ${rows.filter((x) => x.fit_mem).length}/${rows.length}` : ""; }
+    case "skku_plan": return (d.plans || []).map((p) => `<span class="sum">${p.placements.map((x) => `${x.partition}[${x.slot}] b${x.batchsize}`).join(" + ")}</span>
+      → ${f1(p.expected_throughput_per_sec, 1)} req/s, p95 ${f1(p.expected_latency_p95)} ms (${p.slo ? "SLO 충족" : "SLO 초과"})`).join(" · ")
+      + (d.planner ? ` · SliceWise MILP ${d.planner.milp} (A100 카탈로그)` : "");
+    case "approve": return d.mig ? `계획 ${d.planned || ""} → <span class="sum">HAMi MIG ${d.mig}</span> · slice ${d.slice_start} · 파드 ${d.pod}`
+                         : d.partition ? `<span class="sum">${d.resource} → ${d.partition}</span> · 파드 ${d.pod}` : "";
+    case "run": return d.top5 ? `<span class="sum">${d.top5[0][0]} ${(d.top5[0][1] * 100).toFixed(1)}%</span> · ${f1(d.ms_per_iter, 2)} ms/회 × ${d.iters} (xpu_perf 기록)`
+                     : d.progress ? `<span class="alt">${d.progress}</span>` : "";
+    case "coz": return d.request_id ? `${d.request_id}` : "";
+  }
+  return "";
+}
+function renderLive() {
+  const opts = (MODELS.length ? MODELS : [{ model_id: "resnet50" }]).map((m) => `<option>${m.model_id}</option>`).join("");
+  const busy = false;                                                  // FIFO 대기열: 실행 중에도 더 보낼 수 있음
+  const steps = RUN ? RUN.steps.map((st) => `<tr><td class="st" style="color:${st.status === "failed" ? "#C5221F" : st.status === "done" ? "#0057BF" : "#9AA3B5"}">${ICON[st.status]}</td>
+      <td class="who">${st.who}</td><td><b>${st.title}</b><br>${stepSummary(st)}</td><td class="ms">${st.ms != null ? (st.ms / 1000).toFixed(1) + " s" : ""}</td></tr>`).join("") : "";
+  const res = RUN?.result?.top5 ? `<ol>${RUN.result.top5.map(([c, p]) => `<li>${c} — ${(p * 100).toFixed(1)}%</li>`).join("")}</ol>` : "";
+  if (!$("#livebody")) {   // 입력 칸 (파일 · 모델 · 장치) 은 한 번만 만든다: 폴링으로 다시 그리면 고른 값이 초기화됨
+    $("#live").innerHTML = `<h3>실제 실행 <span class="sub">이미지 → KETI FIFO 대기열 → 연세대 1-1 → 성균관대 SliceWise planner → KETI 승인 · HAMi MIG → 파드 추론 (xpu_perf) → 2-1 COZ</span></h3>
+    <div class="ctl"><input type="file" id="imgfile" accept="image/*" onchange="preview(this)">
+      <span style="color:#595959">(안 고르면 샘플 사진)</span> 추론 모델 <select id="imgmodel">${opts}</select>
+      장치 <select id="imgdev"><option value="gpu">GPU (MIG)</option><option value="npu">NPU (PE 4 개 파티션)</option></select>
+      <button id="imgrun" ${busy ? "disabled" : ""} onclick="startRun()">${busy ? "실행 중…" : "실행"}</button>
+      <span id="livestate" style="color:#595959"></span></div><div id="livebody"></div>`;
+  }
+  if (MODELS.length && $("#imgmodel").options.length !== MODELS.length) {
+    const v = $("#imgmodel").value; $("#imgmodel").innerHTML = opts; if (MODELS.some((m) => m.model_id === v)) $("#imgmodel").value = v;
+  }
+  $("#livestate").innerHTML = RUN ? `${RUN.id}${RUN.error ? ` · <b style="color:#C5221F">실패</b>` : RUN.result ? " · 완료 → 아래 화면이 이 요청 값" : ""}` : "";
+  if (RUN || !$("#imgprev"))
+    $("#livebody").innerHTML = RUN ? `<div class="row"><table>${steps}</table><div><img src="${RUN.image}" alt="">${res}</div></div>`
+          : `<div class="row"><div style="color:#595959;align-self:center">실행을 누르면 오른쪽 사진으로 7 단계가 실제로 돈다</div>
+             <div><img id="imgprev" src="/sample.jpg" alt="샘플"></div></div>`;
+  $("#live").style.width = $("#frame").style.width;
+}
+function preview(input) {   // 고른 파일을 실행 전에 보여 줌
+  const img = $("#imgprev"); if (img && input.files[0]) img.src = URL.createObjectURL(input.files[0]);
+}
+async function startRun() {
+  const f = $("#imgfile").files[0];   // 안 고르면 기본 샘플 (서버의 web/sample.jpg)
+  const r = await fetch(`/api/image?model=${$("#imgmodel").value}&device=${$("#imgdev").value}&name=${encodeURIComponent(f ? f.name : "sample.jpg")}`,
+                        { method: "POST", body: f || "" });
+  if (!r.ok) return alert(await r.text());
+  RUN = await r.json(); FOLLOW = RUN.id; renderLive(); poll();
+}
+function poll() {
+  clearTimeout(POLL);
+  POLL = setTimeout(async () => {
+    RUN = await (await fetch(`/api/image/${RUN.id}`)).json(); renderLive();
+    RUNS = await (await fetch("/api/images")).json();
+    if (page === 18 && !RUN.result) render();                        // 현황: 단계 칸이 진행에 맞춰 채워짐
+    if (RUN.result && FOLLOW === RUN.id) { WID = RUN.id; history.replaceState(null, "", `?w=${WID}${location.hash || "#19"}`); load(false); }
+    else if (!RUN.error) poll();
+  }, 1000);
+}
+let FOLLOW = null;   // 방금 보낸 요청: 사용자가 다른 걸 고르기 전까지 끝나면 그 요청으로 따라감
+function pick(w, toPage) {
+  FOLLOW = null;
+  WID = w; history.replaceState(null, "", `?w=${w}${toPage ? "#" + toPage : location.hash}`);
+  if (!toPage) render();                                             // 선택 표시는 바로, 값은 load 가 이어서
+  load(false);
+}
+// 실행 중인 요청을 보고 있으면 1 초마다 다시 받아 끝난 단계가 화면에 생기게
+let LIVEPOLL = null;
+function followRunning() {
+  clearTimeout(LIVEPOLL);
+  if (S?.in_progress) LIVEPOLL = setTimeout(() => load(false), 1000);
+}
+async function load(run) {
+  bar();
+  WLS = await (await fetch("/api/workloads")).json();
+  if (!MODELS.length) MODELS = (await (await fetch("/api/yr1")).json()).items || [];   // 위즈온텍 YR-1 모델 목록 (한 번만)
+  RUNS = await (await fetch("/api/images")).json();
+  if (!WLS.some((w) => w.id === WID)) WID = "infer1";        // 파드 결과가 없으면 웹 예시 요청
+  S = await (await fetch(run && WID === "infer1" ? "/api/scenario/run" : `/api/workload/${WID}`,
+                         { method: run && WID === "infer1" ? "POST" : "GET" })).json();
+  PROFILES = await (await fetch("/api/profiles")).json();
+  ST = await (await fetch("/api/status")).json();
+  render();
+  followRunning();
+}
+addEventListener("hashchange", render);
+fetch("/api/images").then((r) => r.json()).then((rs) => { if (rs.length) { RUN = rs[rs.length - 1]; renderLive(); if (!RUN.result && !RUN.error) poll(); } });
+addEventListener("resize", fit);
+render(); load(false);
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "request_id": "keti-20261023-0003",
+  "request_type": "profile",
+  "model_id": "resnet50",
+  "model_type": "cv",
+  "workload": {
+    "workload_id": "train1",
+    "kind": "TRAIN",
+    "input_shape": [
+      32,
+      3,
+      224,
+      224
+    ],
+    "precision": "bf16",
+    "slo": {
+      "latency_p95": "1000",
+      "throughput_per_sec": "5"
+    }
+  }
+}

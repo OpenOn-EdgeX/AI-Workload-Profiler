@@ -1,0 +1,4 @@
+flask==3.0.2
+gunicorn==21.2.0
+pillow==11.1.0
+furiosa-llm==2026.3.0

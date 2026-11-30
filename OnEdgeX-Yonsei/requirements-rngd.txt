@@ -1,0 +1,19 @@
+# RNGD / Furiosa SDK packages (SDK 2026.4.0). Install AFTER requirement.txt:
+#
+#     ./install-rngd.sh            # = pip install -r requirement.txt && pip install -r requirements-rngd.txt
+#
+# 2026.4.0 resolves cleanly with normal dependency resolution. The 2026.3.0 cycle
+# (furiosa-models 2026.2.0 -> furiosa-torch 2026.2.0) is gone: furiosa-llm 2026.4.0 no
+# longer uses furiosa-models / furiosa-native-runtime / furiosa-smi-py, so they are
+# not installed. furiosa-smi (2026.4) replaces furiosa-smi-py (src/profiler/measure.py).
+#
+# Needs RNGD driver + firmware 2026.4.0 on the host (furiosa-smi info).
+# Versions below are the verified-working `edge` conda env. The group moves as a set.
+furiosa-llm==2026.4.0
+furiosa-llm-native==2026.4.0
+furiosa-native-llm-common==2026.4.0
+furiosa-kernels==2026.4.0
+furiosa-kernels-contrib==2026.4.0
+furiosa-tcc==2026.4.0
+furiosa-torch==2026.4.0
+furiosa-smi==2026.4.0

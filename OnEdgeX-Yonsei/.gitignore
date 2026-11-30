@@ -1,0 +1,82 @@
+# PyTorch / ONNX model files
+*.pt
+*.onnx
+
+# Logs
+*.log
+log/*
+src/log/*
+
+# ONNX exported models
+src/onnx/onnx_models/
+src/onnx/onnx_models/cv/*
+src/onnx/onnx_models/llm/*
+onnx_models/*
+
+src/onnx/onnx_models/diffusion/*
+
+# Furiosa-LLM generated artifacts and profiling output
+src/furiosa/artifacts/
+src/furiosa/profile_outputs/
+src/furiosa/cache/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Compiled/exported model artifacts (100GB+ under outputs/)
+outputs/gpu_artifacts/
+outputs/furiosa_artifacts/
+# keep the small measurement results
+!outputs/measurements/
+
+# Model weight / external-data formats (never commit these)
+*.onnx_data
+*.onnx.data
+*.safetensors
+*.gguf
+*.pth
+*.ckpt
+*.bin
+*.msgpack
+*.h5
+*.tflite
+*.engine
+*.plan
+
+# Tokenizer / vocab blobs that can reach 10MB+
+tokenizer.json
+binary_bundle.zip
+
+# Profiling / trace dumps
+*.ncu-rep
+*.nsys-rep
+*.qdrep
+*.sqlite
+
+# k8s 시나리오 결과 / 머신별 생성 파일 (scripts/k8s_setup.sh)
+outputs/k8s_scenario/
+
+# src/profile_service 결과 저장소 (서버가 쓰는 런타임 데이터)
+outputs/profile_store/
+# 요청마다 생기는 런타임 데이터 (ONEDGEX_RUNTIME, 기본 outputs): xpu_perf 기록 · COZ · 파드 결과 · 성균관대 계획 · 업로드 · gRPC 기록
+outputs/samples/
+outputs/coz/
+outputs/pod_requests/
+outputs/skku/
+outputs/uploads/
+outputs/grpc_log.jsonl
+outputs/test_profile_service/
+scripts/k8s/hami-values.generated.yaml
+
+# LLM ONNX export venv (setup.sh; needs transformers<4.58)
+.venv-onnx/
+
+# integration 샘플 실행 결과 (run.sh 가 생성)
+integration/samples/*/profile_b*.json
+integration/samples/*/*.catalog.yaml
+integration/samples/*/plan_*.json

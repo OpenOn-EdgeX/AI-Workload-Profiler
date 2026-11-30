@@ -1,0 +1,15 @@
+# RNGD 드라이버를 부팅 때 올린다 (재부팅하면 furiosa_rngd 가 자동으로 안 올라옴).
+#   sudo cp scripts/furiosa-rngd-load.service /etc/systemd/system/
+#   sudo systemctl enable --now furiosa-rngd-load.service
+[Unit]
+Description=Load FuriosaAI RNGD driver (furiosa_rngd)
+After=systemd-modules-load.service
+Before=k3s.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/modprobe furiosa_rngd
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,33 @@
+# RNGD PE 파티션 device plugin (plugin.py). 이미지는 ubuntu 그대로, 파이썬 · grpc 는 호스트 edge env 를 읽기 전용으로.
+# 경로 __PYENV__ / __PLUGIN_DIR__ 는 npu_partition.sh 가 채운다.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: furiosa-pe-partition
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels: {app: furiosa-pe-partition}
+  template:
+    metadata:
+      labels: {app: furiosa-pe-partition}
+    spec:
+      priorityClassName: system-node-critical
+      containers:
+      - name: plugin
+        image: ubuntu:24.04
+        command: ["__PYENV__/bin/python", "__PLUGIN_DIR__/plugin.py"]
+        env:
+        - {name: NPU, value: "npu0"}
+        - {name: PE_GROUP, value: "4"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
+        volumeMounts:
+        - {name: kubelet, mountPath: /var/lib/kubelet/device-plugins}
+        - {name: rngd, mountPath: /dev/rngd, readOnly: true}
+        - {name: pyenv, mountPath: __PYENV__, readOnly: true}
+        - {name: plugin, mountPath: __PLUGIN_DIR__, readOnly: true}
+      volumes:
+      - {name: kubelet, hostPath: {path: /var/lib/kubelet/device-plugins}}
+      - {name: rngd, hostPath: {path: /dev/rngd}}
+      - {name: pyenv, hostPath: {path: __PYENV__, type: Directory}}
+      - {name: plugin, hostPath: {path: __PLUGIN_DIR__, type: Directory}}
